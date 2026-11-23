@@ -481,9 +481,19 @@ export class ToolCallArgumentsStream {
 		return { delta: undefined, arguments: this.append(text) };
 	}
 
-	/** The final arguments: one full parse of the complete text, which reports malformed arguments. */
+	/**
+	 * The final arguments: one full parse of the complete text, which reports malformed arguments.
+	 * When the text is malformed or the stream ended before the arguments closed (abort, output
+	 * cutoff), the last streamed partial snapshot is kept so the content received so far survives
+	 * in the transcript; `argumentsError` still blocks execution of the incomplete call.
+	 */
 	finish(): Pick<ToolCall, "arguments" | "argumentsError"> {
-		return parseToolCallArguments(this.#text);
+		const result = parseToolCallArguments(this.#text);
+		if (result.argumentsError !== undefined) {
+			const partial = this.#partial();
+			if (Object.keys(partial).length > 0) return { arguments: partial, argumentsError: result.argumentsError };
+		}
+		return result;
 	}
 
 	#partial(): ToolCall["arguments"] {

@@ -488,8 +488,10 @@ export interface ToolCall {
 	 */
 	raw?: string;
 	/**
-	 * Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`.
-	 * Describes the problem and includes the text the model sent; tool argument validation fails with it.
+	 * Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`,
+	 * or the last partial snapshot when the text was cut off mid-stream (abort or output cutoff), so the
+	 * received content survives in the transcript. Describes the problem and includes the text the model
+	 * sent; tool argument validation fails with it.
 	 */
 	argumentsError?: string;
 }

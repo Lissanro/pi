@@ -4242,9 +4242,13 @@ export class InteractiveMode {
 							retryAttempt > 0
 								? `Aborted after ${retryAttempt} retry attempt${retryAttempt > 1 ? "s" : ""}`
 								: "Operation aborted";
-						this.streamingMessage.errorMessage = errorMessage;
+						// Display the retry-aware wording on a copy: listeners run before the session
+						// persists this message object, and the provider's own error text belongs
+						// in the transcript.
+						this.streamingComponent.updateContent({ ...this.streamingMessage, errorMessage }, false);
+					} else {
+						this.streamingComponent.updateContent(this.streamingMessage, false);
 					}
-					this.streamingComponent.updateContent(this.streamingMessage, false);
 
 					if (this.streamingMessage.stopReason === "aborted" || this.streamingMessage.stopReason === "error") {
 						if (!errorMessage) {

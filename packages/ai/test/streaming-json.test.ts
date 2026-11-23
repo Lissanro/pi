@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { JsonValue } from "../src/types.ts";
-import { parseStreamingJson, parseToolCallArguments } from "../src/utils/json-parse.ts";
+import { parseStreamingJson } from "../src/utils/json-parse.ts";
 import { type JsonChange, StreamingJsonParser, ToolCallArgumentsStream } from "../src/utils/streaming-json.ts";
 import { allocatedBytes, collectGarbage } from "./memory-helpers.ts";
 
@@ -815,7 +815,11 @@ describe("ToolCallArgumentsStream", () => {
 		const before = args.append("y");
 		expect(args.append("")).toBe(before);
 		expect(args.text).toBe('  {"path":"a.ts","content":"xy');
-		expect(args.finish()).toEqual(parseToolCallArguments('  {"path":"a.ts","content":"xy'));
+		// Truncated text keeps the streamed snapshot so the received content survives;
+		// argumentsError still marks the call as incomplete.
+		const truncated = args.finish();
+		expect(truncated.arguments).toEqual({ path: "a.ts", content: "xy" });
+		expect(truncated.argumentsError).toBeDefined();
 		args.append('"}');
 		expect(args.finish()).toEqual({ arguments: { path: "a.ts", content: "xy" } });
 	});
@@ -825,6 +829,13 @@ describe("ToolCallArgumentsStream", () => {
 		expect(args.append("[1,2")).toEqual({});
 		args.append("]");
 		expect(args.finish().argumentsError).toMatch(/^Tool arguments must be a JSON object/);
+	});
+
+	it("keeps no partial snapshot when nothing streamed", () => {
+		const args = new ToolCallArgumentsStream();
+		const finished = args.finish();
+		expect(finished.arguments).toEqual({});
+		expect(finished.argumentsError).toBeUndefined();
 	});
 
 	it("replaces the text with the provider's complete text, returning the missing piece", () => {
