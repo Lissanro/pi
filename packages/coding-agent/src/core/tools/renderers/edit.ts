@@ -8,11 +8,12 @@
 
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
+import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
 import { isMessageBackground, isMessageSeparator, type Theme } from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition } from "../../extensions/types.ts";
 import type { EditToolDetails } from "../edit.ts";
 import { computeEditsDiff, type Edit, type EditDiffError, type EditDiffResult } from "../edit-diff.ts";
-import { renderToolPath, str } from "../render-utils.ts";
+import { normalizeDisplayText, renderToolPath, replaceTabs, str } from "../render-utils.ts";
 
 type EditPreview = EditDiffResult | EditDiffError;
 export type EditRenderState = {
@@ -83,6 +84,68 @@ function getRenderablePreviewInput(args: RenderableEditArgs | undefined): { path
 function formatEditCall(args: RenderableEditArgs | undefined, theme: Theme, cwd: string): string {
 	const pathDisplay = renderToolPath(str(args?.file_path ?? args?.path), theme, cwd);
 	return `${theme.fg("toolTitle", theme.bold("edit"))} ${pathDisplay}`;
+}
+
+/** Lines shown per streamed old/new text while the call is still streaming; expanded shows all. */
+const EDIT_STREAMING_PREVIEW_LINES = 10;
+
+/**
+ * The edits as far as they have streamed: partial arguments can cut off anywhere, so an edit
+ * enters the preview once either of its texts has started streaming, the other shown as empty.
+ */
+function getStreamingEdits(args: RenderableEditArgs | undefined): Array<{ oldText: string; newText: string }> {
+	if (!args) {
+		return [];
+	}
+	const streamable: Array<{ oldText: string; newText: string }> = [];
+	if (Array.isArray(args.edits)) {
+		for (const edit of args.edits as Array<{ oldText?: unknown; newText?: unknown }>) {
+			if (typeof edit?.oldText !== "string" && typeof edit?.newText !== "string") continue;
+			streamable.push({
+				oldText: typeof edit.oldText === "string" ? edit.oldText : "",
+				newText: typeof edit.newText === "string" ? edit.newText : "",
+			});
+		}
+	}
+	if (streamable.length === 0 && typeof args.oldText === "string") {
+		return [{ oldText: args.oldText, newText: typeof args.newText === "string" ? args.newText : "" }];
+	}
+	return streamable;
+}
+
+function formatStreamedText(label: string, text: string, expanded: boolean, theme: Theme): string {
+	const lines = text.length === 0 ? [] : replaceTabs(normalizeDisplayText(text)).split("\n");
+	const displayLines = expanded ? lines : lines.slice(0, EDIT_STREAMING_PREVIEW_LINES);
+	const remaining = lines.length - displayLines.length;
+	let out = theme.fg("muted", label);
+	if (displayLines.length > 0) {
+		out += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
+	}
+	if (remaining > 0) {
+		out += theme.fg("muted", `\n... (${remaining} more lines, ${keyHint("app.tools.expand", "to expand")})`);
+	}
+	return out;
+}
+
+/** The streamed old/new texts, shown while the call is streaming so the content being typed stays inspectable. */
+function formatStreamingPreview(
+	args: RenderableEditArgs | undefined,
+	expanded: boolean,
+	theme: Theme,
+): string | undefined {
+	const edits = getStreamingEdits(args);
+	if (edits.length === 0) {
+		return undefined;
+	}
+	let body = "";
+	for (let index = 0; index < edits.length; index++) {
+		if (index > 0) {
+			body += `\n${theme.fg("muted", "---")}\n`;
+		}
+		body += formatStreamedText("oldText:", edits[index]!.oldText, expanded, theme);
+		body += `\n${formatStreamedText("newText:", edits[index]!.newText, expanded, theme)}`;
+	}
+	return body;
 }
 function formatEditResult(
 	args: RenderableEditArgs | undefined,
@@ -158,12 +221,22 @@ function buildEditCallComponent(
 	theme: Theme,
 	cwd: string,
 	outputPad: number,
+	streamingArgs: boolean,
+	expanded: boolean,
 ): EditCallRenderComponent {
 	component.setBgFn(getEditHeaderBg(component.preview, component.settledError, theme));
 	component.setSeparatorBg(getEditSeparatorBg(component.preview, component.settledError, theme));
 	component.setPaddingX(outputPad);
 	component.clear();
 	component.addChild(new Text(formatEditCall(args, theme, cwd), 0, 0));
+
+	if (!component.preview && streamingArgs) {
+		const body = formatStreamingPreview(args, expanded, theme);
+		if (body !== undefined) {
+			component.addChild(new Spacer(1));
+			component.addChild(new Text(body, 0, 0));
+		}
+	}
 
 	if (!component.preview) {
 		return component;
@@ -225,6 +298,8 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 			theme,
 			context.cwd,
 			context.outputPad,
+			!context.argsComplete,
+			context.expanded,
 		);
 	},
 	renderResult(result, _options, theme, context) {
@@ -254,6 +329,8 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 					theme,
 					context.cwd,
 					context.outputPad,
+					false,
+					context.expanded,
 				);
 			}
 		}

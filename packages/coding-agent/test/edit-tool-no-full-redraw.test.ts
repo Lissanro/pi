@@ -233,4 +233,59 @@ describe("edit tool TUI rendering", () => {
 		expect(rendered).not.toContain("+1 ");
 		expect(rendered).not.toContain("-1 ");
 	});
+
+	it("shows the streamed old and new text while the arguments are still streaming", async () => {
+		const dir = await mkdtemp(join(tmpdir(), "pi-edit-streaming-"));
+		tempDirs.push(dir);
+		const filePath = join(dir, "streaming.txt");
+		await writeFile(filePath, "before text\nafter text\n", "utf8");
+
+		const terminal = new FakeTerminal();
+		const tui: TUI = new TuiMainScreen(terminal);
+		const component = new ToolExecutionComponent(
+			"edit",
+			"tool-call-3",
+			{ path: filePath, edits: [{ oldText: "before text", newText: "" }] },
+			{},
+			createEditToolDefinition(process.cwd()),
+			tui,
+			process.cwd(),
+		);
+		tui.addChild(component);
+		tui.start();
+		await waitForRender();
+
+		// While the call streams, the streamed texts are shown as they arrive, without disk access.
+		let rendered = component.render(80).join("\n");
+		expect(rendered).toContain("oldText:");
+		expect(rendered).toContain("before text");
+		expect(rendered).toContain("newText:");
+
+		component.updateArgs({ path: "streaming.txt", edits: [{ oldText: "before text", newText: "after text" }] });
+		rendered = component.render(80).join("\n");
+		expect(rendered).toContain("after text");
+
+		// A long streamed text collapses like the write preview does.
+		component.updateArgs({
+			path: "streaming.txt",
+			edits: [{ oldText: "before text", newText: Array.from({ length: 15 }, (_, i) => `new line ${i}`).join("\n") }],
+		});
+		rendered = component.render(80).join("\n");
+		expect(rendered).toContain("new line 9");
+		expect(rendered).not.toContain("new line 10\n");
+		expect(rendered).toContain("more lines");
+
+		// Once the arguments are complete, the real diff against the file takes over.
+		component.updateArgs({ path: filePath, edits: [{ oldText: "before text", newText: "after text" }] });
+		component.setArgsComplete();
+		tui.requestRender();
+		await waitForRender();
+		await waitForRender();
+		rendered = await waitForRenderedText(
+			() => component.render(80).join("\n"),
+			"-1 before text",
+			() => tui.requestRender(true),
+		);
+		expect(rendered).not.toContain("oldText:");
+	});
 });
