@@ -8,6 +8,7 @@ import type {
 	AssistantMessageEventStream,
 	Model,
 	Provider,
+	StreamOptions,
 } from "@earendil-works/pi-ai";
 import { isRetryableErrorMessage, lazyStream, normalizeContext } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -61,7 +62,18 @@ function okStream(model: Model<Api>): AssistantMessageEventStream {
 	);
 }
 
-function fakeBase(): Provider {
+/** Base stream implementation that reports raw provider chunks through the stream hook, like a real api. */
+function chunkStream(model: Model<Api>, chunks: unknown[]) {
+	return (options: StreamOptions | undefined): AssistantMessageEventStream =>
+		lazyStream(model, async () =>
+			(async function* (): AsyncGenerator<AssistantMessageEvent> {
+				for (const chunk of chunks) await options?.onProviderStreamEvent?.(chunk, model);
+				yield { type: "done", reason: "stop", message: fakeAssistantMessage(model) };
+			})(),
+		);
+}
+
+function fakeBase(stream?: (options: StreamOptions | undefined) => AssistantMessageEventStream): Provider {
 	const provider: Provider = {
 		id: PROVIDER_ID,
 		name: "Test provider",
@@ -73,8 +85,8 @@ function fakeBase(): Provider {
 			},
 		},
 		getModels: () => [fakeModel()],
-		stream: (model) => okStream(model),
-		streamSimple: (model) => okStream(model),
+		stream: (_model, _context, options) => stream?.(options) ?? okStream(_model),
+		streamSimple: (_model, _context, options) => stream?.(options) ?? okStream(_model),
 	};
 	return provider;
 }
@@ -91,7 +103,7 @@ function errorMessages(events: AssistantMessageEvent[]): string[] {
 		.map((event) => event.error.errorMessage ?? "");
 }
 
-describe("models.json verifyModel (resident model verification)", () => {
+describe("models.json verifyModel (resident model and response stream verification)", () => {
 	let tempDirs: string[] = [];
 
 	afterEach(() => {
@@ -112,6 +124,7 @@ describe("models.json verifyModel (resident model verification)", () => {
 	async function setup(options: {
 		verifyModel?: string;
 		modelOverrides?: Record<string, unknown>;
+		stream?: (streamOptions: StreamOptions | undefined) => AssistantMessageEventStream;
 	}): Promise<{ provider: Provider; model: Model<Api> }> {
 		const dir = mkdtempSync(join(tmpdir(), "pi-test-model-verification-"));
 		tempDirs.push(dir);
@@ -135,7 +148,7 @@ describe("models.json verifyModel (resident model verification)", () => {
 		const path = join(dir, "models.json");
 		writeFileSync(path, JSON.stringify(modelsJson));
 		const modelConfig = await ModelConfig.load(path);
-		const provider = fakeBase();
+		const provider = fakeBase(options.stream);
 		const composed = composeModelProvider(PROVIDER_ID, provider, modelConfig, undefined);
 		const model = composed.getModels().find((entry) => entry.id === "test-model");
 		if (!model) throw new Error("composed provider lost the test model");
@@ -251,5 +264,65 @@ describe("models.json verifyModel (resident model verification)", () => {
 		expect(messages).toHaveLength(1);
 		expect(messages[0]).toContain("HTTP 404");
 		expect(isRetryableErrorMessage(messages[0]!)).toBe(true);
+	});
+
+	test("a streamed model field that mismatches the requirement aborts the stream without retries", async () => {
+		stubCatalog({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL-00001-of-00019.gguf" }] });
+		const { provider, model } = await setup({
+			verifyModel: "kimi-k3",
+			stream: chunkStream(fakeModel(), [{ model: "/mnt/models/GLM-5.2-744b-ud_q4_k_m.gguf" }]),
+		});
+		const events = await collect(provider.stream(model, normalizeContext({ messages: [] }), undefined));
+		const messages = errorMessages(events);
+		expect(messages).toHaveLength(1);
+		expect(messages[0]).toContain("model stream mismatch");
+		expect(messages[0]).toContain("GLM-5.2-744b-ud_q4_k_m.gguf");
+		expect(isRetryableErrorMessage(messages[0]!)).toBe(false);
+		expect(events.filter((event) => event.type === "done")).toHaveLength(0);
+	});
+
+	test("a streamed model field that matches passes and the caller's stream hook still runs", async () => {
+		stubCatalog({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL-00001-of-00019.gguf" }] });
+		const chunk = { model: "/mnt/models/Kimi-K3-UD-Q2_K_XL-00001-of-00019.gguf" };
+		const { provider, model } = await setup({
+			verifyModel: "kimi-k3",
+			stream: chunkStream(fakeModel(), [chunk]),
+		});
+		const callerHook = vi.fn();
+		const events = await collect(
+			provider.stream(model, normalizeContext({ messages: [] }), { onProviderStreamEvent: callerHook }),
+		);
+		expect(errorMessages(events)).toHaveLength(0);
+		expect(events.filter((event) => event.type === "done")).toHaveLength(1);
+		expect(callerHook).toHaveBeenCalledWith(chunk, expect.objectContaining({ id: "test-model" }));
+	});
+
+	test("streamed events without a model field pass the stream guard untouched", async () => {
+		stubCatalog({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL-00001-of-00019.gguf" }] });
+		const chunks = [{ delta: { content: "2+2 is 4" } }, null];
+		const { provider, model } = await setup({
+			verifyModel: "kimi-k3",
+			stream: chunkStream(fakeModel(), chunks),
+		});
+		const callerHook = vi.fn();
+		const events = await collect(
+			provider.stream(model, normalizeContext({ messages: [] }), { onProviderStreamEvent: callerHook }),
+		);
+		expect(errorMessages(events)).toHaveLength(0);
+		expect(events.filter((event) => event.type === "done")).toHaveLength(1);
+		expect(callerHook).toHaveBeenCalledTimes(2);
+	});
+
+	test("streamSimple applies the same stream guard", async () => {
+		stubCatalog({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL-00001-of-00019.gguf" }] });
+		const { provider, model } = await setup({
+			verifyModel: "kimi-k3",
+			stream: chunkStream(fakeModel(), [{ model: "/mnt/models/GLM-5.2-744b-ud_q4_k_m.gguf" }]),
+		});
+		const events = await collect(provider.streamSimple(model, normalizeContext({ messages: [] }), undefined));
+		const messages = errorMessages(events);
+		expect(messages).toHaveLength(1);
+		expect(messages[0]).toContain("model stream mismatch");
+		expect(isRetryableErrorMessage(messages[0]!)).toBe(false);
 	});
 });

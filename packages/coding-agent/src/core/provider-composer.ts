@@ -599,17 +599,36 @@ async function verifyResidentModel(
 	);
 }
 
-/** Run the models.json `verifyModel` requirement for a chat model, when one is configured. */
-async function runModelVerification(
-	model: Model<Api>,
-	config: ModelsJsonProvider | undefined,
-	signal: AbortSignal | undefined,
-): Promise<void> {
-	const expected =
+/** Resolve the models.json `verifyModel` requirement for a chat model, when one is configured. */
+function resolveVerifyModel(model: Model<Api>, config: ModelsJsonProvider | undefined): string | undefined {
+	return (
 		config?.modelOverrides?.[model.id]?.verifyModel ??
-		config?.models?.find((entry) => entry.id === model.id)?.verifyModel;
-	if (expected === undefined) return;
-	await verifyResidentModel(model, expected, signal);
+		config?.models?.find((entry) => entry.id === model.id)?.verifyModel
+	);
+}
+
+/**
+ * Wrap the caller's provider stream hook with the models.json `verifyModel` requirement: every
+ * `model` field a provider reports inside the response stream must keep matching it. A mismatch
+ * means the wrong model is answering this request, so the stream aborts with an error that must
+ * not be retried (classified in packages/ai retry.ts); repeating the request would answer with
+ * the same wrong model.
+ */
+function withStreamModelGuard(model: Model<Api>, expected: string, options: StreamOptions | undefined): StreamOptions {
+	const delegate = options?.onProviderStreamEvent;
+	return {
+		...options,
+		onProviderStreamEvent: async (data, eventModel) => {
+			// The hook receives raw provider payloads, so the shape is a wire-format guess.
+			const reported = typeof data === "object" && data !== null ? (data as { model?: unknown }).model : undefined;
+			if (typeof reported === "string" && reported.length > 0 && !verifyModelMatches(reported, expected)) {
+				throw new Error(
+					`model stream mismatch for ${model.provider}/${model.id}: the server streamed model "${reported}", but "${expected}" is required; aborting without retry`,
+				);
+			}
+			await delegate?.(data, eventModel);
+		},
+	};
 }
 
 export function validateExtensionProvider(
@@ -675,20 +694,22 @@ export function composeModelProvider(
 		lazyStream(
 			model,
 			async () => {
-				await runModelVerification(model, config, options?.signal);
+				const expected = resolveVerifyModel(model, config);
+				if (expected !== undefined) await verifyResidentModel(model, expected, options?.signal);
+				const guarded = expected === undefined ? options : withStreamModelGuard(model, expected, options);
 				if (extension?.streamSimple && model.api === extension.api) {
-					return extension.streamSimple(model, context, options as SimpleStreamOptions);
+					return extension.streamSimple(model, context, guarded as SimpleStreamOptions);
 				}
 				if (base && supportsBaseApi(model)) {
 					return simple
-						? base.streamSimple(model, context, options as SimpleStreamOptions)
-						: base.stream(model, context, options);
+						? base.streamSimple(model, context, guarded as SimpleStreamOptions)
+						: base.stream(model, context, guarded);
 				}
 				const api = getApiProvider(model.api);
 				if (!api) throw new Error(`No API provider registered for api: ${model.api}`);
 				return simple
-					? api.streamSimple(model, context, options as SimpleStreamOptions)
-					: api.stream(model, context, options);
+					? api.streamSimple(model, context, guarded as SimpleStreamOptions)
+					: api.stream(model, context, guarded);
 			},
 			undefined,
 			options?.signal,

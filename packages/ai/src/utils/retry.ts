@@ -5,6 +5,12 @@ function buildProviderErrorPattern(patterns: readonly string[]): RegExp {
 }
 
 const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
+	// llama.cpp model stream verification (coding-agent models.json `verifyModel`): the model
+	// reported inside the response stream must keep matching the requirement while the response
+	// is produced. A mismatch means the wrong model answered this request, and repeating it
+	// would answer with the same wrong model, so the failure is final, not transient.
+	"model stream mismatch",
+
 	// OpenCode Go/free-tier limits returned as 429 JSON error types by OpenCode's
 	// Zen API. These are subscription/account limits, not transient throttles.
 	"GoUsageLimitError",

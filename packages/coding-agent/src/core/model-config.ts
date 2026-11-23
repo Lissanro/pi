@@ -45,7 +45,7 @@ const ModelFieldDescriptions = {
 	contextWindow: "Context window in tokens.",
 	maxTokens: "Maximum output tokens.",
 	verifyModel:
-		"llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent. Absent disables verification.",
+		"llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification.",
 } as const;
 
 const ModelDefinitionSchema = Type.Object({
