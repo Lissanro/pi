@@ -1457,6 +1457,41 @@ export class SessionManager {
 		return entry.id;
 	}
 
+	/**
+	 * Append a copy of an existing compaction entry as a child of the current
+	 * leaf. Used when re-branching (edits creating swipe versions, swipe
+	 * regeneration) must carry the compaction boundary onto the new branch:
+	 * without the copy the new path holds no compaction entry and
+	 * buildContextEntries returns the full history, re-expanding the session.
+	 * The copy keeps the source fields verbatim, including systemMessage and
+	 * usage. firstKeptEntryId resolves to the first of: the caller-supplied
+	 * override (a reference the caller re-created on this branch, such as a
+	 * copied follower or the replacement message), the source reference when
+	 * it still names an entry on the active branch path, or the copy itself
+	 * (the old reference is gone, so the kept range restarts at the boundary).
+	 */
+	appendCompactionCopy(source: CompactionEntry, firstKeptEntryId?: string): string {
+		const id = generateId(this.byId);
+		const onPath = this.getBranch().some((entry) => entry.id === source.firstKeptEntryId);
+		const entry: CompactionEntry = {
+			type: "compaction",
+			id,
+			parentId: this.leafId,
+			timestamp: new Date().toISOString(),
+			summary: source.summary,
+			firstKeptEntryId: firstKeptEntryId ?? (onPath ? source.firstKeptEntryId : id),
+			tokensBefore: source.tokensBefore,
+			details: source.details,
+			usage: source.usage,
+			fromHook: source.fromHook,
+			summaryTokens: source.summaryTokens,
+			systemMessage: source.systemMessage,
+			...(source.deletedAt !== undefined ? { deletedAt: source.deletedAt } : {}),
+		};
+		this._appendEntry(entry);
+		return entry.id;
+	}
+
 	/** Append a custom entry (for extensions) as child of current leaf, then advance leaf. Returns entry id. */
 	appendCustomEntry(customType: string, data?: unknown): string {
 		const entry: CustomEntry = {

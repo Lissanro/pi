@@ -2300,7 +2300,22 @@ export class AgentSession {
 		if (group.role === "user") {
 			throw new Error("User messages cannot be regenerated.");
 		}
+		// Compaction entries inside the abandoned version subtree carry the
+		// compaction boundary onto the new branch: without them the new path
+		// holds no compaction entry, buildContextEntries returns the full
+		// history, and the session re-expands. The copies go before the
+		// regenerated response so it continues the compacted context; a
+		// kept-range start on the shared prefix stays verbatim, one inside the
+		// abandoned subtree restarts at the copy (appendCompactionCopy).
+		const branch = this.sessionManager.getBranch();
+		const anchorIndex = branch.findIndex((entry) => entry.id === group.anchorEntryId);
+		const carriedCompactions = branch
+			.slice(anchorIndex + 1)
+			.filter((entry): entry is CompactionEntry => entry.type === "compaction");
 		this.sessionManager.branch(group.anchorEntryId);
+		for (const compaction of carriedCompactions) {
+			this.sessionManager.appendCompactionCopy(compaction);
+		}
 		this._refreshFinalizedContext();
 		this._restoreToolsFromTranscript();
 	}
@@ -2815,31 +2830,51 @@ export class AgentSession {
 			this.sessionManager.replaceMessages([{ entryId: target.entryId, message }]);
 			return;
 		}
-		// Messages that followed the target on the current branch (its tool results
-		// and trailing harness messages) are attached to the original version. A new
-		// swipe version gets its own copies so the trailing context matches without
-		// sharing entries; editing one version never affects the other's content.
-		// Tool results carried by the edit block override the copies, and results
-		// whose tool call the edited message no longer makes stay on the original
-		// version. Deleted status lives on the entry, not the message, so each copy
-		// is re-marked from its source entry: without that, soft-deleted followers
-		// reappear on the new version.
+		// Entries that followed the target on the current branch are attached to
+		// the original version. A new swipe version gets its own copies so the
+		// trailing context matches without sharing entries; editing one version
+		// never affects the other's content. Tool results carried by the edit
+		// block override the copies, and results whose tool call the edited
+		// message no longer makes stay on the original version. Deleted status
+		// lives on the entry, not the message, so each copy is re-marked from
+		// its source entry: without that, soft-deleted followers reappear on
+		// the new version.
 		const branch = this.sessionManager.getBranch();
 		const targetIndex = branch.findIndex((entry) => entry.id === target.entryId);
-		const followerEntries = branch
-			.slice(targetIndex + 1)
-			.filter((entry): entry is SessionMessageEntry => entry.type === "message");
+		const followerEntries = branch.slice(targetIndex + 1);
 		const overrideById = new Map((block.toolResults ?? []).map((result) => [result.id, result]));
 		const blockCallIds = new Set(block.content.filter((c) => c.type === "toolCall").map((c) => c.id));
 
+		// Translations from old follower entry ids to the copies appended on the
+		// new branch, used to repoint a carried compaction's firstKeptEntryId at
+		// the copy of the entry it referenced.
+		const followerIdMap = new Map<string, string>();
 		const appendFollower = (message: Message | CustomMessage | BashExecutionMessage, source: SessionMessageEntry) => {
 			const appendedId = this.sessionManager.appendMessage(message);
 			this.sessionManager.copyDeletedStatus(source.id, appendedId);
+			followerIdMap.set(source.id, appendedId);
 		};
 
 		this.sessionManager.branch(targetEntry.parentId);
-		this.sessionManager.appendMessage(message);
+		const appendedMessageId = this.sessionManager.appendMessage(message);
 		for (const followerEntry of followerEntries) {
+			// Compaction entries between the target and the branch end carry the
+			// compaction boundary over; dropping them leaves the new path without
+			// a compaction entry, buildContextEntries returns the full history,
+			// and the session re-expands. References re-created on this branch
+			// (copied followers, the edited message replacing the target) are
+			// repointed via followerIdMap/appendedMessageId; references into the
+			// shared prefix and self-references resolve inside
+			// appendCompactionCopy.
+			if (followerEntry.type === "compaction") {
+				const firstKeptEntryId =
+					followerIdMap.get(followerEntry.firstKeptEntryId) ??
+					(followerEntry.firstKeptEntryId === target.entryId ? appendedMessageId : undefined);
+				const copyId = this.sessionManager.appendCompactionCopy(followerEntry, firstKeptEntryId);
+				followerIdMap.set(followerEntry.id, copyId);
+				continue;
+			}
+			if (followerEntry.type !== "message") continue;
 			const followerMessage = followerEntry.message as Message | CustomMessage | BashExecutionMessage;
 			if (followerMessage.role === "toolResult") {
 				const toolCallId = (followerMessage as ToolResultMessage).toolCallId;

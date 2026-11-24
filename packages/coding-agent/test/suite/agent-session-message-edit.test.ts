@@ -15,6 +15,7 @@ import {
 	isMessageEdit,
 	parseMessageEdits,
 } from "../../src/core/message-edit.ts";
+import type { CompactionEntry, SessionMessageEntry } from "../../src/core/session-manager.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function getAssistantTexts(harness: Harness): string[] {
@@ -618,6 +619,168 @@ describe("AgentSession.applyMessageEdits", () => {
 		expect(assistantMessages).toHaveLength(2);
 		expect(getMessageText(assistantMessages[0])).toBe("ok");
 		expect(getMessageText(assistantMessages[1])).toBe("");
+	});
+
+	// A response followed by an abort notice: the shape where an id=0 edit
+	// re-branches and must carry a later-appended compaction boundary over.
+	// Each test appends the compaction itself with the firstKeptEntryId that
+	// selects the repointing case it exercises.
+	function seedAbortedResponse(harness: Harness): {
+		userEntryId: string;
+		responseEntryId: string;
+		abortEntryId: string;
+	} {
+		const sessionManager = harness.sessionManager;
+		const branch = sessionManager.getBranch();
+		const userEntry = branch.find(
+			(entry) => entry.type === "message" && (entry as SessionMessageEntry).message.role === "user",
+		) as SessionMessageEntry;
+		const responseEntry = branch.find(
+			(entry) => entry.type === "message" && getMessageText((entry as SessionMessageEntry).message) === "hi",
+		) as SessionMessageEntry;
+		const abortEntryId = sessionManager.appendMessage({
+			role: "assistant",
+			content: [],
+			api: "openai-responses",
+			provider: "openai",
+			model: "unknown",
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "aborted",
+			timestamp: Date.now(),
+		} as Message);
+		return { userEntryId: userEntry.id, responseEntryId: responseEntry.id, abortEntryId };
+	}
+
+	it("carries a compaction entry onto an id=0 swipe version with its kept range repointed", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("hi")]);
+		await harness.session.prompt("user");
+
+		// The kept range starts at the response - the id=0 edit target - so the
+		// carried compaction must repoint it at the edited message.
+		const { responseEntryId } = seedAbortedResponse(harness);
+		const sessionManager = harness.sessionManager;
+		sessionManager.appendCompaction("compacted summary", responseEntryId, 1234);
+
+		const result = harness.session.applyMessageEdits('<pi_edit id="0" role="assistant">edited hi</pi_edit>');
+		expect(result).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+
+		// The new branch ends with a carried compaction whose kept range starts
+		// at the edited message: the context is the summaries block followed by
+		// the edited message and the abort notice, not the full history.
+		const newBranch = sessionManager.getBranch();
+		const carried = newBranch.filter((entry) => entry.type === "compaction");
+		expect(carried).toHaveLength(1);
+		expect((carried[0] as CompactionEntry).firstKeptEntryId).toBe(newBranch[newBranch.length - 3].id);
+		const contextEntries = sessionManager.buildContextEntries();
+		expect(contextEntries).toHaveLength(3);
+		expect(contextEntries[0].type).toBe("compaction");
+		expect(getMessageText((contextEntries[1] as SessionMessageEntry).message)).toBe("edited hi");
+		expect(getMessageText((contextEntries[2] as SessionMessageEntry).message)).toBe("");
+
+		// The edited message is a proper swipe version of the original (1/2).
+		const group = harness.session.getSwipeGroup();
+		expect(group?.versions).toHaveLength(2);
+		expect(group?.currentIndex).toBe(1);
+		expect(getMessageText(group!.versions[0].message)).toBe("hi");
+	});
+
+	it("keeps a carried compaction's kept-range start that survives on the shared prefix", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("hi")]);
+		await harness.session.prompt("user");
+
+		// The kept range starts at the user message - before the edit target on
+		// the shared prefix - so it stays valid as-is and the user message
+		// remains verbatim in the compacted context.
+		const { userEntryId } = seedAbortedResponse(harness);
+		const sessionManager = harness.sessionManager;
+		sessionManager.appendCompaction("compacted summary", userEntryId, 1234);
+
+		const result = harness.session.applyMessageEdits('<pi_edit id="0" role="assistant">edited hi</pi_edit>');
+		expect(result.versioned).toBe(1);
+
+		const carried = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
+		expect(carried).toHaveLength(1);
+		expect((carried[0] as CompactionEntry).firstKeptEntryId).toBe(userEntryId);
+		const contextEntries = sessionManager.buildContextEntries();
+		expect(contextEntries).toHaveLength(4);
+		expect(contextEntries[0].type).toBe("compaction");
+		expect(getMessageText((contextEntries[1] as SessionMessageEntry).message)).toBe("user");
+		expect(getMessageText((contextEntries[2] as SessionMessageEntry).message)).toBe("edited hi");
+	});
+
+	it("carries a soft-deleted compaction entry onto an id=0 swipe version", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("hi")]);
+		await harness.session.prompt("user");
+
+		// A kept range cannot start at a copied follower through an id=0 edit: a
+		// kept range after the target would hide the target from the visible
+		// context, leaving nothing to edit. The reachable follower case is a
+		// soft-deleted compaction: the session is un-compacted, the target stays
+		// editable, and the deleted status must carry onto the new branch so
+		// /restore can still resurrect the boundary there.
+		const { responseEntryId } = seedAbortedResponse(harness);
+		const sessionManager = harness.sessionManager;
+		const compactionId = sessionManager.appendCompaction("compacted summary", responseEntryId, 1234);
+		sessionManager.softDeleteUnits([{ entryId: compactionId }]);
+
+		const result = harness.session.applyMessageEdits('<pi_edit id="0" role="assistant">edited hi</pi_edit>');
+		expect(result.versioned).toBe(1);
+
+		const newBranch = sessionManager.getBranch();
+		const carried = newBranch.filter((entry) => entry.type === "compaction");
+		expect(carried).toHaveLength(1);
+		expect((carried[0] as CompactionEntry).deletedAt).toBeDefined();
+		// No visible compaction on the new branch: the context is the full
+		// history with the edited message in place.
+		const contextEntries = sessionManager.buildContextEntries();
+		expect(contextEntries.some((entry) => entry.type === "compaction")).toBe(false);
+		expect(contextEntries).toHaveLength(4);
+		expect(getMessageText((contextEntries[2] as SessionMessageEntry).message)).toBe("edited hi");
+	});
+
+	it("keeps the compaction boundary when regenerating a swipe after compaction", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("hi")]);
+		await harness.session.prompt("user");
+
+		// A compaction directly after the response: the version subtree being
+		// abandoned by the regeneration holds the boundary.
+		const sessionManager = harness.sessionManager;
+		const branch = sessionManager.getBranch();
+		const responseEntryId = branch[branch.length - 1].id;
+		sessionManager.appendCompaction("compacted summary", responseEntryId, 1234);
+
+		const group = harness.session.getSwipeGroup();
+		expect(group?.role).toBe("assistant");
+		harness.session.prepareSwipeRegeneration(group!);
+
+		// The new branch carries the compaction; its kept range pointed into
+		// the abandoned subtree, so it restarts at the copy and the context is
+		// the summaries block alone, not the full history.
+		const carried = sessionManager.getBranch().filter((entry) => entry.type === "compaction");
+		expect(carried).toHaveLength(1);
+		expect((carried[0] as CompactionEntry).firstKeptEntryId).toBe((carried[0] as CompactionEntry).id);
+		const contextEntries = sessionManager.buildContextEntries();
+		expect(contextEntries).toHaveLength(1);
+		expect(contextEntries[0].type).toBe("compaction");
 	});
 
 	it("getEditableMessage returns messages counting from the latest", async () => {
