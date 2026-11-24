@@ -16,6 +16,7 @@ setPadLinesToWidth(true);
 import { getReadmePath } from "../src/config.ts";
 import type { ToolDefinition } from "../src/core/extensions/types.ts";
 import { type BashOperations, createBashToolDefinition } from "../src/core/tools/bash.ts";
+import { createEditToolDefinition } from "../src/core/tools/edit.ts";
 import { createReadTool, createReadToolDefinition } from "../src/core/tools/read.ts";
 import { withBuiltInRenderers } from "../src/core/tools/renderers/index.ts";
 import { createWriteToolDefinition } from "../src/core/tools/write.ts";
@@ -539,6 +540,42 @@ describe("ToolExecutionComponent parity", () => {
 		expect(rendered).toContain("one");
 		expect(rendered).toContain("two");
 		expect(rendered).not.toContain("two\n\n");
+	});
+
+	// A stopped (aborted or errored) call keeps the streamed partial arguments
+	// in the transcript; the component must still show them after the error
+	// result lands. argsComplete stays false for stopped calls, so the call
+	// renderer receives the same partial-args view the stream showed.
+	test("renders partial arguments for a stopped write call", () => {
+		const component = new ToolExecutionComponent(
+			"write",
+			"tool-abort-1",
+			{ path: "/tmp/example.txt", content: "partial content that survived the abort" },
+			{},
+			createWriteToolDefinition(process.cwd()),
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [{ type: "text", text: "Operation aborted" }], isError: true });
+		const rendered = stripAnsi(component.render(120).join("\n"));
+		expect(rendered).toContain("partial content that survived the abort");
+		expect(rendered).toContain("Operation aborted");
+	});
+
+	test("renders partial arguments for a stopped edit call", () => {
+		const component = new ToolExecutionComponent(
+			"edit",
+			"tool-abort-2",
+			{ path: "/tmp/example.txt", edits: [{ oldText: "before text", newText: "after text" }] },
+			{},
+			createEditToolDefinition(process.cwd()),
+			createFakeTui(),
+			process.cwd(),
+		);
+		component.updateResult({ content: [{ type: "text", text: "Operation aborted" }], isError: true });
+		const rendered = stripAnsi(component.render(120).join("\n"));
+		expect(rendered).toContain("oldText:");
+		expect(rendered).toContain("before text");
 	});
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.

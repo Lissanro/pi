@@ -323,13 +323,16 @@ export const editRenderers: Pick<ToolDefinition<any, any>, "renderCall" | "rende
 				changed = true;
 			}
 			if (changed) {
+				// Streaming-args state matches the call renderer's view: a stopped
+				// call (argsComplete false) keeps its streamed-text preview after
+				// the error result settles, a completed call shows only the diff.
 				buildEditCallComponent(
 					callComponent,
 					context.args as RenderableEditArgs | undefined,
 					theme,
 					context.cwd,
 					context.outputPad,
-					false,
+					!context.argsComplete,
 					context.expanded,
 				);
 			}
