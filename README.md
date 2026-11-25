@@ -27,6 +27,8 @@ The summarization request carries exactly what the chat contains - system prompt
 
 Rendered lines carry only their own content: no padding by default and no inserted line breaks, so copying multiline text with the mouse produces exactly what was written, and code blocks render verbatim. The upstream look is one setting away: `padLines` (full-width padding), `wrapLines` (wrap with newlines at the terminal width), `messageBackground`, and `messageSeparator`.
 
+Tool call arguments stream into the transcript as they form: the edit call renders its streamed old and new text shaped like the final diff - old lines in the diff-removed color behind `-`, new lines in the diff-added color behind `+`, capped at ten lines with an expand hint - and the real diff against the file takes over once the arguments complete, so the in-progress view and the settled view read as one continuum. A stopped call keeps its streamed preview next to the error instead of collapsing.
+
 ## Footer stats
 
 The footer shows the session's token usage and context state on the status line. Each item reads as follows: `↑` is total input tokens, `↓` total output tokens, `R` prompt-cache read tokens, `W` prompt-cache write tokens, `CH` the latest prompt-cache hit rate, and `$` the estimated cost. The context indicator shows the current context over the model's context window with the percentage, e.g. `89k/256k (34.7%)`, so the current context length is directly readable; `?` means the count is unknown (e.g. right after compaction, before the next response). The `k`/`M` suffixes divide by the `tokenCountBase` setting (default 1024, matching model context windows: a 256K window renders as `256k`; set it to 1000 for decimal), which can be changed in `/settings`.
