@@ -9,7 +9,12 @@
 import { Box, Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { renderDiff } from "../../../modes/interactive/components/diff.ts";
 import { keyHint } from "../../../modes/interactive/components/keybinding-hints.ts";
-import { isMessageBackground, isMessageSeparator, type Theme } from "../../../modes/interactive/theme/theme.ts";
+import {
+	isMessageBackground,
+	isMessageSeparator,
+	type Theme,
+	type ThemeColor,
+} from "../../../modes/interactive/theme/theme.ts";
 import type { ToolDefinition } from "../../extensions/types.ts";
 import type { EditToolDetails } from "../edit.ts";
 import { computeEditsDiff, type Edit, type EditDiffError, type EditDiffResult } from "../edit-diff.ts";
@@ -113,14 +118,20 @@ function getStreamingEdits(args: RenderableEditArgs | undefined): Array<{ oldTex
 	return streamable;
 }
 
-function formatStreamedText(label: string, text: string, expanded: boolean, theme: Theme): string {
+/**
+ * One streamed side rendered like the final diff's own lines: the old text in
+ * the diff-removed color behind "-", the new text in the diff-added color
+ * behind "+". Line numbers stay off while streaming: positions are not final
+ * until the diff against the file is computed.
+ */
+function formatStreamedSide(text: string, prefix: string, color: ThemeColor, expanded: boolean, theme: Theme): string {
 	const lines = text.length === 0 ? [] : replaceTabs(normalizeDisplayText(text)).split("\n");
 	const displayLines = expanded ? lines : lines.slice(0, EDIT_STREAMING_PREVIEW_LINES);
-	const remaining = lines.length - displayLines.length;
-	let out = theme.fg("muted", label);
-	if (displayLines.length > 0) {
-		out += `\n${displayLines.map((line) => theme.fg("toolOutput", line)).join("\n")}`;
+	if (displayLines.length === 0) {
+		return "";
 	}
+	let out = displayLines.map((line) => theme.fg(color, prefix + line)).join("\n");
+	const remaining = lines.length - displayLines.length;
 	if (remaining > 0) {
 		out += theme.fg("muted", `\n... (${remaining} more lines, ${keyHint("app.tools.expand", "to expand")})`);
 	}
@@ -139,13 +150,19 @@ function formatStreamingPreview(
 	}
 	let body = "";
 	for (let index = 0; index < edits.length; index++) {
-		if (index > 0) {
+		const parts = [
+			formatStreamedSide(edits[index]!.oldText, "-", "toolDiffRemoved", expanded, theme),
+			formatStreamedSide(edits[index]!.newText, "+", "toolDiffAdded", expanded, theme),
+		].filter((part) => part !== "");
+		if (parts.length === 0) {
+			continue;
+		}
+		if (body !== "") {
 			body += `\n${theme.fg("muted", "---")}\n`;
 		}
-		body += formatStreamedText("oldText:", edits[index]!.oldText, expanded, theme);
-		body += `\n${formatStreamedText("newText:", edits[index]!.newText, expanded, theme)}`;
+		body += parts.join("\n");
 	}
-	return body;
+	return body === "" ? undefined : body;
 }
 function formatEditResult(
 	args: RenderableEditArgs | undefined,

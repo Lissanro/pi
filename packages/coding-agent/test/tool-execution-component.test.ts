@@ -574,8 +574,8 @@ describe("ToolExecutionComponent parity", () => {
 		);
 		component.updateResult({ content: [{ type: "text", text: "Operation aborted" }], isError: true });
 		const rendered = stripAnsi(component.render(120).join("\n"));
-		expect(rendered).toContain("oldText:");
-		expect(rendered).toContain("before text");
+		expect(rendered).toContain("-before text");
+		expect(rendered).toContain("+after text");
 	});
 
 	// #9265: every argument delta re-ran the call renderer; a streamed `write` re-highlighted its whole content each time.

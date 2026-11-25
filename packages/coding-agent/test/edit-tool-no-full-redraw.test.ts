@@ -255,15 +255,16 @@ describe("edit tool TUI rendering", () => {
 		tui.start();
 		await waitForRender();
 
-		// While the call streams, the streamed texts are shown as they arrive, without disk access.
+		// While the call streams, the streamed texts are shown diff-shaped as they
+		// arrive, without disk access: the old side removed (red behind "-"), the
+		// new side added (green behind "+"); a side with no content yet is absent.
 		let rendered = component.render(80).join("\n");
-		expect(rendered).toContain("oldText:");
-		expect(rendered).toContain("before text");
-		expect(rendered).toContain("newText:");
+		expect(rendered).toContain("-before text");
+		expect(rendered).not.toContain("newText:");
 
 		component.updateArgs({ path: "streaming.txt", edits: [{ oldText: "before text", newText: "after text" }] });
 		rendered = component.render(80).join("\n");
-		expect(rendered).toContain("after text");
+		expect(rendered).toContain("+after text");
 
 		// A long streamed text collapses like the write preview does.
 		component.updateArgs({
