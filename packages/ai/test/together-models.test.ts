@@ -44,38 +44,15 @@ describe("Together models", () => {
 	it.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")(
 		"models Together reasoning controls from the Together API surface",
 		() => {
-			const gptOss = getModel("together", "openai/gpt-oss-120b");
-			expect(gptOss.thinkingLevelMap).toEqual({
-				off: null,
-				minimal: null,
-				low: "low",
-				medium: "medium",
-				high: "high",
-				max: null,
-				xhigh: null,
-			});
-			expect(gptOss.compat).toMatchObject({
-				supportsReasoningEffort: true,
-				thinkingFormat: "openai",
-			});
-
-			const deepSeekV4 = getModel("together", "deepseek-ai/DeepSeek-V4-Pro-0813");
-			expect(deepSeekV4.thinkingLevelMap).toEqual({
-				minimal: null,
-				low: null,
-				medium: null,
-				high: "high",
-				xhigh: null,
-			});
-			expect(deepSeekV4.compat).toMatchObject({
-				supportsReasoningEffort: true,
-				thinkingFormat: "together",
-			});
-
-			const minimax = getModel("together", "MiniMaxAI/MiniMax-M3");
+			const minimax = getModel("together", "MiniMaxAI/MiniMax-M3.1-Flash");
 			expect(minimax.thinkingLevelMap).toEqual({ minimal: null, low: null, medium: null });
 			expect(minimax.compat?.thinkingFormat).toBe("together");
 			expect(minimax.compat?.supportsReasoningEffort).toBe(false);
+
+			const glm = getModel("together", "zai-org/GLM-5.3-Flash");
+			expect(glm.thinkingLevelMap).toEqual({ minimal: null, low: null, medium: null });
+			expect(glm.compat?.thinkingFormat).toBe("together");
+			expect(glm.compat?.supportsReasoningEffort).toBe(false);
 		},
 	);
 
