@@ -335,6 +335,9 @@ describe("TUI crash dump without configured log directory", () => {
 			tui.start();
 			await terminal.waitForRender();
 
+			// The crash guard only fires when wrapping is enabled (crystal default wraps off),
+			// so enable it explicitly for the overflow assertion.
+			setWrapLinesToWidth(true);
 			component.lines = ["ok", "x".repeat(60)];
 			assert.throws(
 				() => tui.renderNow(),
@@ -348,6 +351,7 @@ describe("TUI crash dump without configured log directory", () => {
 			// The terminal leaves raw mode before the error propagates.
 			assert.equal(terminalStops, 1);
 		} finally {
+			setWrapLinesToWidth(false);
 			rmSync(crashDir, { recursive: true, force: true });
 		}
 	});
