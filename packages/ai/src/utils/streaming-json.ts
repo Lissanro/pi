@@ -449,6 +449,29 @@ export class StreamingJsonParser {
  * `StreamingJsonParser` for the partial arguments in between. Providers keep one per call in their own stream state,
  * never on the content block, so the raw text never reaches partial messages or transcripts.
  */
+/**
+ * True when `text` ends before a JSON value could close: inside a string or with an unclosed
+ * bracket. Truncation is what an interrupted stream leaves behind; complete text that still fails
+ * to parse means the model sent malformed arguments, not a cut-off stream.
+ */
+function isTruncatedJsonText(text: string): boolean {
+	let inString = false;
+	let escaped = false;
+	let depth = 0;
+	for (const ch of text) {
+		if (inString) {
+			if (escaped) escaped = false;
+			else if (ch === "\\") escaped = true;
+			else if (ch === '"') inString = false;
+			continue;
+		}
+		if (ch === '"') inString = true;
+		else if (ch === "{" || ch === "[") depth++;
+		else if (ch === "}" || ch === "]") depth--;
+	}
+	return inString || depth > 0;
+}
+
 export class ToolCallArgumentsStream {
 	#text = "";
 	#parser = new StreamingJsonParser();
@@ -483,13 +506,15 @@ export class ToolCallArgumentsStream {
 
 	/**
 	 * The final arguments: one full parse of the complete text, which reports malformed arguments.
-	 * When the text is malformed or the stream ended before the arguments closed (abort, output
-	 * cutoff), the last streamed partial snapshot is kept so the content received so far survives
-	 * in the transcript; `argumentsError` still blocks execution of the incomplete call.
+	 * When the stream ended before the arguments closed (abort, output cutoff - the text is
+	 * structurally truncated), the last streamed partial snapshot is kept so the content received
+	 * so far survives in the transcript; `argumentsError` still blocks execution of the call.
+	 * Complete-but-malformed text follows the parse result exactly: `arguments` is `{}` and no
+	 * prefix survives, so validation never reports a parsed prefix as if the model sent it.
 	 */
 	finish(): Pick<ToolCall, "arguments" | "argumentsError"> {
 		const result = parseToolCallArguments(this.#text);
-		if (result.argumentsError !== undefined) {
+		if (result.argumentsError !== undefined && isTruncatedJsonText(this.#text)) {
 			const partial = this.#partial();
 			if (Object.keys(partial).length > 0) return { arguments: partial, argumentsError: result.argumentsError };
 		}
