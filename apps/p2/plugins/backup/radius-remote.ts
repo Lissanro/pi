@@ -1,6 +1,7 @@
 // Radius's HTTP adapter for Chord's session-sync remote contract.
 import type { Context } from "@p2/app/v1";
 import {
+	type BatchInfo,
 	type JsonObject,
 	type PutBatchResult,
 	type RemoteListing,
@@ -22,7 +23,8 @@ const PROTOCOL_HEADER = "pi-sync-protocol";
 /** Radius's code for a write this client's protocol is too old for: the session moved under newer rules. */
 const PROTOCOL_TOO_OLD = "protocol_too_old";
 
-type ErrorBody = { error?: { message?: string; code?: string; details?: Record<string, unknown> } };
+/** Radius's error answer, as far as it could be read. */
+type RadiusError = { readonly message?: string; readonly code?: string; readonly details: Record<string, unknown> };
 
 /**
  * Chord session storage through Radius's server-scoped HTTP API. The first consumer backs up and restores sessions;
@@ -49,27 +51,33 @@ export class RadiusSyncRemote implements SessionSyncStore {
 	): Promise<PutBatchResult> {
 		const query = new URLSearchParams({ to: String(to) });
 		if (options.archive === true) query.set("archive", "1");
-		const response = await this.#request(`/${encodeURIComponent(sessionId)}/batches/${after}?${query}`, context, {
+		const init: StreamedInit = {
 			method: "PUT",
 			headers: { "content-type": "application/gzip" },
-			body: await collect(body),
-		});
+			body: streamOf(body),
+			// A body sent as it is read (chunked, no length known up front): fetch needs to be told so.
+			duplex: "half",
+		};
+		const response = await this.#request(
+			`/${encodeURIComponent(sessionId)}/batches/${after}?${query}`,
+			context,
+			init,
+		);
 		if (response.status === 201) return { type: "created" };
 		if (response.status === 409) {
-			const { error } = (await response.json()) as ErrorBody;
-			const details = error?.details ?? {};
-			if (error?.code === "slot_taken" && isSeq(details.to) && typeof details.device === "string")
+			const error = errorOf(await response.json());
+			const { details } = error;
+			if (error.code === "slot_taken" && isSeq(details.to) && typeof details.device === "string")
 				return { type: "exists", to: details.to, device: details.device };
-			if (error?.code === "not_head" && isSeq(details.head)) return { type: "not_head", head: details.head };
+			if (error.code === "not_head" && isSeq(details.head)) return { type: "not_head", head: details.head };
 			// Chord needs one terminal divergence result instead of a transport error its scheduler would retry forever.
-			if (error?.code === "slot_content_mismatch" && isSeq(details.to))
-				return { type: "not_head", head: details.to };
-			if ((error?.code === "next_id_regression" || error?.code === "legacy_session_history") && isSeq(details.head))
+			if (error.code === "slot_content_mismatch" && isSeq(details.to)) return { type: "not_head", head: details.to };
+			if ((error.code === "next_id_regression" || error.code === "legacy_session_history") && isSeq(details.head))
 				return { type: "not_head", head: details.head };
 			throw new RadiusSyncError(
-				`Radius sync could not upload a batch: 409${error?.message ? ` ${error.message}` : ""}`,
+				`Radius sync could not upload a batch: 409${error.message ? ` ${error.message}` : ""}`,
 				409,
-				error?.code,
+				error.code,
 			);
 		}
 		throw await failure(response, "upload a batch");
@@ -87,28 +95,14 @@ export class RadiusSyncRemote implements SessionSyncStore {
 		const response = await this.#request(`/${encodeURIComponent(sessionId)}`, context);
 		if (response.status === 404) return { batches: [], snapshots: [] };
 		if (!response.ok) throw await failure(response, "list a session");
-		const { batches, snapshots } = (await response.json()) as RemoteListing;
-		return { batches, snapshots };
+		return listingOf(await response.json());
 	}
 
 	async sessions(cursor: string | undefined, context: Context): Promise<SessionChanges> {
 		const query = new URLSearchParams({ cursor: cursor ?? "0", limit: String(PAGE_SIZE) });
 		const response = await this.#request(`?${query}`, context);
 		if (!response.ok) throw await failure(response, "list sessions");
-		const page = (await response.json()) as {
-			sessions: { id: string; head: Seq; meta: JsonObject | null }[];
-			cursor: number;
-			more: boolean;
-		};
-		return {
-			sessions: page.sessions.map((session) => ({
-				id: session.id,
-				head: session.head,
-				meta: session.meta ?? undefined,
-			})),
-			cursor: String(page.cursor),
-			more: page.more,
-		};
+		return changesOf(await response.json());
 	}
 
 	async putMeta(sessionId: string, meta: JsonObject, context: Context): Promise<void> {
@@ -124,7 +118,9 @@ export class RadiusSyncRemote implements SessionSyncStore {
 		const response = await this.#request(`/${encodeURIComponent(sessionId)}/meta`, context);
 		if (response.status === 404) return undefined;
 		if (!response.ok) throw await failure(response, "read a session description");
-		return (await response.json()) as JsonObject;
+		const meta: unknown = await response.json();
+		if (!isObject(meta)) throw malformed("read a session description");
+		return meta;
 	}
 
 	async #body(path: string, context: Context, operation: string): Promise<SyncBody | undefined> {
@@ -150,22 +146,30 @@ export class RadiusSyncRemote implements SessionSyncStore {
 	}
 }
 
-/** Radius currently accepts one HTTP request body, so the prototype collects Chord's streamed body at this boundary. */
-async function collect(body: SyncBody): Promise<Uint8Array<ArrayBuffer>> {
-	const chunks: Uint8Array[] = [];
-	let size = 0;
-	for await (const chunk of body) {
-		chunks.push(chunk);
-		size += chunk.length;
-	}
-	// Joined without Node's `Buffer`: a plugin's file loaded by another plugin may import only host packages.
-	const joined = new Uint8Array(size);
-	let at = 0;
-	for (const chunk of chunks) {
-		joined.set(chunk, at);
-		at += chunk.length;
-	}
-	return joined;
+/** A request whose body streams; `duplex` is Node's fetch option, which the DOM type p2 uses lacks. */
+type StreamedInit = RequestInit & { readonly duplex: "half" };
+
+/**
+ * `body` as a request body that streams: each piece is taken from `body` only when the request reads the next one
+ * (`highWaterMark` 0), so the server holds about one piece per upload, never the whole body, and a slow Radius slows the
+ * worker that produces the pieces instead of filling memory.
+ */
+function streamOf(body: SyncBody): ReadableStream<Uint8Array> {
+	const pieces = body[Symbol.asyncIterator]();
+	return new ReadableStream<Uint8Array>(
+		{
+			async pull(controller) {
+				const next = await pieces.next();
+				if (next.done) controller.close();
+				else controller.enqueue(next.value);
+			},
+			// The request stopped reading (aborted, failed): the producer stops too.
+			async cancel(reason) {
+				await pieces.return?.(reason);
+			},
+		},
+		{ highWaterMark: 0 },
+	);
 }
 
 function isSeq(value: unknown): value is Seq {
@@ -201,16 +205,71 @@ export function isTerminalSyncError(error: unknown): boolean {
 }
 
 async function failure(response: Response, operation: string): Promise<RadiusSyncError> {
-	let error: ErrorBody["error"];
+	let error: RadiusError = { details: {} };
 	try {
-		error = ((await response.json()) as ErrorBody).error;
+		error = errorOf(await response.json());
 	} catch {
-		// The response was not a Radius JSON error.
+		// The response was not JSON: its status says enough.
 	}
-	const message = error?.message ?? "";
+	const message = error.message ?? "";
 	return new RadiusSyncError(
 		`Radius sync could not ${operation}: ${response.status}${message ? ` ${message}` : ""}`,
 		response.status,
-		error?.code,
+		error.code,
 	);
 }
+
+// Radius's answers are wire input (a trust boundary): each is checked before p2 uses it, never cast.
+
+/** Radius's error answer (`{ error: { message, code, details } }`), each field kept only when it has its type. */
+function errorOf(body: unknown): RadiusError {
+	const error = isObject(body) && isObject(body.error) ? body.error : {};
+	return {
+		...(typeof error.message === "string" ? { message: error.message } : {}),
+		...(typeof error.code === "string" ? { code: error.code } : {}),
+		details: isObject(error.details) ? error.details : {},
+	};
+}
+
+/** A session's slots and snapshots; a malformed answer fails the request, retried as a passing failure. */
+function listingOf(body: unknown): RemoteListing {
+	if (!isObject(body) || !Array.isArray(body.batches) || !Array.isArray(body.snapshots))
+		throw malformed("list a session");
+	const batches = body.batches.map((slot: unknown): BatchInfo => {
+		if (!isObject(slot) || !isSeq(slot.after) || !isSeq(slot.to) || typeof slot.device !== "string")
+			throw malformed("list a session");
+		return {
+			after: slot.after,
+			to: slot.to,
+			device: slot.device,
+			...(slot.folded === true ? { folded: true as const } : {}),
+			...(slot.archive === true ? { archive: true as const } : {}),
+		};
+	});
+	const snapshots = body.snapshots.map((at: unknown) => {
+		if (!isSeq(at)) throw malformed("list a session");
+		return at;
+	});
+	return { batches, snapshots };
+}
+
+/** A page of sessions changed after a cursor. */
+function changesOf(body: unknown): SessionChanges {
+	if (!isObject(body) || !Array.isArray(body.sessions) || !isSeq(body.cursor) || typeof body.more !== "boolean")
+		throw malformed("list sessions");
+	const sessions = body.sessions.map((session: unknown) => {
+		if (!isObject(session) || typeof session.id !== "string" || !isSeq(session.head))
+			throw malformed("list sessions");
+		// A session without a description has `meta: null`.
+		const meta = isObject(session.meta) ? session.meta : undefined;
+		if (meta === undefined && session.meta !== null && session.meta !== undefined) throw malformed("list sessions");
+		return { id: session.id, head: session.head, meta };
+	});
+	return { sessions, cursor: String(body.cursor), more: body.more };
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const malformed = (operation: string): Error => new Error(`Radius sync could not ${operation}: a malformed answer`);

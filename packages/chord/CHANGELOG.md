@@ -4,9 +4,43 @@
 
 ### Breaking Changes
 
+- Remote contracts have one shape for every caller: variants are removed. `remote(name, { version, params, hostAddress, admission?, state, methods, events, flags })`; a member marked `grantable(...)` exists for a caller only if its admission granted it, and `flags: { name: label }` are rights that are no member. Factories return every member (no `{ variant, members }`), grantable state and event members as builders `() => watchable`, called only if granted. A contract with grantable members or flags is served with `admit`, which allows with `allow({ granted: [...], ...data })`; the factory gets `admitted.granted` as a set; a declared `admission` is an `obj(...)` without a field `granted`. References have the plain members, the grantable ones while granted (optional in the types) and `granted`; `ref.variant`, `Held<C>` (use `Reference<C>`) and `RefIn` are removed. `evolve`'s remote edits take no variant argument (`e.state("notes", schema)`, `e.addMethod("add", grantable(method(args, result)))`), and `accepts` tables are flat (`state: { member }`, `events: { member }`). `memberNames(contract)` takes no variant. A call to a grantable method not granted fails `forbidden`. Migration: make what one variant had and another lacked `grantable(...)`, serve with `admit` granting it per caller, check `ref.member !== undefined` (or `ref.granted.has(name)`) instead of `ref.variant`; a contract that had variants starts a new history base (bump its version, drop `accepts` for the old versions).
+- `useVariant(ref, variant)` and `TuiScope.variant(ref, variant)` are replaced by `useLive(ref)` and `TuiScope.live(ref)`: the reference while it is live (and while it rebinds after it was), re-rendering when its grant changes. `VariantRef`, `VariantOf` and `InVariant` are removed (`LiveRef`).
+- The link's `bound` entry carries `granted` (indexes into the version's sorted grantable members and flags) in place of `variant`; remote contracts' fingerprints change. `PROTOCOL_VERSION` is 2: a host of an earlier release (protocol 1) is refused at its `hello` (the link closes with a protocol error) instead of failing at its first `bound`. Update every host of an app together.
+
+### Added
+
+- `grantable(member)`, `GrantableName<C>`, `AllowedOf<C>` and flags in remote contracts (slice 15).
+- `deny(reason, message?)`: an admission's denial carries a message as data for the person (`MessageData`), in the `forbidden` error's `details.message` (the denied reference's failure, a call's `forbidden`, a cut call's `forbidden/revoked`). A changed message is a new decision without a rebuild.
+- `MessageData`, `MessageParam` and `MessageSchema` are exported from the package root's data layer as well (still from `/surfaces`).
+- A link the heartbeat closes is reported once through `onError` as `link_closed { reason: "heartbeat", role }` (its holders wait `loading` until another link holds them), and every closed link is counted in `chord.links.closed { reason }` (`local`, `heartbeat`, `protocol`, `peer`).
+
+### Changed
+
+- A reference makes its named queries' handles on first use: a reference to a store with 23 named queries, none read, takes 1.3 KiB instead of 6.4 KiB.
+- A held object keeps about half the memory on its host: a local object with its reference 2.9 KiB instead of 6.3 KiB, a remote object whose admission derives from one reference 7.6 KiB instead of 13.6 KiB (`docs/benchmarks.md`, "Hold memory"). No behaviour changes; `ref.granted` of references granted the same names is one shared set.
+- A store commit skip-tests only the live reads its writes can concern (the commit index): reads are filed by the values their condition fixes with `eq`/`inArray` and by the keys of their last result. One write to one session's row with 10,000 open reads of other sessions now tests one read instead of 10,000; `chord.query.skips` counts only the reads tested.
+
+### Fixed
+
+- A reference of an older version its provider refuses a member waits unbound (`failed { waiting }`, `contract_mismatch`) also when its object is denied (it showed the denial), and reads nothing from an instance that refuses its version: during a restart whose old attempt refuses it, it shows `loading` and its reads throw `not_ready` until the successor serves it (it showed `live` with the old attempt's values); its named queries throw `not_ready` meanwhile. A failed activation also leaves such holders waiting unbound (they showed the failure).
+
+## [1.6.1] - 2026-11-25
+
+### Breaking Changes
+
 - `RolloutHost` is a tagged union: `{ kind: "reloaded", host, report }`, `{ kind: "stopped", host }` or `{ kind: "failed", host, error }` (was `{ host, report }`, `{ host, stopped: true }`, `{ host, error }`). Migration: a rollout step's `reload` returns entries with `kind`; readers switch on `kind` instead of `"report" in entry`. A worker's reply to a reload is `reloaded` (with its report) or `reload_failed` (with its error).
 - `PluginSource` (`installPlugin`, the app kit's `plugins.install`) is tagged: `{ kind: "git", git, ref }` or `{ kind: "npm", npm, version }`. Migration: add the `kind`.
 - `SeriesResult` (`ChordStore.commitSeries`) is tagged: `{ kind: "stored", stored }` or `{ kind: "refused", stored, refused }` (was `{ stored, refused? }`). Migration: read `refused` after checking `result.kind === "refused"`.
+- Sync (experimental): writer epochs are removed. `uploadSession` no longer takes `epoch`, `putBatch` no longer passes one, and neither `PutBatchResult` nor `UploadResult` has `stale_epoch`: no remote issued epochs.
+
+### Added
+
+- Sync (experimental): `uploadSession` reports a remote that holds no history for a session this copy had shared (`not_head` at head 0, the copy past 0) as `{ type: "remote_empty", at }`, apart from `diverged`: the remote's copy was deleted, and the host may forget its sync state and start over with a full copy.
+
+### Fixed
+
+- Fixed sync batches and `importStore` JSONL rescanning an incomplete line on every chunk, which made long lines take time quadratic in their length ([#12224](https://github.com/earendil-works/pi/issues/12224))
 
 ## [1.6.0] - 2026-11-20
 

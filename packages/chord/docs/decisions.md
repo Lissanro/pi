@@ -3729,6 +3729,84 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   `limits.ephemeralSessions` to `limits.ephemeralSignIns`, the files `sign-ins.ts` and `ephemeral-sign-ins.ts`, example
   `54-app-sign-ins`. No migration: nothing deployed uses the kit's sign-ins (p2 has its own); a kit app's existing
   sign-ins and cookies are not read under the new names (everyone signs in again).
+- **Sync: no writer epochs (owner, 2026-11-23):** p2 uses the sync layer (`@earendil-works/chord/sync`) only to back
+  sessions up, one writer per session; a backup restored on another machine will fork into a new session instead of
+  sharing one history. Writer epochs (`uploadSession`'s `epoch`, the `stale_epoch` results) are removed: no remote
+  issued them. They can come back as an addition: a session without an epoch grants one to the device that wrote its
+  last slot when it first uploads under the new rules, and a remote raises a session's minimum protocol
+  (`SYNC_PROTOCOL`, `protocol_too_old`) only once the session needs epochs, so older writers keep their other
+  sessions; reads are never gated.
+- **Sync serves backup: a full copy after the head, a deleted remote copy starts over (owner, 2026-11-20 to
+  2026-11-23):** p2 uses the sync layer (`@earendil-works/chord/sync`) only to back sessions up, one writer per session.
+  (1) A store whose outbox does not reach back to what the remote holds (turned off, dropping its commits, and on
+  again) uploads an archive into the slot after the remote's head; a restore starts from the newest archive along the
+  chain (supersedes "only the slot after 0 can be one"). An archive and not the commits between, because the store
+  holds only its current state: it cannot tell which rows changed since the last upload or which were deleted; sending
+  only the difference would need a download of the backup to compare with, or a per-row seq with deletion markers in
+  the store, both costlier than a rare full copy. (2) `uploadSession` reports a remote without history for a copy that
+  shared it (`not_head` at head 0, the copy past 0) as `remote_empty`, apart from `diverged`: the remote's copy was
+  deleted, and the host decides whether to start over (p2 does: deleting a backup must not need the writing machine
+  online to clear its bookmark). Every other `not_head`, a slot taken by another device, and `behind` are errors the
+  host stops on. The host's rules: `apps/p2/docs/p2-notes.md`, **Backup**.
+
+- **Grantable members and flags replace variants (owner, 2026-11-24, decisions of that day item 1; spec
+  `slice-15.md` §1, built 2026-11-25):** the problem: a remote contract listed variants, one whole shape per audience,
+  so every combination of rights needed a variant (draw × moderate: four), code tested a variant's name instead of the
+  right it needs, and a right that is no call (may this agent export?) had no place. The rule: one shape for every
+  caller; a member marked `grantable(...)` (state, event or method) exists for a caller only if its admission granted
+  it; `flags: { name: label }` are rights that are no member; a name is a member or a flag, never both. A contract
+  with grantable members or flags takes an admission: `allow({ granted: [...], ...data })`, `granted` sorted and
+  deduplicated before decisions compare, a name that is no grantable member or flag (a plain member too) breaks the
+  attempt naming it. The factory returns every member, grantable state and events as builders called right after it
+  only if granted; a member nobody was granted is never built and never sent. A reference has the plain members
+  always, the grantable ones while granted, and `granted`; `useLive`/`TuiScope.live` replace `useVariant`/
+  `TuiScope.variant`; `Held`, `RefIn`, `ref.variant` are gone; the wire's `bound` carries `granted` indexes. A call to
+  a grantable method not granted fails `forbidden`. Decided by the builder, for review: (1) until a reference was
+  first live it has every grantable member, so a factory wires a dependency that has not bound yet (its reads and
+  calls fail `forbidden` once it binds without the grant); (2) whether a member is grantable, and the flags, never
+  change across a history (a change is a new base), so contracts declared with variants continue as new bases and
+  their old pages and workers reload once (`contract_mismatch`); (3) `NORMAL_FORM_VERSION` stays 2: documents' stored
+  fingerprints carry it, and the remote node's new shape (`members`, `grantable`, `flags`) changes remote
+  fingerprints by itself; (4) a declared `admission` is an `obj(...)` without a field `granted`; (5) a flag's label is
+  plain English text, not a message (it is declared by code, the access UI shows it); (6) `useLive` keeps the
+  reference while it loads again after it was live, a link drop included. Superseded: "C15 stands; the UI bindings
+  follow the variant" and every rule about variants (§5, §7, §22, §23, §27 of `design.md` are rewritten).
+
+- **Denials with a message (owner, 2026-11-24, decisions of that day item 5; spec `slice-15.md` §2, built
+  2026-11-25):** `deny(reason, message?)`: `reason` is English for logs (the `forbidden` error's message), `message` a
+  message as data (`MessageData`) the person's client renders in their language. Decided by the builder, for review:
+  it travels as the error's `details.message` (no new field in a failure or on the wire), in the denied reference's
+  failure, a call's `forbidden` on it and the `forbidden/revoked` of the calls the denial cut; a changed message is a
+  new decision (holders see it, nothing is rebuilt); one that is no `MessageSchema` breaks the attempt.
+  `MessageData` and `MessageSchema` live in `data` (the kernel names them), re-exported by `surfaces`.
+
+- **The commit index (owner, 2026-11-24, decisions of that day item 4; spec `slice-15.md` §3, built 2026-11-25):**
+  the problem: after a commit every open read of a written table was skip-tested against every written row (bench
+  round 1: a commit of 3,549 rows with 4,020 reads blocked 4 s). The rule, a pure speedup: per table, a read whose
+  condition fixes own columns with `eq`/`inArray` is filed by those values and by the keys of its last result; a keyed
+  write's candidates are the reads holding its key, the reads whose bucket the row after the write matches, and the
+  unindexed reads; a bulk write's are every read of the table; every candidate still takes the skip test, whose probe
+  limit counts its candidate rows. Decided by the builder, for review: (1) at most 32 value combinations per bucket, a
+  column past that left out; (2) no test switch for the old path: the differential check is the oracle (every read
+  equal to a fresh run after every commit) with a mutation check.
+
+- **A stall leaves no holder live and old (owner, 2026-11-24, decisions of that day item 5; spec `slice-15.md` §4,
+  §8, built 2026-11-25):** reproduced across processes: a stalled host keeps its links (its late tick is no silence);
+  its peers find it silent past `close` and close theirs, and their holders wait `loading` until a new link; none is
+  live with an old value. Bench round 1's stale holders were such holders, on a load process that never reconnects,
+  and nothing was reported. Now every closed link is counted (`chord.links.closed { reason }`) and a heartbeat close
+  is reported once (`link_closed`). Decided by the builder: a stall is sure to close nothing only when shorter than
+  `close − ping` (the quiet time before it counts); `close` keeps its meaning.
+
+- **Refusals are static per provider and version (review of slice 15, 2026-11-26; spec `slice-15.md` §8, (B)):** a
+  provider refuses an older version if that version has any refused member, whatever its caller was granted, as main
+  had it; a consumer refused for a grantable member waits for a publication even if not granted it. Letting refusals
+  follow the grant needed holders kept per object and placed again at each decision; two designs of that kept
+  producing defects in review and were removed. For Mario's review.
+
+- **A reference makes its named queries on first use (spec `slice-15.md` §5, built 2026-11-25):** bench round 2: a
+  reference to a store of 23 named queries cost 8.6 KiB, all of it handles nobody read. A `queries` member is an
+  object whose handles are made by their first read and kept; labels are built when asked (6.35 to 1.30 KiB).
 
 ## Still valid from `target-design.md`
 
