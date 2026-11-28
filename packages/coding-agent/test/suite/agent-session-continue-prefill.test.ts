@@ -9,6 +9,8 @@ import {
 	type Message,
 } from "@earendil-works/pi-ai/compat";
 
+const SUMMARY_TEXT = "## Summary\n- The user started a task.";
+
 function setOpenaiCompletions(harness: Harness): void {
 	harness.session.agent.state.model = { ...harness.session.agent.state.model, api: "openai-completions" };
 }
@@ -23,7 +25,7 @@ function pushAbortedResult(
 }
 
 import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, getMessageText, type Harness } from "./harness.ts";
+import { createHarness, getAssistantTexts, getMessageText, type Harness } from "./harness.ts";
 
 describe("AgentSession continue with prefill", () => {
 	const harnesses: Harness[] = [];
@@ -223,9 +225,10 @@ describe("AgentSession continue with prefill", () => {
 		const harness = await createHarness();
 		harnesses.push(harness);
 
-		// An interrupted message: text plus one tool call, aborted mid-run.
+		// An interrupted message: text only, aborted mid-run. A text prefill is
+		// continuable; the continuation response may add a tool call of its own.
 		harness.setResponses([
-			fauxAssistantMessage([fauxText("partial "), fauxToolCall("doesnotexist", {}, { id: "tc1" })], {
+			fauxAssistantMessage([fauxText("partial ")], {
 				stopReason: "aborted",
 			}),
 		]);
@@ -248,7 +251,8 @@ describe("AgentSession continue with prefill", () => {
 			);
 			queueMicrotask(() => {
 				if (turnCaptures.length === 1) {
-					// Turn 1 of the continuation: echo the prefill and finish the tool call.
+					// Turn 1 of the continuation: echo the prefill text, then call a
+					// tool as new content after the echo.
 					stream.push({
 						type: "done",
 						reason: "toolUse",
@@ -380,5 +384,39 @@ describe("AgentSession continue with prefill", () => {
 		const last = harness.session.messages.at(-1)! as AssistantMessage;
 		expect(getMessageText(last)).toBe("Partial response continued");
 		expect(last.stopReason).toBe("stop");
+	});
+
+	it("resumes after a queued compaction without prefill-continuing the tool-result turn", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			settings: { compaction: { keepRecentTokens: 1 } },
+		});
+		harnesses.push(harness);
+
+		let resumeReturnPrefill: boolean | undefined;
+		let resumeLastRole: string | undefined;
+		harness.setResponses([
+			// The prompt's turn ends with a tool call whose result is pending.
+			fauxAssistantMessage(fauxToolCall("doesnotexist", {}), { stopReason: "toolUse" }),
+			// The queued compaction's summarization request.
+			fauxAssistantMessage(SUMMARY_TEXT),
+			(context, options) => {
+				// The resumed run continues plainly from the tool result.
+				resumeReturnPrefill = options?.returnPrefill;
+				const last = context.messages[context.messages.length - 1];
+				resumeLastRole = last?.role ?? "none";
+				return fauxAssistantMessage("resumed");
+			},
+		]);
+
+		harness.session.queueCompact();
+		await harness.session.prompt("start");
+
+		// Exactly one compaction entry: the resume must not duplicate it.
+		expect(harness.sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+		// The resume ran as a plain continuation from the tool result.
+		expect(resumeReturnPrefill).toBeFalsy();
+		expect(resumeLastRole).toBe("toolResult");
+		expect(getAssistantTexts(harness)).toContain("resumed");
 	});
 });

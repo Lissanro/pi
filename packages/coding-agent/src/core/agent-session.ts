@@ -3599,22 +3599,29 @@ export class AgentSession {
 			effectivePrefill = this._pendingPrefill;
 			this._pendingPrefill = undefined;
 			this._prefillRestorePoint = undefined;
-			this._capturePrefill(effectivePrefill);
+			if (!this._capturePrefill(effectivePrefill)) {
+				// The capture was refused (the prefill could not be resolved to a
+				// leaf-path entry). The prefill stays in the transcript; ending
+				// the run is the only safe continuation.
+				this._prefillTrailingEntries = [];
+				return;
+			}
 		} else {
 			// Auto-detect prefill continuation for openai-completions providers.
 			effectivePrefill = this._detectPrefillCandidate();
-			if (effectivePrefill) {
-				this._capturePrefill(effectivePrefill);
-			} else {
+			if (effectivePrefill && !this._capturePrefill(effectivePrefill)) {
+				effectivePrefill = undefined;
+			}
+			if (!effectivePrefill) {
 				this._pendingPrefill = undefined;
 				this._prefillRestorePoint = undefined;
 				this._prefillTrailingEntries = [];
-				// A non-continuable assistant message (e.g., a partial error on a
-				// chat provider) would make Agent.continue() throw. Remove it from
-				// the transcript and continue from the last user/tool-result
-				// message instead.
 				const last = this.agent.state.messages[this.agent.state.messages.length - 1];
 				if (last?.role === "assistant" && !isHarnessMessage(last)) {
+					// A non-continuable assistant message (e.g., a partial error on
+					// a chat provider) would make Agent.continue() throw. Remove it
+					// from the transcript and continue from the last user/tool-result
+					// message instead.
 					this.deleteLastMessages(1);
 				}
 			}
@@ -6007,10 +6014,16 @@ export class AgentSession {
 		}
 		// A message that completed on its own (stopReason "stop") needs no prefill
 		// continuation; the next turn starts with a fresh message. Only an
-		// interrupted message - mid-thought, mid-message, or mid-tool-call - is
-		// continued via prefill: stopReason error (server/stream drop), aborted,
-		// or length (token limit cut-off). A manual /continue that explicitly
-		// passes a prefill still works; this only governs auto-detection.
+		// interrupted message - mid-thought or mid-message - is continued via
+		// prefill: stopReason error (server/stream drop), aborted, or length
+		// (token limit cut-off). A manual /continue that explicitly passes a
+		// prefill still works; this only governs auto-detection.
+		// A message with tool calls is never continued: the provider cannot
+		// resume a half-emitted tool call. The recorded error result asks the
+		// model to re-issue the call instead.
+		if (message.content.some((block) => block.type === "toolCall")) {
+			return false;
+		}
 		const stopReason = (message as AssistantMessage).stopReason;
 		if (stopReason === "stop") {
 			return false;
@@ -6045,37 +6058,33 @@ export class AgentSession {
 	 * Capture an assistant message as a prefill and remove it from the transcript
 	 * (agent state + session log) so it can be sent with return_prefill. The
 	 * original message is kept in `_pendingPrefill` for restoration on failure.
+	 *
+	 * Returns false and mutates nothing when the capture is refused: the message
+	 * carries tool calls, or it is not persisted on the leaf path. A message
+	 * with tool calls is never continued - the provider cannot resume a
+	 * half-emitted tool call; the recorded error result asks the model to
+	 * re-issue the call instead. Entries after the captured message (a trailing
+	 * compaction entry, model changes) stay on the leaf path: removeMessage
+	 * clones them onto the new branch so a continuation never loses them.
 	 */
-	private _capturePrefill(message: AgentMessage): void {
+	private _capturePrefill(message: AgentMessage): boolean {
+		if (message.role !== "assistant") return false;
+		if (message.content.some((block) => block.type === "toolCall")) return false;
+		const targetEntryId = this._findPersistedMessageEntryId(message);
+		if (!targetEntryId) return false;
+		const branch = this.sessionManager.getBranch();
+		const targetIdx = branch.findIndex((entry) => entry.id === targetEntryId);
+		if (targetIdx < 0) return false;
 		this._pendingPrefill = message;
 		this._prefillEchoConfirmed = false;
-		const branch = this.sessionManager.getBranch();
-		// The captured message is the last non-harness message on the leaf path.
-		// After a compaction, a compaction entry is appended after the partial, so
-		// the message is not necessarily the last entry. Find it: the restore
-		// point is its parent, and any trailing entries (e.g. the compaction
-		// entry) are removed with it and restored alongside it. Use removeMessage
-		// so trailing entries survive the capture (a successful continuation
-		// keeps them on the leaf path).
-		let targetIdx = -1;
-		for (let i = branch.length - 1; i >= 0; i--) {
-			const entry = branch[i];
-			if (entry.type !== "message") continue;
-			// Soft-deleted entries are hidden from context and never a prefill source.
-			if (entry.deletedAt !== undefined) continue;
-			const msg = entry.message;
-			if (msg.role === "assistant" && (!msg.content || isHarnessMessage(msg))) continue;
-			targetIdx = i;
-			break;
-		}
-		const target = targetIdx >= 0 ? branch[targetIdx] : undefined;
-		this._prefillRestorePoint = target?.parentId ? target.parentId : null;
-		this._prefillTrailingEntries = targetIdx >= 0 ? branch.slice(targetIdx + 1) : [];
-		if (target) {
-			// deleteMessage() rebuilds agent state from the updated session log.
-			this.deleteMessage(target.id);
-		}
+		// The restore point is the target's parent; the entries after it travel
+		// with the capture and are restored alongside it on failure.
+		this._prefillRestorePoint = branch[targetIdx]!.parentId ?? null;
+		this._prefillTrailingEntries = branch.slice(targetIdx + 1);
+		// deleteMessage() rebuilds agent state from the updated session log.
+		this.deleteMessage(targetEntryId);
 		this._emit({ type: "transcript_changed" });
+		return true;
 	}
 
 	/**

@@ -412,7 +412,7 @@ describe("retry prefill continuation", () => {
 		expect(getAssistantText(lastMessage)).toBe("fresh start");
 	});
 
-	it("uses prefill continuation when the partial message contains a tool call", async () => {
+	it("re-issues the tool call from a clean retry when the partial message contains a tool call", async () => {
 		const echoSchema = Type.Object({ text: Type.String() });
 		const echoTool: AgentTool<typeof echoSchema> = {
 			name: "echo",
@@ -448,7 +448,8 @@ describe("retry prefill continuation", () => {
 					last?.role === "assistant" &&
 					Array.isArray(last.content) &&
 					last.content.some((b: { type: string }) => b.type === "toolCall");
-				// Echo the prefill tool call (same name) so the prefill echo verification passes.
+				// The partial is not continuable (tool calls are never resumed), so
+				// the retry starts clean and re-issues the tool call.
 				return fauxAssistantMessage([fauxToolCall("echo", { text: "hello" })], {
 					stopReason: "toolUse",
 				});
@@ -458,10 +459,10 @@ describe("retry prefill continuation", () => {
 		await harness.session.prompt("test");
 
 		expect(harness.faux.state.callCount).toBe(2);
-		// The retry used prefill continuation: returnPrefill was forwarded and the
-		// prefill (tool call) was the last context message.
-		expect(capturedReturnPrefill).toBe(true);
-		expect(capturedLastIsToolCall).toBe(true);
+		// The retry did not use prefill continuation: tool calls are never
+		// resumed, the partial was removed, and the request ends at the prompt.
+		expect(capturedReturnPrefill).toBeFalsy();
+		expect(capturedLastIsToolCall).toBe(false);
 
 		// The echoed tool call was executed (terminate), so the transcript ends
 		// with the tool result.
