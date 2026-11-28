@@ -36,9 +36,9 @@
 
 ### Added
 
-- Added `Agent.continue(prefill)` for prefill continuation of an assistant message. The caller removes the prefill from the transcript and passes it to `continue()`, which sends it as the last assistant message with `returnPrefill` enabled so the provider echoes it back with newly generated tokens.
-- `agentLoopContinue` and `runAgentLoopContinue` now allow an assistant last message when `returnPrefill` is set, with provider validation. Assistant messages with tool calls are supported: the raw tool-call tokens are sent via `tool_calls_raw` so the provider can resume both complete and partial tool calls.
-- `checkPrefillEcho` now verifies tool-call echo in addition to reasoning and content: the streamed response's first tool calls must reproduce the prefill's tool calls (raw-token prefix when `raw` is available, otherwise name). A mismatch throws so the original partial message is restored.
+- Added `Agent.continue(prefill)` for prefill continuation of an assistant message. The caller removes the prefill from the transcript and passes it to `continue()`, which sends it as the last assistant message with `returnPrefill` enabled so the provider echoes it back with newly generated tokens. Only thought/text messages qualify: an assistant message with tool calls cannot be resumed (the provider would have to re-emit a half-finished tool call), so continuing from one throws and the model re-issues the call from the recorded error result instead.
+- `agentLoopContinue` and `runAgentLoopContinue` now allow an assistant last message when `returnPrefill` is set, with provider validation. Assistant messages with tool calls are rejected.
+- `checkPrefillEcho` verifies the echo of the prefill's reasoning and content; a mismatch throws so the original partial message is restored.
 - `streamAssistantResponse` now replaces the prefill (trailing assistant) with the streamed partial instead of appending, so a subsequent tool-result turn does not send a duplicate of the prefill's tool calls to the provider.
 - Exported `prefillEchoComplete` to check whether a streamed assistant message fully contains a prefill (verified echo plus new tokens), so a failed or aborted continuation can decide whether to keep the replacement or restore the original.
 

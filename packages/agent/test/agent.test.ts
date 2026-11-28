@@ -10,7 +10,7 @@ import {
 	toToolDeclaration,
 	type UserMessage,
 } from "@earendil-works/pi-ai/compat";
-import { obj, str } from "@earendil-works/pi-schema";
+import { obj } from "@earendil-works/pi-schema";
 import { describe, expect, it } from "vitest";
 import {
 	Agent,
@@ -1258,106 +1258,6 @@ describe("Agent", () => {
 			expect((agent.state.messages[1] as AssistantMessage).content).toEqual([
 				{ type: "text", text: "Partial response continued!" },
 			]);
-		});
-
-		it("continues an assistant message with a tool call via prefill and executes the echoed call", async () => {
-			let capturedContext: Context | undefined;
-			let capturedOptions: SimpleStreamOptions | undefined;
-			const toolSchema = obj({ command: str() });
-			const bashTool: AgentTool<typeof toolSchema> = {
-				name: "bash",
-				label: "Bash",
-				description: "Run a command",
-				parameters: toolSchema,
-				async execute(_id, params) {
-					return {
-						content: [{ type: "text", text: `ran: ${params.command}` }],
-						details: {},
-						terminate: true,
-					};
-				},
-			};
-			const agent = new Agent({
-				initialState: { model: createCompletionsModel(), tools: [bashTool] },
-				streamFn: (_model, context, options) => {
-					capturedContext = context;
-					capturedOptions = options;
-					const stream = createAssistantMessageEventStream();
-					queueMicrotask(() => {
-						// Echo the prefill tool call (same name + raw) so the prefill
-						// echo verification passes, then complete with toolUse.
-						const message = createAssistantToolUseMessage([
-							{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw>" },
-						]);
-						stream.push({ type: "start", partial: message });
-						stream.push({ type: "done", reason: "toolUse", message });
-					});
-					return stream;
-				},
-			});
-
-			const userMessage: AgentMessage = { role: "user", content: "Hello", timestamp: Date.now() };
-			const prefill: AgentMessage = createAssistantToolUseMessage([
-				{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw>" },
-			]);
-			agent.state.messages = [userMessage];
-
-			await agent.continue(prefill);
-
-			// The prefill was passed to the LLM as the last assistant message.
-			expect(capturedContext?.messages).toContain(prefill);
-			// returnPrefill was forwarded to the stream function.
-			expect(capturedOptions?.returnPrefill).toBe(true);
-			// The prefill was replaced by the continued message, then the tool call
-			// was executed (terminate). Upstream announces tool changes with leading
-			// system messages, so locate messages by content rather than fixed index.
-			expect(agent.state.messages).toContain(userMessage);
-			expect(agent.state.messages.at(-1)?.role).toBe("toolResult");
-			const continued = agent.state.messages.filter((m) => m.role === "assistant").at(-1) as AssistantMessage;
-			expect(continued.content.some((b) => b.type === "toolCall")).toBe(true);
-		});
-
-		it("produces an error when the tool-call echo does not match", async () => {
-			const toolSchema = obj({ command: str() });
-			const bashTool: AgentTool<typeof toolSchema> = {
-				name: "bash",
-				label: "Bash",
-				description: "Run a command",
-				parameters: toolSchema,
-				async execute() {
-					return { content: [{ type: "text", text: "ok" }], details: {}, terminate: true };
-				},
-			};
-			const agent = new Agent({
-				initialState: { model: createCompletionsModel(), tools: [bashTool] },
-				streamFn: () => {
-					const stream = createAssistantMessageEventStream();
-					queueMicrotask(() => {
-						// Echo a DIFFERENT tool call name so the prefill echo verification fails.
-						const message = createAssistantToolUseMessage([
-							{ type: "toolCall", id: "tc-2", name: "other_tool", arguments: {}, raw: "<other>" },
-						]);
-						stream.push({ type: "start", partial: message });
-						stream.push({ type: "done", reason: "toolUse", message });
-					});
-					return stream;
-				},
-			});
-
-			const userMessage: AgentMessage = { role: "user", content: "Hello", timestamp: Date.now() };
-			const prefill: AgentMessage = createAssistantToolUseMessage([
-				{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw>" },
-			]);
-			agent.state.messages = [userMessage];
-
-			// The echo mismatch throws inside processEvents, which handleRunFailure
-			// turns into an error assistant message (AgentSession restores the
-			// prefill at its layer).
-			await agent.continue(prefill);
-			const last = agent.state.messages[agent.state.messages.length - 1] as AssistantMessage;
-			expect(last.role).toBe("assistant");
-			expect(last.stopReason).toBe("error");
-			expect(last.errorMessage).toContain("Prefill echo mismatch: tool call 0 name");
 		});
 
 		it("throws when model is not openai-completions", async () => {

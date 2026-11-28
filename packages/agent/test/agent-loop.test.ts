@@ -2466,7 +2466,7 @@ describe("agentLoopContinue prefill continuation", () => {
 		).toThrow("Cannot continue from message role: assistant");
 	});
 
-	it("continues an assistant message with a tool call when returnPrefill is set", async () => {
+	it("throws when continuing an assistant message with a tool call even with returnPrefill", () => {
 		const user = createUserMessage("Hello");
 		const prefill = createAssistantMessage([
 			{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" } },
@@ -2480,39 +2480,11 @@ describe("agentLoopContinue prefill continuation", () => {
 			convertToLlm: identityConverter,
 			returnPrefill: true,
 		};
-
-		let capturedContext: Context | undefined;
-		let capturedOptions: SimpleStreamOptions | undefined;
-		const streamFn: StreamFn = (_model, llmContext, options) => {
-			capturedContext = llmContext;
-			capturedOptions = options;
-			const stream = createAssistantMessageEventStream();
-			queueMicrotask(() => {
-				stream.push({
-					type: "done",
-					reason: "stop",
-					message: createAssistantMessage([{ type: "text", text: "continued" }]),
-				});
-			});
-			return stream;
-		};
-
-		const events: AgentEvent[] = [];
-		const stream = agentLoopContinue(context, config, undefined, streamFn);
-		for await (const event of stream) {
-			events.push(event);
-		}
-		const messages = await stream.result();
-
-		// The prefill was the last message in the LLM context.
-		expect(capturedContext?.messages.length).toBe(2);
-		expect(capturedContext?.messages[1]).toBe(prefill);
-		// returnPrefill is forwarded to the stream function.
-		expect(capturedOptions?.returnPrefill).toBe(true);
-		// The loop returns the new assistant message (no throw for tool calls).
-		expect(messages.length).toBe(1);
-		expect(messages[0].role).toBe("assistant");
-		expect((messages[0] as AssistantMessage).content).toEqual([{ type: "text", text: "continued" }]);
+		expect(() =>
+			agentLoopContinue(context, config, undefined, () => {
+				throw new Error("streamFn must not be called");
+			}),
+		).toThrow("Cannot continue from an assistant message with tool calls");
 	});
 
 	it("throws when continuing an assistant message with a non-openai-completions model", () => {
