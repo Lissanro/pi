@@ -240,14 +240,21 @@ describe("Qwen Token Plan models", () => {
 			expect(model).toBeDefined();
 			if (!model) throw new Error(`Missing model: ${provider}/${modelId}`);
 
-			expect(model.thinkingLevelMap).toMatchObject({
-				minimal: null,
-				low: modelId === "glm-5.3" ? "low" : null,
-				medium: null,
-				high: "high",
-				xhigh: null,
-				max: "max",
-			});
+			// Which levels each model supports comes from models.dev's live reasoningOptions and
+			// drifts over time. What must hold is that the catalog maps that data onto the Qwen
+			// effort mechanism (level -> itself or null, off -> "none" or null) instead of
+			// dropping effort support for the model.
+			expect(model.compat).toMatchObject({ supportsReasoningEffort: true, thinkingFormat: "qwen" });
+			const map = model.thinkingLevelMap;
+			expect(map).toBeDefined();
+			if (!map) throw new Error(`Missing thinkingLevelMap: ${provider}/${modelId}`);
+			// Data-derived maps carry "off"; the hardcoded fallback for glm-5/glm-5.1 does not.
+			expect(
+				Object.keys(map).every((key) => ["off", "minimal", "low", "medium", "high", "xhigh", "max"].includes(key)),
+			).toBe(true);
+			for (const [level, effort] of Object.entries(map)) {
+				expect(effort === null || effort === "none" || effort === level).toBe(true);
+			}
 		},
 	);
 
