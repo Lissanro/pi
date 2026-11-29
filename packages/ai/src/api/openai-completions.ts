@@ -1238,6 +1238,12 @@ export function convertMessages(
 			const thinkingBlocks = msg.content.filter(isThinkingContentBlock);
 			const toolCalls = msg.content.filter(isToolCallBlock);
 			const reasoningReplay = resolveReasoningReplay(thinkingBlocks, toolCalls);
+			// Model-bound replay data (Copilot's reasoning_opaque token, OpenAI's encrypted
+			// reasoning details) is valid only for the model that produced it. Crystal keeps
+			// thinking blocks across models (transform-messages preserves them), so a
+			// cross-model request still replays the reasoning text via the field mechanism
+			// below, but never the bound metadata.
+			const replaySameModel = msg.provider === model.provider && msg.api === model.api && msg.model === model.id;
 
 			const nonEmptyThinkingBlocks = thinkingBlocks.filter((block) => block.thinking.trim().length > 0);
 			if (nonEmptyThinkingBlocks.length > 0) {
@@ -1300,9 +1306,9 @@ export function convertMessages(
 					};
 				});
 			}
-			if (reasoningReplay?.kind === "details") {
+			if (reasoningReplay?.kind === "details" && replaySameModel) {
 				assistantMsg.reasoning_details = reasoningReplay.details;
-			} else if (reasoningReplay?.kind === "opaque") {
+			} else if (reasoningReplay?.kind === "opaque" && replaySameModel) {
 				assistantMsg.reasoning_opaque = reasoningReplay.opaque;
 			}
 			if (

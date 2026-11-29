@@ -219,7 +219,10 @@ describe("openai-completions reasoning_opaque replay", () => {
 		await run([{ ...assistantMessage, model: "other-model" }]);
 		const payload = assistantPayload(1);
 		expect(payload).toMatchObject({ content: "Done." });
+		// The model-bound opaque token never replays to another model. Upstream drops the whole
+		// thinking block cross-model; crystal keeps the block (thinking text must survive model
+		// changes), so the reasoning text still replays via its field while the token is stripped.
 		expect(payload).not.toHaveProperty("reasoning_opaque");
-		expect(payload).not.toHaveProperty("reasoning_text");
+		expect(payload).toHaveProperty("reasoning_text", "Plan.");
 	});
 });
