@@ -128,11 +128,20 @@ workerMain(async ({ address, start, parent, plugins, onClose }, ctx) => {
   `lock`, `principal`) is inside that boundary; a throwing `authorize` refuses the hold (`forbidden`) and is reported
   `authorize_failed`, its error private too.
 - **`stop(address, ctx)`:** `RouteHandle.suspend`, then the stop: holders see `failed { waiting }` ("suspended") until
-  their last release; a later hold starts it on demand; `retry` lifts it at once.
+  their last release; a later hold starts it on demand; `retry` lifts it at once. A stop asked while a start runs is
+  that start's (ERNDL-1293): the route refuses the link the start returns while the address is still suspended, and a
+  child that closes its link before it returned one is reaped after the grace (5 s, not the 60 s start timer; the
+  grace reads the stop when it ends, so a stop asked after the close counts too) while its start's rejection serves
+  nobody; either ends as the stop, no failure (no `worker_failed`, no `resolve_failed`). A suspension lifted during
+  that start for a holder (a `retry`, the last release followed by a new hold) drops the stop when the route takes
+  the start's link and clears its mark (D120, D131); a child that dies before its link is followed by a new start
+  (the route resolves again). The last release alone keeps the stop (the route refuses the link). A stop of an
+  address nobody holds suspends nothing, marks no starting child and stops the worker the start makes.
 - **`close(ctx)`:** starts waiting in `start(address)` are aborted, the worker base's file removed, every child
   stopped, new starts reject `released/closed`; the host's close (the route's context) closes it too, and no exit
   after that is a failure.
-- **`step(name)`** (§4): clears the failures from before it and retries the held ones (listed `{ kind: "reloaded", host, report }` with
+- **`step(name)`** (§4): clears the failures from before it and recovers the held ones (`RouteHandle.recover`: an
+  address stopped after it failed stays stopped until `retry`; listed `{ kind: "reloaded", host, report }` with
   their load report once ready, or `{ kind: "failed", host, error }`), then ships the kind's current set to every worker whose last
   set is older, in parallel, one reload outstanding per child: `{ kind: "reloaded", host, report }`, `{ kind: "stopped", host }` (stopped
   cleanly meanwhile) or `{ kind: "failed", host, error }` (a crash, a failed reload). The step's context bounds only its wait (an abort

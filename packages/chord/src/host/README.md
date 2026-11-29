@@ -356,25 +356,33 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   of the parent path that is not released is held on it again, with this link's own ids (see `remote/`). `principal`
   is who the parent is; holds arriving on it may name whom they act for (`principal`, `incarnation`), which this host
   honours. Connecting before `load` lets factories that reference remote types go live without waiting (W6).
-- `host.route(Kind, { authorize, resolve }, ctx)`, before `load`, once per kind (`ctx`: the parent of its `resolve`s
-  and of the work arriving on its links, with their telemetry; aborted for them at host close): how this host reaches
-  hosts of `Kind`.
-  `authorize(principal, address)` runs for every hold routed over it with the hold's principal, before anything
-  starts (`false`: broken `forbidden`; a throw: broken with that error). `resolve(address, context)` returns `{ link,
-  principal, trusted?, codec?, opened? }`, the address's link (role `route`; `opened(incarnation)` is called once at
-  its handshake with the incarnation of the host at the other end, before anything else that host sent is handled:
-  the workers component records it); it runs at most once at a time per address, later
-  holds wait for it, and `context` is aborted only when the host closes (a link it returns later is closed at once). A
-  `resolve` whose holds were all released meanwhile finishes and its link is kept. A route has no timer (slice 10
-  R2): a rejection (`resolve_failed`), a link closed already, or a link closing before its handshake fails the
-  address's holders `failed { waiting }` with that error (they stay on its path: its next link binds them); the
-  address resolves again only for a new hold, on `retry`, or once after a link that completed its handshake dropped
-  while held. It returns a `RouteHandle`: `retry(address)` ends the address's failure and suspension and resolves it
-  now if held; `suspend(address)` resolves nothing for it while it has holders (they fail `waiting`,
-  "<key>: suspended", once its link is gone), forgotten with its last holder. A `resolve` returns the link before the
-  worker loaded (the worker connects first): waiting for its `load` could deadlock. Chord closes a route link itself
-  only at `host.close`, on the heartbeat and on a protocol error. When this host holds over a route link it sends whom each hold acts for (the table in `remote/`):
-  a guest's handler that `ctx.get`s a worker type reaches the worker as the guest.
+- `host.route(Kind, { authorize, resolve }, ctx)`, before `load`, once per kind (`ctx`: the parent of its `resolve`s and
+  of the work arriving on its links, with their telemetry; aborted for them at host close): how this host reaches hosts
+  of `Kind`. `authorize(principal, address)` runs for every hold routed over it with the hold's principal, before
+  anything starts (`false`: broken `forbidden`; a throw: broken with that error). `resolve(address, context)` returns `{
+  link, principal, trusted?, codec?, opened?, refused? }`, the address's link (role `route`; `opened(incarnation)` is
+  called once at its handshake with the incarnation of the host at the other end, before anything else that host sent is
+  handled: the workers component records it); it runs at most once at a time per address, later holds wait for it, and
+  `context` is aborted only when the host closes (a link it returns later is refused). A `resolve` whose holds were all
+  released meanwhile finishes and its link is kept. A `resolve` that completes while the address is still suspended
+  serves nobody (ERNDL-1293): a link is refused (the route calls `refused()`, then closes the link; neither may throw,
+  nor the link's close listener), so the starter stops that worker as a stop; a rejection is not reported and is no
+  failure of the address; the holders, if the address is still suspended afterwards, wait `failed { waiting }`
+  "suspended". A suspension lifted before the resolve completes for a holder (a `retry`, the last holder's release
+  followed by a new hold) takes its link as usual, and after a rejection the address resolves again (D120); one the last
+  holder's release lifted with nobody holding the address at completion refuses the link (or lets a rejection go) and
+  the address goes (D131); `refused` is never called for a taken link. A route has no timer (slice 10 R2): a rejection
+  (`resolve_failed`), a link closed already, or a link closing before its handshake fails the address's holders `failed
+  { waiting }` with that error (they stay on its path: its next link binds them); the address resolves again only for a
+  new hold, on `retry`, or once after a link that completed its handshake dropped while held. It returns a
+  `RouteHandle`: `retry(address)` ends the address's failure and suspension and resolves it now if held;
+  `recover(address)` is `retry` except that a suspended address is left as it is (a rollout keeps a stopped address
+  stopped); `suspend(address)` resolves nothing for it while it has holders (they fail `waiting`, "<key>: suspended",
+  once its link is gone), forgotten with its last holder, and says whether it suspended (`false`: nobody holds it). A
+  `resolve` returns the link before the worker loaded (the worker connects first): waiting for its `load` could
+  deadlock. Chord closes a route link itself only at `host.close`, on the heartbeat and on a protocol error. When this
+  host holds over a route link it sends whom each hold acts for (the table in `remote/`): a guest's handler that
+  `ctx.get`s a worker type reaches the worker as the guest.
 - `host.close(ctx)`: aborts every route's `resolve`, closes its links first, children, routes, then the parent (no
   `gone` goes out), ends every remote reference (`released/closed`, parked calls rejected with it), every request
   still unbound (waiting for the publication or a provider) and every waiting `host.registry` (`released/closed`, at
@@ -414,11 +422,25 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   none); a first run that fails parks the object `failed { waiting }` until a later run succeeds; refused arguments and a throwing builder fail it `broken`. A
   provider's restart does not restart its readers: they read the successor's query and give one frame, none when
   the rows are equal. `self.query` given a named query, and `self.liveQuery` given a table, throw naming the other.
-- Lists (slice 14; `list.ts`, `tiling.ts`): `self.list(name, [[namedQuery, args]], { first })` returns `{ value, more }` for a
-  state member of `{ rows, moreAfter }` and a method. Pages tile the query's order between fixed bookmarks, one
-  read of the store each; the last page is open at its end while no row is known behind it. Pages split and merge
-  in the adoption of their runs; a run belongs to the interval it read. The object keeps a list's bookmarks by its
-  name across attempts (`ChordObject.listMemory`), so a reload opens the pages the list had. One source for now.
+  **A facade** (decision "A facade re-exposes a reference's named queries", ERNDL-1290, D115; `query-facade.ts`):
+  a `queries` member may be a reference's (`persons: store.persons`), its contract listing a subset with the owner's
+  argument and item schemas (checked at the member check); its readers read the owner's declaration through every
+  facade and share the owner's reads. Readers are told `instance`, `moved { members }` or `gone { members }` and
+  take only their member's: a facade's attempt follows the reference of each member it re-exposes (not per reader)
+  and passes its source's changes on to its holders as changes of that member; when it ends it tells `gone`, and
+  its readers keep their last values (a list lets go of its windows; its `more` is the successor's) until the
+  successor's path is told. A gap in the path (resolving it answers `loading` by the states on it while a reader
+  reads again, D125) is no failure: the reader waits for the next move; a failed provider or reference on the path
+  and a builder's own error fail it, and a failure ends the gap.
+- Lists (slice 14, decision "A list is its query's rows through one end"; `list.ts`, `list-window.ts`,
+  `store/window.ts`): `self.list(name, [[namedQuery, args]], { first })` returns `{ value, more }` for a state
+  member of `{ rows, moreAfter }` and a method. A list is the query's rows from the start of its order through one
+  end position (all of them while it has none; `moreAfter` is "it has an end"): one read of the store, a window,
+  which follows each commit by the rows it wrote (the query's statement restricted to what a written row pairs
+  with) and changes only those rows, as splices its frame sends as ops (`store/window-rows.ts`, D61), or runs through
+  its end for a write it cannot follow. `more` moves the end `first` rows on. The object keeps
+  a list's end by its name across attempts (`ChordObject.listMemory`): the same query, order and arguments open
+  through it, other arguments a first page. One source for now.
 - Admission (slice 14; `admission.ts`, `route-admission.ts`): a remote contract may declare `admission: schema`;
   its type is served with `host.serve(Type, (params, principal, admitted, self) => …, { admit })`. `admit(params,
   principal, self)` runs first in every attempt, declares what it reads (`self.get` with `at(key)`,
@@ -711,6 +733,7 @@ each), `ReferenceState` (`ref.state`, a native source: its native watches, told 
 marked), `CallContext` (a handler's or a root scope's `ctx`), `withLinkedAbortSignal` (a call's or a get's context aborted by the caller and by a long-lived signal, its
 reference's or its attempt's, linked only until it settles: `AbortSignal.any` keeps cleanup entries per call while its
 sources live before Node 24.16.0), `grantedImplementation` (what a remote factory's return exposes for a grant), `checkImplementation` (the member
-check), `setUp` (runs one facet's setup),
+check, a re-exposed `queries` member against its source's schemas included), `QueryFacade` (what a facade's attempt
+follows of its sources' named queries), `setUp` (runs one facet's setup),
 `resolveWatchable` (the member check, Q14), `contributionOf` (a contribution as Chord follows it, the cycle check), and `nextDelay` (the 1 s to 60 s doubling every backoff shares). Cycle checks follow the waits of activating objects with a visited set,
 linear in the waits.

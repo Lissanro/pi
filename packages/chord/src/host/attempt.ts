@@ -70,7 +70,7 @@ import {
 	type Members,
 	type Method,
 } from "./members.ts";
-import { NamedQueryHandle, OwnQuery, type QueriesOptions } from "./named-query.ts";
+import { NamedQueryHandle, OwnQuery, type QueriesOptions, type ResolvedQuery } from "./named-query.ts";
 import {
 	type CloseFailed,
 	drained,
@@ -82,6 +82,7 @@ import {
 } from "./native.ts";
 import type { ChordObject, Served, ServedAdmission } from "./object.ts";
 import { OPENING } from "./old-work.ts";
+import { QueryFacade } from "./query-facade.ts";
 import type { Reader } from "./query-reader.ts";
 import {
 	firstOf,
@@ -214,10 +215,15 @@ export interface Self<P extends Principal = Principal> extends RoutineDeclaratio
 	 */
 	count<T, A>(query: NamedQuery<T, A>, args: A | Watchable<A>): Watchable<number>;
 	/**
-	 * A list a screen loads more of (slice 14 §4): the rows of a named query in pages of `options.first` between
-	 * fixed bookmarks, so loaded rows stay live, `more` sends only the new rows, and a row that moves leaves no gap
-	 * and no duplicate. `name` is the list's within this object: its bookmarks survive a reload by it. One source,
-	 * `[[namedQuery, args]]`; `args` may be a watchable of the arguments.
+	 * A list a screen loads more of (slice 14 §4): the rows of a named query from the start of its order through the
+	 * list's end, `options.first` rows at first and that many more per `more`, all of them once none follows. Loaded
+	 * rows stay live, rows that arrive in front of the end join, and a list that shows everything takes every row that
+	 * arrives. `more` resolves once the list shows the rows it asked for (or switched to other arguments); while it
+	 * waits, a failure of the list (a failed run, a row the mapping cannot read, refused arguments) rejects it and its
+	 * request stays for the run that heals the list (a `more` after a rejected one loads both pages); on a failed list
+	 * without an end it rejects at once. `name` is the list's within this object: its end survives a reload by it. One
+	 * source, `[[namedQuery, args]]`; `args` may be a watchable of the arguments (other arguments start with a first
+	 * page).
 	 */
 	list<T, A>(
 		name: string,
@@ -416,6 +422,8 @@ type AttemptExtras = {
 	sources: readonly OwnEventSource[] | undefined;
 	/** What a reload did to it, made by the first such step. */
 	reloaded: Reloaded | undefined;
+	/** What it follows of the references it re-exposes named queries through (a facade, D115); ended with it. */
+	facade: QueryFacade | undefined;
 };
 
 /**
@@ -1036,7 +1044,8 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 
 	/**
 	 * Abandons the activation with `outcome` (once): its waits stop and the openers' and calls' contexts are aborted,
-	 * their signal remembered by its token first: a transaction its own end cancels is not reported.
+	 * their signal remembered by its token first: a transaction its own end cancels is not reported. A facade stops
+	 * serving its re-exposed named queries (`#endFacade`).
 	 */
 	abandon(outcome: NotLive): void {
 		if (this.#abandoned !== undefined) return;
@@ -1045,6 +1054,7 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 		this.#token.endsWith(this.#abort.signal);
 		this.#abort.abort(reason);
 		this.#stopRoutines(reason);
+		this.#endFacade();
 	}
 
 	/**
@@ -1322,11 +1332,18 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 		return keyed.kind === "own" ? keyed.slot : keyed.binding.keyedSlot(keyed.member);
 	}
 
-	/** The named query `name` of its `queries` member `member`; an unknown one fails `invalid/member`. */
-	queryMember(member: string, name: string): OwnQuery {
-		const query = this.#members!.queries.get(member)?.get(name);
-		if (query === undefined) throw invalid("member", `${this.#object.label} has no query "${member}.${name}"`);
-		return query;
+	/**
+	 * Where the named query `name` of its `queries` member `member` stands: its own declaration, or through a re-exposed
+	 * member what its reference resolves (through every facade, as `keyedMember`); an unknown one fails `invalid/member`.
+	 */
+	resolveQuery(member: string, name: string): ResolvedQuery {
+		const queries = this.#members!.queries.get(member);
+		if (queries?.kind === "reexposed") return queries.binding.resolveQuery(queries.member, name);
+		const query = queries?.queries.get(name);
+		if (query === undefined) {
+			return { kind: "failed", error: invalid("member", `${this.#object.label} has no query "${member}.${name}"`) };
+		}
+		return query.resolve();
 	}
 
 	/** The keyed members as checked: what each is (`KeyedBinding`), for the keys its object holds across attempts. */
@@ -1446,6 +1463,19 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 		const { documents } = this.#object;
 		documents.fence(this.#token);
 		for (const job of this.#extras?.jobs?.values() ?? NO_ITEMS) job.seal(error, runs);
+	}
+
+	/**
+	 * A facade that stops (D115: sealed, failed or ended): its follows of its sources end, and its holders learn that its
+	 * re-exposed members stopped serving: the readers that read through it keep their last values until its successor's
+	 * are told (one that never read through it has nothing to keep).
+	 */
+	#endFacade(): void {
+		const facade = this.#extras?.facade;
+		if (facade === undefined) return;
+		this.#extras!.facade = undefined;
+		facade.stop();
+		this.#object.queriesChanged({ kind: "gone", members: facade.members });
 	}
 
 	/**
@@ -1588,6 +1618,8 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 			// Its own steps start in a later turn: an object ended in the turn it was made opens nothing.
 			await undefined;
 		}
+		// Abandoned while it waited (its object ended, a hold released at once): it checks no member and follows nothing.
+		if (this.#abandoned !== undefined) return this.#abandoned;
 		return this.#ownSteps(implementation, deadline);
 	}
 
@@ -1758,6 +1790,10 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 			this.#members = members;
 			// Fed by their references from now on (the object's bindings tap them once it is live).
 			for (const node of members.events.values()) if (node instanceof ReexposedEvents) node.attach();
+			// Told to its holders as they come: an attempt not yet live leaves its readers' path not bound (they wait, D125),
+			// and one that ended follows nothing (`#endFacade`).
+			const facade = QueryFacade.of(members.queries, (change) => this.#object.queriesChanged(change));
+			if (facade !== undefined) this.#more().facade = facade;
 			const declarations = this.#extras?.registryDeclarations;
 			if (declarations !== undefined) declarations.contributions = this.#resolveContributions(declarations);
 			const { host, label } = this.#object;
@@ -1931,6 +1967,7 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 			sourceOwner: undefined,
 			sources: undefined,
 			reloaded: undefined,
+			facade: undefined,
 		};
 		return this.#extras;
 	}

@@ -39,7 +39,13 @@ import type { PinnedKey } from "./attempt.ts";
 import { type Caller, withLinkedAbortSignal } from "./ctx.ts";
 import { type EventListener, type EventNode, type HostEvents, subscribe } from "./events.ts";
 import type { KeyedBinding } from "./members.ts";
-import { type OwnQuery, referenceQueries } from "./named-query.ts";
+import {
+	type QueriesChange,
+	type QueryFollower,
+	type ResolvedQuery,
+	referenceQueries,
+	type Unserved,
+} from "./named-query.ts";
 import type { ChordObject, Holder, Removal } from "./object.ts";
 import { ParkedCalls } from "./parked.ts";
 import { type Ended, type Failed, LOADING, ReferenceState, type RefState } from "./ref-state.ts";
@@ -128,10 +134,10 @@ export interface Target {
 	/** The keyed member `member` of the live object: its ultimate slot (slice 6a §12; only local objects have any). */
 	keyedMember(member: string): KeyedSlot;
 	/**
-	 * The named query `name` of `queries` member `member` of the live object, as a consumer of `contract` sees it (slice
-	 * 14 §3.1; local objects only).
+	 * Where the named query `name` of `queries` member `member` stands for a consumer of `contract` (slice 14 §3.1;
+	 * local objects only): the live object's declaration (through every facade), or why there is none, by state.
 	 */
-	queryMember(member: string, name: string, contract: Contract): OwnQuery;
+	resolveQuery(member: string, name: string, contract: Contract): ResolvedQuery;
 	/**
 	 * How a consumer of `version` reads keyed member `member`'s documents: mapped back to its version when older
 	 * (slice 7b §7), `undefined` when as they are; `contract_mismatch` when the provider refuses it.
@@ -265,6 +271,12 @@ const DONE: Decision = { kind: "done" };
 /** A wait for a state: checked at every change, rejected with the reference's end. */
 type Waiter = { readonly check: () => void; readonly end: (error: ChordError) => void };
 
+/** Where a binding stands for its member reads (`Binding.#bound`): its bound object, or why none serves. */
+type Bound = { readonly kind: "bound"; readonly target: Target } | Unserved;
+
+/** What a reference tells its named queries' readers when its object has another live instance: shared, never written. */
+const ANOTHER_INSTANCE: QueriesChange = { kind: "instance" };
+
 /** A remote reference's key to whether the last state it settled in was live (`useLive`, `TuiScope.live`). */
 export const WAS_LIVE = Symbol("chord.wasLive");
 
@@ -325,8 +337,8 @@ export class Binding implements Holder, UnboundRequest {
 	#wasLive = false;
 	/** Its grant at its version (`to`), by its target's it was read from: made when seen live, dropped by a denial. */
 	#projection: { readonly from: ReadonlySet<string>; readonly to: ReadonlySet<string> } | undefined;
-	/** Who reads its object's named queries: each told when another instance is live (`followInstance`). */
-	#instanceFollowers: SmallSet<() => void> | undefined;
+	/** Who reads its object's named queries: each told what they read changed (`followQueries`). */
+	#queryFollowers: SmallSet<QueryFollower> | undefined;
 	/** The instance its followers were told of last, held weakly: an ended instance is kept by nothing here. */
 	#followedInstance: WeakRef<object> | undefined;
 
@@ -499,30 +511,46 @@ export class Binding implements Holder, UnboundRequest {
 		this.#toldOfInstance(target.instance);
 	}
 
-	/** Tells the readers of its object's named queries of another live instance (not of none: they keep their rows). */
+	/**
+	 * Tells the readers of its object's named queries of another live instance (not of none: a provider's own reads
+	 * retire with its attempt, a facade's readers are told at its seal).
+	 */
 	#toldOfInstance(instance: unknown): void {
-		const followers = this.#instanceFollowers;
+		const followers = this.#queryFollowers;
 		if (followers === undefined || followers.size === 0) return;
 		// A live instance is an object (an attempt, a remote object's binding).
 		if (typeof instance !== "object" || instance === null || instance === this.#followedInstance?.deref()) return;
 		this.#followedInstance = new WeakRef(instance);
-		for (const moved of followers.snapshot()) moved();
+		this.queriesChanged(ANOTHER_INSTANCE);
 	}
 
 	/**
-	 * Calls `moved` whenever its object has another live instance than the one it was told of last (a restart's
-	 * successor: the readers of its named queries read that one's, slice 14 §3.2), until the returned release.
+	 * Tells the readers of its object's named queries what they read changed: its object has another live instance,
+	 * or (a facade) some of its `queries` members moved or stopped serving (`ChordObject.queriesChanged`).
 	 */
-	followInstance(moved: () => void): () => void {
+	queriesChanged(change: QueriesChange): void {
+		const followers = this.#queryFollowers;
+		if (followers === undefined || followers.size === 0) return;
+		for (const follower of followers.snapshot()) follower.queriesChanged(change);
+	}
+
+	/**
+	 * Tells `follower` of what its object's named queries read from now on (a restart's successor: the readers read
+	 * that one's, slice 14 §3.2; a facade's members moving or stopping), until `unfollowQueries`.
+	 */
+	followQueries(follower: QueryFollower): void {
 		// Most references have one reader of its named queries: no `Set` for it (184 B for as long as it reads).
-		this.#instanceFollowers ??= new SmallSet();
-		const followers = this.#instanceFollowers;
-		followers.add(moved);
+		this.#queryFollowers ??= new SmallSet();
+		this.#queryFollowers.add(follower);
 		const instance: unknown = this.target?.instance;
 		if (this.#followedInstance === undefined && typeof instance === "object" && instance !== null) {
 			this.#followedInstance = new WeakRef(instance);
 		}
-		return () => void followers.delete(moved);
+	}
+
+	/** Stops telling `follower`. */
+	unfollowQueries(follower: QueryFollower): void {
+		this.#queryFollowers?.delete(follower);
 	}
 
 	/**
@@ -780,9 +808,13 @@ export class Binding implements Holder, UnboundRequest {
 		return this.#target().keyedMember(member);
 	}
 
-	/** The named query `name` of `queries` member `member` of the live object, as `keyedSlot` resolves a keyed one. */
-	queryMember(member: string, name: string): OwnQuery {
-		return this.#target().queryMember(member, name, this.contract);
+	/**
+	 * Where the named query `name` of `queries` member `member` stands (`ResolvedQuery`): its object's, while bound and
+	 * not failed; else this reference's own state says it: loading before its binding, failed with its cause.
+	 */
+	resolveQuery(member: string, name: string): ResolvedQuery {
+		const bound = this.#bound();
+		return bound.kind === "bound" ? bound.target.resolveQuery(member, name, this.contract) : bound;
 	}
 
 	/** How this reference reads keyed member `member`'s documents (`Target.keyedMapping`), as `keyedSlot` resolves. */
@@ -808,25 +840,37 @@ export class Binding implements Holder, UnboundRequest {
 
 	/** The bound object unless it failed: throws `released`, the failure's error, `not_ready` before the binding. */
 	#target(): Target {
+		const bound = this.#bound();
+		if (bound.kind === "bound") return bound.target;
+		throw bound.error;
+	}
+
+	/**
+	 * The bound object unless it failed, by its state: `loading` before the binding (unbound, or waiting with no
+	 * failure yet), `failed` with the error of its failure or release.
+	 */
+	#bound(): Bound {
 		const state = this.#state;
 		switch (state.kind) {
 			case "bound": {
 				const current = this.refState;
-				if (current.kind === "failed") throw current.cause.error;
-				return state.target;
+				// Its own state, no copy (the binding's state carries its target).
+				return current.kind === "failed" ? { kind: "failed", error: current.cause.error } : state;
 			}
 			case "unbound":
-				throw new ChordError({ code: "not_ready", message: `${this.#name}: not live yet` });
+				return { kind: "loading", error: this.#notLiveYet() };
 			case "waiting":
-				if (state.failure === undefined) {
-					throw new ChordError({ code: "not_ready", message: `${this.#name}: not live yet` });
-				}
-				throw state.failure.cause.error;
+				if (state.failure === undefined) return { kind: "loading", error: this.#notLiveYet() };
+				return { kind: "failed", error: state.failure.cause.error };
 			case "refused":
-				throw state.failure.cause.error;
+				return { kind: "failed", error: state.failure.cause.error };
 			case "released":
-				throw state.state.error;
+				return { kind: "failed", error: state.state.error };
 		}
+	}
+
+	#notLiveYet(): ChordError {
+		return new ChordError({ code: "not_ready", message: `${this.#name}: not live yet` });
 	}
 
 	/**

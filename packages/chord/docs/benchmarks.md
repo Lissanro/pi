@@ -1534,3 +1534,251 @@ before → after.
   linear in the window with a small constant (2n + 9 identity reads): a correct diff must confirm that the other
   n − k rows are the same objects, so this is the bound, and the carry-over entry is closed with it.
 - **Heap:** unchanged (heap per extra holder as before; hold-heap case 4 6.93 KiB, case 9 4.92 KiB).
+
+## Lists through one end (2026-11-28; ERNDL-1177, D61, D70)
+
+A list is its query's rows through one end, one read of the store (a window) that follows each commit by the rows it
+wrote, and changes only those rows: splices found by key and placed by a binary search change the window's rows, the
+commit index's keys and the decoded rows, and its frame is the splices' ops (`design.md` §11 "Lists"). A = origin/main
+`9bc7cc55a` (the pages), B = this change; the same bench file on both sides (copied into a worktree of A), alternating
+A and B over 5 rounds, each run its own process; the median of the rounds' medians (min-max over the rounds). slayer,
+Node 26.11.1, source layout, through `heavy.sh bench` (1-minute load 1.2 to 2.4 during the runs, peak 2.48).
+
+**`test/bench/list-heap.ts`** (Chord, no telemetry): a session's subagents by last touch, `first` 50, every list
+loaded to `loaded` rows and watched by a listener that takes every frame; a message moves the middle loaded child to
+the top (the write's own time: the store refreshes every list before the commit returns).
+
+| loaded × lists | a message, A | a message, B | messages/s A / B | heap per list A / B |
+| --- | --- | --- | --- | --- |
+| 50 × 1 | 72 µs (72-72) | 34 µs (33-35) | 10,631 / 20,806 | 270.7 / 270.1 KiB |
+| 1,000 × 1 | 386 µs (385-391) | 37 µs (37-38) | 2,281 / 18,874 | 1,004.7 / 963.5 KiB |
+| 10,000 × 1 | 2,929 µs (2,881-2,959) | 63 µs (63-64) | 329 / 12,755 | 5,454.1 / 5,383.3 KiB |
+| 50 × 35 | 1,423 µs (1,401-1,427) | 206 µs (198-213) | 669 / 4,046 | 50.8 / 54.1 KiB |
+| 1,000 × 35 | 12,114 µs (11,492-12,294) | 410 µs (398-412) | 82 / 2,189 | 489.7 / 473.8 KiB |
+| 10,000 × 35 | 136,440 µs (135,083-137,651) | 1,700 µs (1,678-1,713) | 7 / 509 | 4,745.6 / 4,728.6 KiB |
+
+The slope of B is the one O(n) term (D70): per list and committed batch, one flat copy of the window's row array and
+one of the value's rows (the value is a JSON array readers keep immutable; removing the copy would change the API).
+From 50 to 10,000 loaded rows a message costs 29 µs more with one list and 1,494 µs more with 35: about 3 to 4.5 µs
+per 1,000 loaded rows per list. A's message ran the pages a row left and entered and diffed every loaded row.
+A list's heap is about A's (lower from 1,000 rows on; 3.3 KiB more at 50 rows with 35 lists: the window's rows by key
+and the group views are maps of their own where a page kept a key set).
+
+**`test/bench/identical-reads.ts list local|remote <load> 100`**: 100 holders each with its own list, one write.
+
+| load | write to the last delivery, A | B | rows read per write A / B | heap per extra holder A / B |
+| --- | --- | --- | --- | --- |
+| notes (51 rows, a row added), local | 7.83 ms (7.53-7.86) | 1.29 ms (1.28-1.30) | 6,200 / 100 | 49.5 / 50.3 KB |
+| checklist (500 rows, one ticked), local | 44.51 ms (44.02-45.38) | 1.95 ms (1.79-1.97) | 50,000 / 100 | 294.8 / 301.0 KB |
+| notes, remote (100 client hosts) | 8.89 ms (8.82-9.05) | 1.83 ms (1.81-1.89) | 6,200 / 100 | 71.8 / 72.6 KB |
+
+No run on B (A: 100), one keyed lookup per list. A checklist holder keeps about 12 B more per loaded row: the window's
+rows by key are a map (key to row) where the pages kept a set of keys.
+
+**`test/bench/slice-14.ts`** (B, all of §9's budgets met): a touch of a club session at the mix: 1 run and 87 keyed
+probes (A: 9 runs, 79 probes: the eight lists ran their pages, now each follows the row by one keyed lookup); a probe
+0.005 ms (A 0.004); a message to a child with 20 pages loaded 0.056 ms, no run (A 0.376 ms, 2 runs); the list stays
+one read after 10,000 touches (A: 26 pages).
+
+The keyed lookup has its limit in the statement's text (`PAIRED_ROWS`) and no `ORDER BY`: with a bound `LIMIT ?`
+SQLite ran the same lookup on slice-14's sidebar conditions in 11 µs instead of 0.9 µs (a probe measured 0.032 ms
+before the change): it compiled the statement again at every run ("A bound limit, compiled once", below).
+
+**The follow's two thresholds** (round 7, `heavy.sh bench`, load 1.97): a written row that pairs with more than 8 rows,
+or more written rows in one step than `max(8, rows / 8)`, run the window instead of following it. Measured on a store
+of 5,000 rows (one session's, by time), through the store's guarded read: the keyed lookup (`ReadPlan.paired`, limit in
+the text) 2.0 µs; a run through the end 29.6 µs for 50 rows (0.59 µs a row) and 355 µs for 1,000 (0.36 µs a row). So a
+lookup costs what 3 to 6 rows of a run cost, before the list decodes and diffs a run's every row: following up to an
+eighth of the window's rows stays below a run. These runs still paid their statement's compile (about 10 µs each);
+without it a lookup costs what about 5 rows of this table cost ("A bound limit, compiled once", below).
+
+## A bound limit, compiled once (2026-11-29; ERNDL-1297, D83)
+
+A statement with a bare `LIMIT ?` was compiled again by SQLite at every run: the planner reads the bound value, so each
+bind expires the prepared statement. Every Chord statement that binds a limit now writes it as `BOUND_LIMIT`
+(`LIMIT +?`), prepared once. Measured with `heavy.sh bench` (CPUs 0-7; the machine's 1-minute load 6 to 12.7 from
+other work on CPUs 8-31), A = origin/main 4a5b4a0f0, B = the change (review round 2), the sides alternating over
+three rounds; each cell is the median of the three rounds.
+
+**`test/bench/bound-limit.ts`** (new): one run of each kind of read through the store's guarded read on `:memory:`,
+over 10,000 sessions of six columns (slice-14's sidebar condition for the `exists` case); µs per run, the median of
+seven bursts of 1,000 runs.
+
+| Run | Node 24.4.1 (SQLite 3.50.2), A → B | Node 26.11.1 (SQLite 3.53.4), A → B |
+| --- | --- | --- |
+| a first page of 51, own condition | 45.2 → 36.7 | 46.1 → 38.4 |
+| a first page of 51, the `exists` | 82.9 → 68.4 | 84.0 → 68.3 |
+| a list window's run through its end, 51 rows | 49.2 → 39.2 | 49.5 → 39.5 |
+| a list window's run through its end, 1,000 rows | 749.9 → 734.7 | 774.4 → 756.8 |
+| a `more`'s load, 51 rows behind the end | 49.7 → 39.3 | 50.1 → 40.1 |
+| a window's keyed lookup (`paired`, limit in the text: control) | 2.50 → 2.46 | 1.93 → 1.93 |
+| a count, 3,334 rows (control: binds no limit) | 68.3 → 69.8 | 62.7 → 62.9 |
+| the documents engine's page of 100 records | 175.6 → 164.5 | 180.4 → 168.4 |
+| the outbox's read of 100 commits | 178.6 → 173.5 | 166.9 → 161.9 |
+
+So 5 to 18 µs a run, the statement's compile (about 15 for the first page with an `exists`, whose subquery compiles
+too), whatever the rows it reads. The two controls stay within their rounds' spread (the count 67.6 to 70.1 µs on B, 67.6 to
+69.9 on A).
+
+**Through the read paths** (Node 24.4.1):
+- `test/bench/live-query.ts`: a commit that runs a live query of 100 rows, 77.1 → 72.1 µs median watched, 72.6 → 68.2
+  unwatched; a commit of another table 8.3 → 8.4. A commit of no query, 9.7 → 12.3 (B's rounds 10.0 to 14.4), runs no
+  read, so this change cannot slow it (round 1 of this bench: 9.7 → 9.7).
+- `test/bench/slice-14.ts`: §9's first reads of a list (one run each), a sidebar's active list 0.214 → 0.163 ms, its
+  recent list 0.228 → 0.171, the guest's 0.105 → 0.080, a sparse guest's 0.051 → 0.029, the team page of 300 0.397 →
+  0.309; a touch at the mix 1.28 → 1.21 ms (one run, 87 probes); a probe 0.005 → 0.005 ms and a touch of a session
+  nobody shows 0.353 → 0.358 ms median (65 probes, which had their limit in the text already); an archive's 21 runs
+  are counts, single-shot (5.65 → 5.57 ms).
+- `test/bench/store.ts` (each figure taken once per round): a table handle's page of 100 rows in an index's order
+  134 → 131 µs (A's rounds 133 to 181, B's 121 to 169: the first round of each side is the slow one), a migration of
+  10,000 rows 55 → 51 ms with each 100-row chunk's commit 0.22 → 0.22 ms median (a chunk's read is one statement of
+  its about 0.2 ms).
+- `test/bench/list-heap.ts` (35 lists of 1,000 rows, a message follows each by key, no run): 427 → 431 µs median,
+  within the rounds' spread (A 416 to 434, B 422 to 439); it runs no statement this changes.
+- Durable's `test/storage.bench.ts` (one run each side, mean µs): `SqliteStorage`'s filtered task scan of 50 20.2 →
+  14.8 and `StoreStorage`'s 20.5 → 14.8. The entry page of 100 (97.1 → 116.9, the store's 96.5 → 113.8) and the
+  fork-depth history scan (119.6 → 118.5) ran on B as the machine's load peaked; in review round 1's run at load 3.5
+  they were 97.0 → 94.1 and 119.6 → 105.5. One run per side is all this bench takes.
+
+**What a keyed lookup costs against a run** (design §11): `bound-limit.ts`' lookup takes 2.5 µs and its runs 0.73 to
+0.77 µs a row (39.2 µs for 51 rows, 734.7 for 1,000), so a lookup costs what about 3 rows of a run of six columns
+cost. ERNDL-1177's figures (2.0 µs against 0.36 to 0.59 µs a row, "The follow's two thresholds" above) were taken
+when every run still paid its compile; less that, its 50-row run costs about 0.4 µs a row of its narrower table, so a
+lookup costs what about 5 rows cost there. Following up to an eighth of the window's rows stays below a run in both.
+
+**Plans (D83's condition):** with `LIMIT +?` the planner no longer sees the value. Every statement with a bound limit
+that Chord's and Durable's suites (Chord, Durable with `SqliteStorage` and on the store) and the benches above
+(`bound-limit.ts` included) ran was compared, by `EXPLAIN QUERY PLAN`, with the same statement with its limit as a
+literal: 317 statements, 2,509 statement and limit pairs, all the same plan (Chord's stores run no `ANALYZE`). This is
+the comparison D83 set, not a replay of the old bare `LIMIT ?`, whose plan depends on the bound value's type.
+
+## What a followed source keeps (2026-11-29; ERNDL-1289, D27, D92, D95)
+
+A followed source keeps only its attachment's `detach`, and Durable's conversation view and task graph mounts keep each
+observer's latest revision only (`design.md` §24; decision "A followed source keeps only its attachment's detach").
+A = origin/main `4a5b4a0f0`, B = this change; the same bench files on both sides (copied into a worktree
+of A), alternating A and B over 3 rounds, each case a process of its own started with `--expose-gc
+--no-flush-bytecode` (bytecode flushing frees megabytes mid-run and hides small growth), no telemetry recorder. Heap
+after repeated collections; the rounds agree to 0.01 KiB, one round shown. slayer, Node 24.4.1, source layout, through
+`heavy.sh bench` (1-minute load 5.6 to 6.3, peak 6.32).
+
+**`test/bench/follow-heap.ts`** (Chord): 1,000 followed sources, each value 4 KiB of its own (512 numbers), every value
+replaced whole; heap per source over the heap once every source attached (holding its first value), KiB.
+
+| case | after 1, A / B | after 10, A / B | after 100, A / B |
+| --- | --- | --- | --- |
+| `self.follow(attach)` | 4.078 / -0.007 | 4.087 / 0.001 | 4.085 / -0.001 |
+| `self.follow(over, attach)` | 4.079 / -0.007 | 4.087 / 0.001 | 4.084 / -0.002 |
+
+A keeps each source's first value for the attempt's life (4 KiB plus its object); B keeps only the current value.
+Bounded on A as well: it does not grow with replacements.
+
+**Durable `test/observer-heap-bench.ts`** (`npm run bench:observer-heap`): 1,000 `observeConversation()` observers of a
+conversation of 50 entries (SQLite), each caller keeping only `detach` as Chord does, one entry per commit; heap per
+observer over the attached heap, KiB.
+
+| | after 1 commit | after 10 | after 100 |
+| --- | --- | --- | --- |
+| A | 0.503 | 0.517 | 0.863 |
+| B | -0.318 | -0.304 | -27.301 |
+
+Each attachment reads its own window, so each first view has 50 entries decoded for it. After 1 and 10 commits those
+entries are still in the observer's latest window on both sides; A also keeps the first view object and its entry
+array (0.82 KiB per observer). After 100 commits the window spliced its first entries out: B frees them (27.3 KiB per
+observer), A keeps them through the first view, 28 MB for 1,000 readers.
+
+## Shared entries across plugin roots (2026-11-29; ERNDL-1292, D5, D72, D98)
+
+**`test/bench/plugins.ts`**, one `heavy.sh bench` run (CPUs 0-7, peak 1-minute load 13.66), three alternating rounds:
+A is origin/main `4a5b4a0f0`'s Chord source with the kind imported by relative path within one root (the only way
+there), B the branch (`8b547b4cf`) with the kind imported by package name from another root, and B with the relative
+import. Each shared case: the first run apart, then the median (min-max) of 20. Node 24.4.1.
+
+| Measurement | A: main, relative | B: package name, another root | B: relative |
+| --- | --- | --- | --- |
+| (a) build of a facet with an npm dependency's bare import | 8.23-8.87 ms (first 9.40-10.04) | 8.49-9.08 ms (first 9.27-10.30) | 8.41-9.03 ms (first 9.53-10.38) |
+| (b) build of a facet importing the kind (and its `title.ts`) | 15.49-16.46 ms (first 15.32-16.11) | 8.48-9.22 ms (first 9.12-9.58) | 15.62-16.12 ms (first 15.56-16.37) |
+| (c) apply after an edit of the kind until both importers are rebuilt and reloaded | 18.67-19.98 ms (first 18.55-21.39) | 10.53-11.38 ms (first 10.24-11.88) | 18.79-19.48 ms (first 19.49-20.43) |
+| cold build of the 20-plugin set | 80.8-82.8 ms | 81.9-88.2 ms | 81.9-84.6 ms |
+| rebuild of one facet | 15.0-15.6 ms | 15.2-16.8 ms | 16.0-16.1 ms |
+| reload of one plugin; heap after 100 reloads | 0.40-0.42 ms; +301-302 KiB | 0.40-0.42 ms; +301 KiB | 0.40-0.41 ms; +301 KiB |
+
+The resolver adds nothing measurable to a bare import that is no shared entry ((a), and the 20-plugin set, whose
+copied contract is relative, within the rounds' spread). A kind by package name builds in about 8.5 ms where the same
+kind by relative path takes about 15.5 ms on both sides: the shared entry's file is found by one `readdir` of the
+plugin's top and handed to esbuild as a path, while a relative specifier goes through esbuild's own resolution
+(`builder.resolve`) first, as before this change; (c) is two such builds plus the rollout. The relative path's cost is
+unchanged from main (A against B relative).
+
+Shared entries were removed again (2026-11-29; ERNDL-1305, D149, D152): `test/bench/plugins.ts` is back to its cases
+before ERNDL-1292 (the 20-plugin set, a rebuild, a reload, the heap after 100 reloads), and the numbers above are a
+record. A kind other plugins use is now a contract of the app's API (a host package, never bundled) or a pinned
+dependency (case (a)'s path, a bare import from the plugin's `node_modules`); the removal adds no work to any build.
+
+## A facade over named queries (2026-11-29; ERNDL-1290)
+
+Decision "A facade re-exposes a reference's named queries". `test/bench/query-facade.ts <via> 1000 21`: 1,000 reader
+objects, each with `self.liveQuery` of its own arguments (one person's id, `first: 1`) over a store of 1,000 persons,
+reading the store's `ofIds` directly (`direct`), through a facade (`facade`: `People`, `persons: store.persons`) or
+through a facade over the facade (`chain`).
+
+- **per read:** the time to get the 1,000 readers live (each opens its read and runs it once), per reader;
+- **per change:** one commit renaming every reader's person, the time until the last reader's watch has it, the median
+  of 20 warm writes after a cold one; and the query runs per write (counted by the host's telemetry);
+- **heap per reader:** (H_N − H_0) / N, H_k the settled heap with k readers live and watched.
+
+Measured through `heavy.sh bench` (CPUs 0-7, Node 26.11.1, peak 1-minute load 15.6), three rounds, each A
+(origin/main 4a5b4a0f0, `direct` only) then B (b9cac173d); each cell is the median of the rounds, the range after it.
+(Review round 1, Fable: 8 pairs in ABBA order of `direct`, B − A per read median +1.7 µs, mean −1.3 µs; noise.)
+
+| case | per read | per change | runs per write | heap per reader |
+| --- | --- | --- | --- | --- |
+| A direct | 112.7 µs (112.1-116.5) | 15.42 ms (15.35-15.96) | 1,000 | 11.63 KiB |
+| B direct | 122.7 µs (115.1-131.6) | 16.67 ms (15.48-17.06) | 1,000 | 11.63 KiB |
+| B facade | 114.5 µs (114.0-114.6) | 15.46 ms (15.29-15.81) | 1,000 | 11.51 KiB |
+| B chain | 128.9 µs (117.7-132.0) | 16.45 ms (15.38-16.81) | 1,000 | 11.49 KiB |
+
+- **The direct path is unchanged:** B's direct readers run the same code per read and per change as A's (a reader has
+  no `queries` member: its member check and `Attempt.queryMember` add one tag test on the store's side). The B direct
+  spread (115 to 132 µs per read, 15.5 to 17.1 ms per change) is the measure's noise: B facade, which does that work
+  and more, falls inside A's range in every round, and the heap is the same to the byte.
+- **A facade costs its readers nothing per change:** the same runs (one per reader whose row changed), the same reads
+  (the owner's, shared with direct readers of the same arguments), the same frames. Per read it adds one resolution
+  hop when a read opens or moves (the facade's attempt's member map, then its reference to the owner), within the noise
+  here.
+- **Heap per reader is 0.12 KiB lower through a facade:** the reader's reference is to `People`, whose contract has
+  only its `queries` member (the store's has a method too, a function per reference); the facade keeps nothing per
+  reader (its one follow of the store belongs to its attempt).
+
+**Round 2 (D115: tagged changes, a facade's end tells `gone`).** The restart path changed: a facade's restart now
+retires its readers at its seal and they read the successor's path, as a direct reader does on its provider's restart.
+`heavy.sh bench` (CPUs 0-7, Node 26.11.1, peak 1-minute load 9.86), three rounds; log
+`/tmp/rework/1290/bench-1aa15b72d.log`.
+
+The direct path, A/B with round 1's bench file (A = origin/main 042616491, B = 1aa15b72d; order A,B / B,A / A,B):
+
+| case | per read | per change | heap per reader |
+| --- | --- | --- | --- |
+| A direct | 98.1 µs (88.4-98.6) | 10.37 ms (10.18-11.52) | 11.63 KiB |
+| B direct | 94.2 µs (89.3-107.1) | 10.43 ms (10.39-10.71) | 11.42 KiB |
+
+The 0.21 KiB less per reader: a reader's given query is its reference's follower itself (no closure, no release
+closure).
+
+The head's bench with the restart (`query-facade.ts <via> 1000 21`; the facades are served in every mode). Restart:
+`direct` reloads the store, `facade` and `chain` the facades' plugin (the store stays):
+
+| case | per read | per change | heap per reader | restart: to every reader's successor read | runs | per change after | heap per reader after |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| direct | 109.3 µs (89.0-109.6) | 10.93 ms | 11.38 KiB | 28.3 ms (25.6-28.9) | 1,000 | 8.78 ms | 12.01 KiB |
+| facade | 91.9 µs (87.2-93.4) | 10.36 ms | 11.29 KiB | 25.6 ms (25.5-27.2) | 1,000 | 8.35 ms | 11.95 KiB |
+| chain | 87.9 µs (86.6-89.2) | 10.24 ms | 11.29 KiB | 25.5 ms (25.4-26.4) | 1,000 | 8.12 ms | 11.96 KiB |
+
+- **A facade's restart costs its readers what a provider's restart costs direct readers:** one run per reader read it
+  alone held (1,000 here, each reader its own arguments), in about the same time; per change afterwards the same.
+- **Nothing of the old path is kept:** the heap per reader after the restart is the same in the three modes. What it
+  adds over the heap before the restart is a total of about 0.6 to 0.9 MiB whatever the reader count (about 0.65 MiB
+  here at 1,000 readers; 0.9 MiB at 500 and 0.66 MiB at 2,000 in a probe outside the bench): what the reload itself leaves
+  (compiled code, the reload's records), not something per reader.
+- The direct per-read spread (89 to 110 µs) is again the measure's noise: facade and chain do that work and more.
+

@@ -1985,8 +1985,9 @@ validation and copies the v2 kernel added around Delta.
   Spec review round 2 (Fable, Opus, Astra, Sol): (Q1, recommended) holders of a failed worker get `failed { waiting }`
   with the stored error as cause and stay on the address's path: a later link of the address (Retry, a rollout) binds
   them without a re-hold; a `get` waits its `readyTimeout` meanwhile.
-  (Q2, "a") A rollout that reaches workers clears the failures from before it, then calls `RouteHandle.retry` for the
-  cleared addresses that have holders (they start with the new code and are listed in the step); an unheld one starts
+  (Q2, "a"; **changed** by "A resolve that completes while its address is still suspended serves nobody": `RouteHandle.recover`,
+  so a stopped address stays stopped) A rollout that reaches workers clears the failures from before it, then calls
+  `RouteHandle.retry` for the cleared addresses that have holders (they start with the new code and are listed in the step); an unheld one starts
   at its next hold; a worker that fails during this rollout stays failed (no loop: one start per held failed address per
   rollout a person triggers).
   (Q3, "a"; refines R1) A `stop`'s suspension lasts while the address has holders; they see `failed { waiting }`
@@ -2580,7 +2581,8 @@ validation and copies the v2 kernel added around Delta.
   backend interface; a cap on a count; column-set versions; a substring filter in a query. Still to build of the
   slice: `slices.md`, "Carry-over". (Design §9, §10, §11, §21, §27, §29, §30; `slice-14.md`; `benchmarks.md`.)
 - **Slice 14, code review round 1 (2026-11-15; Opus, Sol, Astra, Fable; four blockers, each reproduced):** refines
-  the entry above. (1) **A run belongs to the interval it read.** A list's runs of one commit, and of a commit
+  the entry above. (1) **A run belongs to the interval it read** (for lists superseded by "A list is its query's rows
+  through one end", 2026-11-27: a list has one read). A list's runs of one commit, and of a commit
   group, are computed before any is adopted; a run for a page an earlier adoption cut or merged is applied to the
   pages covering its interval, which then **know its rows** (the skip test's knowledge is replaced with them) and
   keep **whether it was cut by its limit** (the rows behind are loaded, not assumed absent). The bug: a merged page
@@ -3831,6 +3833,89 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   context). The owner's own window (`self.query`) is not shared. Lists come next (their pages shared while their
   bookmarks are equal).
 
+- **A list is its query's rows through one end (owner, 2026-11-27: yes to D1 to D6 of the joint list review,
+  `/tmp/list-design/joint-fable.md` §4 and `joint-astra.md`; ERNDL-1177; supersedes slice 14 §4's pages, cut, merge,
+  tail and overflow rules and "a run belongs to the interval it read" for lists):** the problem: a list's pages tiled
+  the order between bookmarks, and every bug found lived in that device (a full first page dropping its last row when
+  rows arrived in front, ERNDL-1177; one transaction's two writes giving another list by their order and a commit group
+  publishing a frame without an unwritten row, Astra; a switch loading every row in front of the old bookmark, Opus; a
+  restart staying `loading`). The rule: a list is the query's rows from the start of its order through one end position,
+  all of them while it has none; `moreAfter` is "it has an end". (D1) A list that shows everything takes a row that
+  arrives behind it. (D2) No cap: every row one commit brings into the range is in that commit's frame; the commit reads
+  what it wrote. (D3, built with ERNDL-1242, not yet) A list nobody follows has no window; followed again it opens a
+  first page. (D4, with ERNDL-1242) The marker is ERNDL-1180's option C, named `whileFollowed(schema)` by decision 141;
+  a marked reader nobody follows does not run at activation. (D5, with ERNDL-1242) A UI binding keeps its watch while
+  its component is mounted, hidden or not. (D6) Built now: one window per list (`store/window.ts`) following each commit
+  by key (the query's statement restricted to what a written row pairs with; a write it cannot follow runs it through
+  its end); other arguments open a first page; a restart with the same arguments, order and table opens through the kept
+  end, exactly. Next, with ERNDL-1176: one window per target shared by readers' ends. Measured
+  (`test/host/list-cost.test.ts`): a write in front, a touch or a rename of a loaded row costs no run, one keyed lookup
+  and one row at 50, 500 and 1,000 loaded rows (the pages ran 52 to 502 rows); a delete or a row of another bucket
+  nothing. Review round 2 (Opus, Astra, Fable) added, each with its reproduction as a test: a `more` waits for a run
+  that takes its request (a commit's adoption overtaking the load, a held table, a binding change carry it on); a warm
+  `more` reads only the rows behind the end (51 rows at 1,000 loaded, was 1,051), adopted only while no commit's run
+  waits; a failed run heals through the last good end; the kept end names the named query; a replaced window's loads are
+  aborted; a refused step's run is released; one transaction's written rows are followed in one pass (4,096 deletes: 8.4
+  million row visits before). Rounds 3 and 4: a `more`'s load runs in the store's commit queue between commits (a turn
+  there starts a new commit group), a window's first load outside it (an export that holds the queue must not keep a
+  list from opening); a named query is known by its object, the member that exposes it and its name; `more` rejects when
+  its rows cannot be shown (a failed run, a row the mapping cannot read, a new target's failed first run). Round 5: the
+  identity is the path the reader got the query through (provider, reference member, name, compared one by one, never a
+  joined text or a shared declaration's mutated name); the kept end and the requests it served are one checkpoint taken
+  once the rows are shown; a `more` asked of a pending window is its first run's; a `more` on a failed list with an end
+  still asks; refused arguments reject waiting calls; a closed window's queued `more` keeps nothing. Round 6: a request
+  belongs to the read it was asked of (`host/list-requests.ts`): a window of the same read takes it over, a window of
+  another read drops it, one asked while the provider restarts is the successor's; refused arguments keep it for the
+  same read; a window that shows everything takes it when it shows its rows. Round 7 (main session for the owner, D61
+  and D70, 2026-11-28; the rule "no O(n) walk where an index or a keyed read exists"): a followed commit touches only
+  the rows it changed (`store/window-rows.ts`). The window keeps its rows by order, key and pair; a commit's change is
+  splices found by key and placed by binary search; the splices alone change the adopted rows, the commit index's keys,
+  the decoded rows and the frame (splice ops; a row replaced where it stands as its own diff). The one O(n) term: one
+  flat copy of the run's row array and of the value's rows per list and committed batch (the value is a JSON array
+  readers keep; removing it would change the API). A commit group's later steps read the group's changes laid over the
+  rows before it, kept by the backend transaction (no undo). The window's progress is its own class (`store/window.ts`)
+  beside `Read`. A window's keyed lookup has its limit in the statement's text and no order (a bound `LIMIT ?` made
+  SQLite compile it at every run, about 10 µs more a lookup; see "A bound limit is `LIMIT +?`"). Round 8 (review round 7): the keys an adopted splice took out are unfiled by
+  delta unless a view still kept has them (a group's later whole step had left them filed under a closed read); a host
+  data change chooses its reads inside its step, after its writes; a `more`'s request is the window's it is called on,
+  at the call (two calls at once share one load); within a splice the most rows that keep their order stay where they
+  stand (their own diffs, none when unchanged) and the rest are splices; a failed or switched list lets go of its
+  window's rows and query; what a read keeps is one interface (`Keeper`: `Ranged` for ranges and counts, `Window`);
+  the follow's two thresholds stay, measured (a keyed lookup costs what 3 to 6 rows of a run do). Round 9 (review round 8; main
+  session for the owner, D77): a request's place among the writes is its call. A load in the commit queue takes the
+  requests asked while it was the last thing queued and its turn had not come; a request asked after anything was
+  queued behind it (a commit, a series, an export, a replay, an outbox switch, another load), or after its turn came,
+  queues a load of its own then (`ChordStore.inLine` says whether its work is still last: one field write per
+  enqueue). Ownership stays decided at the call, and two calls with nothing queued between them share one load and one
+  frame; a load that failed is not retried, a request asked after the failure gets its own load. A refused or
+  rolled-back host data change lets go of its runs.
+  Round 10 (review round 9; D86): a commit's step takes only the requests no queued load takes (the window learns from its open read the first request its oldest queued load takes, and runs through the
+  requests before it, or follows); a failure of the list (a failed run or load, a row the mapping cannot read) stops the
+  loads queued for the calls it rejected (D86, amended in round 11 by D89: they take nothing while the list stays failed
+  and still cover their requests; a commit's run that heals the list lets them read at their place, so a failure and its
+  healing commit give the same list in one group or two). A keeper's refresh is one async frame (`ReadRefresh` makes the run), and a window's adoption asks only its newest
+  queued load whether its requests are covered. A request carried into a new window by a binding change or a provider
+  restart is read at that window's first run, wherever it falls (the main session for the owner, D88): the switch reads
+  the target again; a new registration's window still carries the first request a queued load takes.
+- **A bound limit is `LIMIT +?` (main session for the owner, D83, 2026-11-29; ERNDL-1297):** SQLite's planner reads
+  the value bound to a bare `LIMIT ?`, so every bind of it expires the prepared statement and the next run compiles it
+  again: b1177's 11 µs against 0.9 µs a keyed lookup on slice-14's sidebar conditions was that compile, not another
+  plan (the bytecode differs by two opcodes). Counted with SQLite's authorizer: `LIMIT ?`, `LIMIT (?)`, `LIMIT ?2` and
+  `LIMIT :name` compile at every run; a literal, `LIMIT +?`, `LIMIT (? + 0)` and `LIMIT CAST(? AS INTEGER)` never.
+  Options: (a) the limit in the text, statements cached per distinct limit (keeps limit-dependent plans; a page's size
+  comes from its caller and a window's loads vary with the pages asked, so the shape's text cache and the backend's
+  statement cache would grow or churn); (b) `LIMIT +?`, one text per shape; (c) `(? + 0)` or `CAST`, as (b) but longer.
+  Taken: (b), one constant `BOUND_LIMIT` in Chord's SQLite facade (`@earendil-works/chord/sqlite`), used by every Chord
+  statement that binds a limit (a read's range, a table's pages, the documents engine's pages, the outbox, export,
+  telemetry's trace heads) and by Durable's `SqliteStorage` scans; a limit that is a constant of its statement (a
+  probe's `LIMIT 1`, `PAIRED_ROWS`, a first-row read) stays a literal. The planner no longer sees the value. D83's
+  condition, checked: every statement with a bound limit that Chord's and Durable's suites and benches run, 317
+  statements and 2,509 statement and limit pairs, has the same plan as with its limit as a literal (Chord's stores run
+  no `ANALYZE`). That is the comparison D83 asked for, not a replay of the bare `LIMIT ?`: SQLite looks at a bound
+  limit when it compiles, but a bare `?` bound a JS number (a REAL) does not plan as the integer literal does (Astra,
+  review round 1); the store binds numbers.
+  Guarded per read kind by a test counting compiles (`test/sqlite/helpers.ts`' `compileCounting`, where node:sqlite
+  has `setAuthorizer`).
 - **The commit index files only the keys that come or go (owner, 2026-11-26; ERNDL-1176 step 4 and its review by Opus,
   Astra and Fable):** a read's run is filed by walking only its key sets that changed (a set kept again, the same
   object, is not walked). Under a key several reads keep, they are candidates in the order they came to keep it (the
@@ -3933,6 +4018,170 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   Fable's review): to `FollowSource` the form over a changing source is one attachment, so a plain follow pays nothing for
   it; its one new rule: a `failed` call fails the member until the next value, which replaces it whole (Durable
   never sends one: it ends its observer). `self.follow(attach)` keeps R4 otherwise.
+- **A followed source keeps only its attachment's detach (ERNDL-1289; main session, D27, reversible before the push;
+  Durable's part D92, D95, D118):** the problem: `FollowSource.attach` kept a closure over the whole attachment
+  `{ value, detach }` and the form over a changing source stored its current attachment whole, so every followed
+  source kept its first value reachable for its attempt's life, however often it changed (p3's things: one answers
+  record per workspace and caller; the transcript: its first conversation view). Bounded, one value per follow, but
+  held for nothing. Options: keep only `detach`; or leave Chord and accept one stale value per follow. Taken: Chord
+  takes the attachment apart and keeps `detach` alone, called on its own (also at a plain follow's end, which called it
+  as a method of its state); `FollowAttachment.detach` is `readonly detach: (this: void) => void`, so "called without
+  a receiver" is part of its type for functions and object literals (every known runtime passes an arrow: Durable's
+  observations, p3's things and transcript, the follow over a changing source, `node/app/folder-views.ts`, p2's
+  runtime; a class method reading `this` would still type-check, so a runtime binds it). The runtime must not keep it
+  either: Durable's `observeConversation()` and `observeTaskGraph()` kept each observer's first revision because
+  `observe()` held it in a local its `create` callback set, and every closure made in that scope (the guard's error
+  report, and `create`, which the release closure's scope kept) kept the scope for the observer's life. `attach` now
+  hands the first revision back, so no scope holds it; the mounts always kept only each observer's latest revision.
+  The release is also built in a method of its own, so an observer no longer keeps the attachment's context and
+  `create` either. GC tests fail on each old closure (`test/host/follow.test.ts` "GC"; Durable's
+  `harness-observers.test.ts`, values and contexts; p3's transcript worker test). Review round 1 (Astra) also fixed,
+  at the same handover: a reader that reused a mount while its window was read put it back after its last observer let
+  it go, missing the publications since (the mount is now looked up after the read), and the transcript follower kept
+  a withdrawn first observation's view while it waited for the next harness.
+- **A plugin's shared entries are imported from the plugin the app runs (main session, 2026-11-29, D5 and D98 of the p4
+  rework, ERNDL-1292; Chord changes are Mario's area, reversible before the push; reversed in part, D149, ERNDL-1305,
+  below):** the problem: an app's third-party kinds are imported by package name (`import { PollsKind } from
+  "@acme/p3-polls/kind"`, p3's target API §2), and an apply of a plugin's `kind.ts` must rebuild what imports it (p3's
+  decision 139). Under "Contracts come from where the plugin's code came from" a plugin of another root could take it
+  only as an npm dependency: a second copy, drifting from the version the server runs, never rebuilt when the real
+  plugin is applied. The rule: an app names the entries plugins share (`createPlugins({ shared: ["kind"] })`,
+  `testPlugin`'s `shared`, which sees the tested plugin's root only); a bare `<package>/<entry>` with a shared entry
+  resolves to `<entry>.<ext>` (a facet file's extensions, D113; two are refused) at the top of the loaded directory
+  plugin of that name, in any root, inlined as a copy (listed in `copied` and `inputs`, so the watcher dirties every
+  importer when it changes and the next apply rebuilds them on every host). It is a copied file: it imports host
+  packages, files of its own plugin and other loaded plugins' shared entries (a chain of kinds, as tutorial chapter 12's
+  `coding/kind.ts` importing notes' kind), never a package; a relative path into another root stays refused. The loaded
+  plugin wins over an npm package of the same name, for every subpath (only its shared entries are importable; one
+  package is never two copies in one app); with none loaded, the importer's own `dependencies` or `chord.external`
+  package of that name, else `no plugin "<name>" is loaded`. **Staying current** (review round 1): what a build's result
+  depends on beyond the files it read is recorded and watched: an entry's candidate files (`probed`) and the plugin each
+  package resolved to (`resolved`); after a discovery the builds it made stale (a plugin appeared over an npm package,
+  another root's won the name, it went, or a file of a plugin gone was copied) are marked dirty and built in the same
+  build. Changes that arrive while builds run are kept and matched against what each build says it used (D113: no I/O,
+  nothing kept between builds), so a file a build reads for the first time and that is saved before it ends still
+  dirties it. Review round 2 (D122): only the latest build started of a facet publishes what it used (a late, older one,
+  or one of a plugin discovery forgot meanwhile, only returns its result); a build made against a discovery that changed
+  meanwhile is checked against the new one; a directory removed or replaced in place dirties what a build used beneath
+  it; a plugin whose build fails stays dirty until an apply ships a successful build, its first build too and whether or
+  not a host reported it. Review round 3: an apply never ships a facet of its build that a newer build replaced
+  meanwhile (a worker's first use): the newer one stays current and the plugin stays dirty while its facet is discovered
+  (with a retry mark if it had none, round 4); builds and records are retired per facet (a facet's file gone, its
+  plugin's other facets kept), not only per plugin. Plugins never overlap (a root inside another root's plugin is a
+  discovery problem, D113): every path has one owner. **Copies and identity** (the keeper's Q-13, D60): every importer
+  runs its own copy of the entry (a module instance per script, rebuilt on every apply of it), so nothing may compare
+  the declarations in it by object identity across plugins: Chord matches contracts by name, version and fingerprint (a
+  served type by name, a binding by its kind, version and fingerprint, a remote hold by name and fingerprint),
+  registries by name and version, column sets, documents, jobs, events and routes by name; the identity checks it has (a
+  table handle, a job definition, a named query's table, staging's recorded table) stay inside one object's own code,
+  and its caches keyed by a declaration (contract data, grant shapes, member orders, host kinds' params) give each copy
+  its own equal entry. An app's layer above Chord (kinds, family members, registries of kinds) follows the same rule: by
+  name, never by the object. Rejected: the npm dependency (the drift above); one shared module instance per host (a
+  module map Chord's loader does not have; every plugin script is evaluated alone, old generations collected).
+  **Reversed in part (Mario, 2026-11-29, D149 of the p4 rework, ERNDL-1305):** the shared entries are removed:
+  `createPlugins`' and `testPlugin`'s `shared`, the resolution of a bare `<package>/<entry>` to a loaded plugin (and
+  chains of entries), the copied-file rules for entries, a script's `probed` and `resolved`, and the readers marked by
+  the package they resolved. The app's built-in kinds that other plugins use are promised through its versioned API, and
+  third-party kinds are dependencies pinned to a version (as every contract of another repository, "Contracts come from
+  where the plugin's code came from"), so the mechanism served kinds alone; a bare import of another loaded plugin's
+  package is again a package the plugin must have in its `dependencies`. Kept, as general rules of builds (design §21,
+  "Builds staying current"): changes made during a build are matched against what it used; a removed plugin's importers
+  by relative path are built again and marked; a build made against a discovery that changed meanwhile is checked
+  against the new one (for the plugin directories gone); only the latest build started of a facet publishes, an apply
+  never ships a superseded facet and gives its plugin a retry mark, builds and records are retired per facet; a
+  directory replaced in place dirties what was used beneath it; a plugin whose build fails stays dirty until an apply
+  ships a successful build; plugins never overlap. The no-identity rule stays too: it holds for every copy of a contract
+  file, copied by relative path or bundled from a pinned dependency.
+
+- **A resolve that completes while its address is still suspended serves nobody; a rollout recovers (ERNDL-1293;
+  decided by the main session, reversible; D47, D100, D112, D120, D131):** the problem: a stop asked while an
+  address's worker started (`suspend` while its `resolve` ran) did not stop that start: the link it returned was
+  taken, served the holders until the queued stop closed it, and a starter that saw the close before its own stop
+  counted the worker's exit a crash (p3's runner; a wrap adapting the link made any inference from the close fail); a
+  start whose worker died before returning its link was reported `resolve_failed` and failed the route for a clean
+  stop. The rule: when a `resolve` completes and its address is still suspended (or the host closes), its outcome
+  serves nobody. A link is refused: the route calls the result's `refused()`, then closes the link; holders of an
+  address still suspended after that close wait `failed { waiting }` "suspended". `refused` is how the starter learns
+  it (a close alone is no sign: the heartbeat closes links too); it is never called for a taken link. A rejection is
+  not reported and kept as no failure (round 1, D112: refusing a dead link instead, from the workers component, left a
+  holder a `retry` had lifted failing on a closed link). **A suspension lifted while the resolve ran** (round 2, D120;
+  round 3, D131): lifted for a holder (a `retry`, or the last holder's release followed by a new hold), the link is
+  taken as before and a rejection serves nobody, the address resolving again; lifted by the last release alone, with
+  nobody holding the address at completion, the outcome serves nobody either (the link refused, the address gone), so
+  `stop` still means the worker is gone (p2's suspended work, archive and search rebuild rely on it; D120 had let the
+  link be taken there). Only the route's own state decides, at its one decision point: any flag on the starter's side
+  is read some microtasks earlier, so a release or retry in between split the two. The new resolve after a lift ran
+  under no suspension of its own, so its rejection is a failure: no loop. `RouteHandle.suspend` says whether it
+  suspended (the address was held). `RouteHandle.recover(address)` is `retry` except that a suspended address is left
+  as it is: the workers component's rollout recovers instead of retrying, so it no longer ends a stop's suspension (Q2
+  of "Slice 10's points", changed); `retry` still ends both. **The workers keep no stop state the route did not
+  decide** (D131): only a stop whose suspension the route holds marks the start under way (its child starts, or is
+  marked, stopping), so a child that closes its link before it returned one (reaped after the grace, which reads the
+  mark when it ends) is no failure of the workers, and the route's answer agrees (still suspended: served nobody;
+  lifted for a holder: resolved again, a clean end getting a new start and a recorded failure rejecting it at once
+  as a failure). Each queued stop knows its own suspension: a marking stop is dropped when the route took the start's
+  link (the suspension was lifted for a holder) and clears its mark, so the kept child's later crash or lost link
+  counts as what it is; it runs for a refused link. A stop of an address nobody holds suspends nothing, marks no
+  starting child (one that dies before its link is a failure a rollout recovers) and stops, at its turn, whatever
+  child the start leaves. The workers use `refused` only to know the link was not taken. A refused resolve's span ends
+  `refused`, not as an error (a rejection's message kept as its `error`). Options weighed: inferring the refusal from
+  the link's close (breaks under a link-adapting wrap); `refused` only at host close (leaves the race); the workers
+  following the route through a new hook (`settled(address, outcome)`: a second notification beside `refused`, and an
+  exit published clean turned into a late failure) or reading the suspension themselves (the microtask gap stays); the
+  route recording stop requests on unheld addresses (more route state for a case the unheld stop's own turn answers);
+  the route owning the suspension with `recover` and the lift rule (taken), not a starter's flag that cannot see route
+  changes.
+
+- **A facade re-exposes a reference's named queries (ERNDL-1290; main session, 2026-11-29, D32 and D102 of the p4
+  decision log; replaces slice 14's "a `queries` member cannot be re-exposed"):** the problem: a narrow read-only view
+  over a store could not be built. p4's `People` offers server code `persons.ofIds({ persons }) → { person, name }`
+  over the things store's persons table, whose writes run in the store's transactions; Chord allows one owner per table
+  and took only what `self.queries` returned as a `queries` member. The rule: a `local` object implements a `queries`
+  member with a reference's `queries` member (`persons: store.persons`), as it re-exposes state, keyed and event
+  members. Its contract lists what it exposes: a subset of the source member's queries, each with the same argument
+  schema, and the same item schema (equal normal forms, checked once at the member check: results are not validated,
+  so another item schema would make the contract lie); a missing name or another schema fails the attempt `broken`.
+  Rejected: per-name handles (`persons: { ofIds: store.persons.ofIds }`, renaming or mixing sources: no case needs
+  them). Its readers read the owner's declaration (`Attempt.queryMember` resolves through every facade to the
+  owner's `OwnQuery`): its argument check, builder, mapping, paging and plan, and one shared read with the owner's
+  direct readers of the same arguments and shape. "Admission is the facade's": local types have no admission; the
+  facade decides what it lists, and its readers depend on it alone. **Moves (D115, review round 1: Astra M1/M2, Opus
+  S1):** the first build told a reader only "another live instance", so a facade that ended told nothing (a removed
+  facade's readers went on showing the owner's writes; a `more` while a chain's middle facade restarted was served by
+  the old path) and a source's move moved every member of the facade (a list of another member reopened outside the
+  queue; two references to one store told twice). The rule: tagged changes along the path, `instance` (the
+  reference's object has another live instance), `moved { members }` and `gone { members }`; a reader (its given
+  query is the follower, no closure) takes only a change of its member. A facade's attempt follows the reference of
+  each member it re-exposes (not per reader) and passes its source's changes on as changes of that member alone (so a
+  reader is told once per change, also with two members or two references over one store), told to its holders. Its
+  follows end with the attempt (a sealed one tells nothing); a change a successor not yet live passes on finds the
+  readers' path not bound and they wait (D125: round 2's guard "told only while the attempt is its object's instance"
+  went with it, no case left that it changed). A facade that ends (seal, failure, removal) releases its follows and
+  tells `gone` for its members; its readers retire as on a provider's retirement (a live query or count unsubscribes
+  and keeps its value, a list lets go of its windows, so a `more` in the gap is the successor's) and read through the
+  successor's path when it is told. Cost: a facade's restart re-runs the reads its readers alone held, as a provider's restart does for direct
+  readers. Rejected: pausing instead of unsubscribing (a removed facade's readers would keep the owner's reads running
+  for nobody); per-adoption checks of the path's seal tokens (same, and `more` would need them); follower sets per
+  member (a map per reference); skipping a move whose ultimate declaration did not change (it erases a real facade
+  rebind). Rejected earlier: a chained follow per reader (a closure per reader kept in the facade's reference).
+  **Review round 2 (Astra; D125):** a retired list lets go of its windows (a store run computed before a facade's
+  removal adopted into a closed window and published; the old store's query stayed reachable) and keeps a retired
+  state, its end and its requests apart from them; an attempt abandoned before its member check follows nothing (an
+  immediate hold and release installed a follower nothing removed). And a gap in the path is no failure: a reader
+  reading again while an object on its path is not live yet (`not_ready` from the resolution) keeps its value and
+  requests and reads at the next move, which that object's going live tells; refused arguments, a throwing builder, a
+  failed provider and a mismatch still fail. Rejected: checking the whole path's liveness before resolving (duplicates
+  the resolution and races it); a gap flag cleared by the next notice (an outer facade's `instance` clears it while the
+  middle is still loading). **Review round 3 (Astra):** only the path's resolution makes a gap (a builder's own
+  `not_ready` on a live path fails the reader: the re-read resolves the path, then builds, each with its own catch);
+  a failure after a gap ends it (a failed list without an end rejects a `more` at once and asks nothing, §11). The
+  instance guard of the first build went: with D125 no case needed it. **Round 4 (Astra):** the resolution answers
+  by state (`ResolvedQuery`: the declaration, `loading` or `failed`, from `Binding.resolveQuery`,
+  `ChordObject.resolveQuery`, `Attempt.resolveQuery` through every facade), not by the thrown error's code: a provider
+  that failed with Chord's own `not_ready` (a native read before it opened) fails a re-read; `page` and a first open
+  still throw the same errors (`NamedQueryHandle.provided` unwraps the resolution). A list through a facade keeps its end by the
+  facade's path (provider, member, name). Bench `test/bench/query-facade.ts` (`benchmarks.md`, "A facade over named
+  queries").
 
 ## Still valid from `target-design.md`
 

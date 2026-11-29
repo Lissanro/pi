@@ -37,7 +37,7 @@ import type { Caller } from "./ctx.ts";
 import type { Dependency } from "./dependencies.ts";
 import type { AnyHost } from "./host.ts";
 import type { ListMemory } from "./list.ts";
-import type { OwnQuery } from "./named-query.ts";
+import type { MembersChange, ResolvedQuery, Unserved } from "./named-query.ts";
 import type { CloseFailed, NativeCloseReason } from "./native.ts";
 import { OPENING } from "./old-work.ts";
 import { Readiness } from "./readiness.ts";
@@ -122,6 +122,11 @@ export interface Holder {
 	readonly following: boolean;
 	/** The object's state (`state`) changed: an attempt started after a failure, it went live, or it failed. */
 	moved(): void;
+	/**
+	 * Some of the object's re-exposed `queries` members moved or stopped serving (`ChordObject.queriesChanged`): a
+	 * reference's readers of them read again, or keep their last values.
+	 */
+	queriesChanged(change: MembersChange): void;
 	/** The object ended with `error`. */
 	end(error: ChordError): void;
 	/**
@@ -176,6 +181,15 @@ type Ending =
 	| { readonly kind: "end"; readonly error: ChordError }
 	| { readonly kind: "removed"; readonly error: ChordError; readonly cause: FailureCause };
 
+/**
+ * Which attempt serves an object's members now (`ChordObject.#serving`): the live one (its state itself, no copy) or a
+ * restart's open old attempt; or why none does.
+ */
+type Serving = { readonly kind: "live"; readonly attempt: Attempt } | OldAttempt | Unserved;
+
+/** A restart's old attempt, as `#serving` gives it while it is open: made once when the restart sets it. */
+type OldAttempt = { readonly kind: "old"; readonly attempt: Attempt };
+
 const END: NativeCloseReason = { kind: "end" };
 
 const CLOSE: NativeCloseReason = { kind: "close" };
@@ -193,6 +207,9 @@ const NO_DEPENDENCIES: readonly Dependency[] = [];
 
 /** No job runs: the shared empty list. */
 const NO_JOBS: readonly JobRecords[] = [];
+
+/** What a list keeps before its first value: nothing. */
+const NO_LIST_MEMORY: ListMemory = { kind: "none" };
 
 /** No contributions leaving: the shared empty list. */
 const NO_CONTRIBUTIONS: readonly RegistryContribution[] = [];
@@ -257,7 +274,7 @@ type ObjectExtras = {
 	 * A restart's old attempt while it is open (until it stopped changing): old work runs on it, and consumers whose
 	 * version it binds see it live (decision "Reload restarts every affected object", rules 2 and 5).
 	 */
-	old: Attempt | undefined;
+	old: OldAttempt | undefined;
 	/**
 	 * A restart's old attempt without natives whose contributions stay in the tables until its successor is live (F-c),
 	 * replaced there in one batch; they leave if the successor fails, parks on a failure or the object ends.
@@ -274,7 +291,7 @@ type ObjectExtras = {
 	/** Resolves at its next change of state, for calls waiting at the gate; made by the first one. */
 	changed: PromiseWithResolvers<void> | undefined;
 	/** What its lists keep across its attempts (slice 14 §4), by list name; made by the first list. */
-	lists: Map<string, ListMemory> | undefined;
+	lists: Map<string, { memory: ListMemory }> | undefined;
 };
 
 /**
@@ -430,8 +447,13 @@ export class ChordObject implements Target {
 	 * version it binds see it as the live instance; `undefined` otherwise.
 	 */
 	get openOldAttempt(): Attempt | undefined {
+		return this.#openOld()?.attempt;
+	}
+
+	/** Its restart's old attempt while it is open, as `#serving` gives it. */
+	#openOld(): OldAttempt | undefined {
 		const old = this.#extras?.old;
-		return old?.draining ? old : undefined;
+		return old?.attempt.draining === true ? old : undefined;
 	}
 
 	/** Resolves at its first outcome (the start barrier waits for it); never rejects. */
@@ -739,31 +761,42 @@ export class ChordObject implements Target {
 	}
 
 	/**
-	 * What its list `name` keeps across its attempts: its bookmarks, so a reload's successor opens the pages the
-	 * list had. It goes with the object.
+	 * What its list `name` keeps across its attempts: its end, so a reload's successor opens the window the list had.
+	 * It goes with the object.
 	 */
-	listMemory(name: string): ListMemory {
+	listMemory(name: string): { memory: ListMemory } {
 		this.#more().lists ??= new Map();
-		let memory = this.#extras!.lists!.get(name);
-		if (memory === undefined) {
-			memory = { signature: "", bookmarks: [], open: true };
-			this.#extras!.lists!.set(name, memory);
+		let kept = this.#extras!.lists!.get(name);
+		if (kept === undefined) {
+			kept = { memory: NO_LIST_MEMORY };
+			this.#extras!.lists!.set(name, kept);
 		}
-		return memory;
+		return kept;
 	}
 
-	/** The named query `name` of `queries` member `member` of the live object, as a consumer of `contract` sees it. */
-	queryMember(member: string, name: string, contract: Contract): OwnQuery {
+	/**
+	 * Where the named query `name` of `queries` member `member` stands for a consumer of `contract`: the serving
+	 * instance's (`#serving`), loading or failed by this object's state.
+	 */
+	resolveQuery(member: string, name: string, contract: Contract): ResolvedQuery {
 		// A restart's old attempt serves no query to a version it does not serve (`stateFor`): it waits for the successor.
 		if (this.#state.kind === "activating" && !this.oldServes(contract.version, contract.fingerprint)) {
-			throw new ChordError({ code: "not_ready", message: `${this.label}: not live yet` });
+			return { kind: "loading", error: this.#notLiveYet() };
 		}
-		return this.#live().queryMember(member, name);
+		const serving = this.#serving();
+		return serving.kind === "loading" || serving.kind === "failed"
+			? serving
+			: serving.attempt.resolveQuery(member, name);
 	}
 
 	/** Pins `key` of keyed member `member` on the live instance, as a consumer of `version` reads it (`Attempt.pinKey`). */
 	pinKey(member: string, key: string, version: number, context: Context): Promise<PinnedKey> {
 		return this.#live().pinKey(member, key, version, context);
+	}
+
+	/** Tells each holder that some of its re-exposed `queries` members moved or stopped serving (a facade, D115). */
+	queriesChanged(change: MembersChange): void {
+		for (const holder of this.#holders.snapshot()) holder.queriesChanged(change);
 	}
 
 	/**
@@ -983,7 +1016,7 @@ export class ChordObject implements Target {
 		const state = this.#state;
 		if ((state.kind === "live" || state.kind === "activating") && state.attempt === attempt) {
 			this.#rebuild(attempt, denial);
-		} else if (this.#extras?.old === attempt && attempt.draining) {
+		} else if (this.#extras?.old?.attempt === attempt && attempt.draining) {
 			this.#sealDraining(attempt, denial);
 		} else if (state.kind === "failed" && this.#admissions?.at(-1) === attempt) {
 			this.#followFailed(attempt, verdict);
@@ -1213,7 +1246,7 @@ export class ChordObject implements Target {
 	#restart(requests: readonly Request[]): Attempt {
 		// A restart starts from a live object (`reloadFate`).
 		const old = (this.#state as Extract<ObjectState, { readonly kind: "live" }>).attempt;
-		this.#more().old = old;
+		this.#more().old = { kind: "old", attempt: old };
 		old.beginDrain();
 		old.stopRoutines();
 		if (!old.opensNatives) this.#more().kept = old;
@@ -1605,7 +1638,7 @@ export class ChordObject implements Target {
 	 * reference made later never attached to it: it takes nothing from it).
 	 */
 	#stopFollowing(attempt: Attempt): void {
-		if (this.#extras?.old === attempt) this.#extras.old = undefined;
+		if (this.#extras?.old?.attempt === attempt) this.#extras.old = undefined;
 		if (this.#exposed !== attempt || !this.#following) return;
 		this.#following = false;
 		this.#notify();
@@ -1645,7 +1678,7 @@ export class ChordObject implements Target {
 		// A restart's teardown (its old attempt's end) finishes before this one (they share its documents).
 		const previous = this.host.endingOf(this.identity);
 		// Its ending rejects the callers of a restart's old attempt too, at once; that attempt's end closes it.
-		this.#extras?.old?.seal(error);
+		this.#extras?.old?.attempt.seal(error);
 		this.#dropKept();
 		this.#extras?.readiness?.release();
 		if (this.#extras !== undefined) this.#extras.readiness = undefined;
@@ -1764,13 +1797,29 @@ export class ChordObject implements Target {
 	 * live and while it activates again, the cause while failed, `released` once it ended.
 	 */
 	#live(): Attempt {
+		const serving = this.#serving();
+		if (serving.kind === "live" || serving.kind === "old") return serving.attempt;
+		throw serving.error;
+	}
+
+	/**
+	 * The attempt serving its members, by its state: the live one, or a restart's open old attempt while its successor
+	 * activates; `failed` (ended, or failed with its cause) or `loading` (waiting, activating) when none serves.
+	 */
+	#serving(): Serving {
 		const state = this.#state;
-		if (state.kind === "live") return state.attempt;
-		const old = this.openOldAttempt;
+		// The live state itself, or the old attempt's record: calls reach their attempt through here, with nothing made
+		// per call.
+		if (state.kind === "live") return state;
+		const old = this.#openOld();
 		if (old !== undefined && state.kind === "activating") return old;
-		if (state.kind === "ended") throw this.ended();
-		if (state.kind === "failed") throw state.failure.cause.error;
-		throw new ChordError({ code: "not_ready", message: `${this.label}: not live yet` });
+		if (state.kind === "ended") return { kind: "failed", error: this.ended() };
+		if (state.kind === "failed") return { kind: "failed", error: state.failure.cause.error };
+		return { kind: "loading", error: this.#notLiveYet() };
+	}
+
+	#notLiveYet(): ChordError {
+		return new ChordError({ code: "not_ready", message: `${this.label}: not live yet` });
 	}
 
 	/** The settlement of its first outcome (once): dependents parked on it check their first pass again. */

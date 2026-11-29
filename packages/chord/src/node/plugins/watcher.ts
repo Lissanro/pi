@@ -1,12 +1,14 @@
 // The watcher and its marks (slice 7c §5, slice 12 §4): `fs.watch` on every directory of the plugin roots and the app's
 // base code, `node_modules` and `.git` never watched (a directory appearing later gets its watch), marks what changed and
-// never applies it. A changed file dirties every plugin whose facets used it (a copied contract every user), whose
-// directory contains it or which is a single-file plugin of it; a changed `package.json` asks for an install (and for
-// its metadata to be read again); a plugin directory, a facet file or a single-file plugin's file added or removed asks
-// for discovery again. Base code is compared, not latched: `base` (the app restarts its hosts) is true exactly while a
-// file differs from what a running base artifact read (its bytes' hash: the server's own code hashed at start, each
-// base bundle's record), is gone, or is a source file new in a base directory; checked once when its watch starts and
-// again at each event, the reads of one path in order. The marks are a JSON watchable; each plugin mark records the
+// never applies it. A changed file dirties every plugin whose facets used it (read or copied; changes during a build
+// are matched against what it then says it used; a directory removed or replaced dirties what was used beneath it),
+// whose directory contains it or which is a single-file plugin of it; a changed `package.json` asks for an install (and
+// for its metadata to be read again); a plugin directory, a facet file or a single-file plugin's file added or removed
+// asks for discovery again, after which the builds that copied a file of a plugin directory gone are marked
+// (`markReaders`). Base code is compared, not latched: `base` (the app restarts its hosts) is true exactly while a file
+// differs from what a running base artifact read (its bytes' hash: the server's own code hashed at start, each base
+// bundle's record), is gone, or is a source file new in a base directory; checked once when its watch starts and again
+// at each event, the reads of one path in order. The marks are a JSON watchable; each plugin mark records the
 // generation of its latest change (generations only increase), so a change during a build keeps its mark, however
 // late an older build's rollout clears.
 
@@ -27,7 +29,7 @@ import type { JsonValue } from "../../json.ts";
 import { type Batch, Source } from "../../state/internal.ts";
 import { type BaseInputs, contentHash } from "./base-inputs.ts";
 import { type BuiltFacet, inside } from "./build.ts";
-import { type Discovery, FACET_EXTENSIONS, type Plugin, sameFiles } from "./discover.ts";
+import { type Discovery, FACET_EXTENSIONS, facetKey, facetKeys, type Plugin, sameFiles } from "./discover.ts";
 
 /** The marks: plugins to rebuild, plugins to install, whether to discover again, whether base code changed. */
 export type PluginsState = {
@@ -110,8 +112,12 @@ export class PluginWatcher extends Source {
 	/** The latest change of a known plugin's `package.json` since the last discovery (0: none). */
 	#manifest = 0;
 	#discovery: Discovery = { plugins: [], problems: [] };
-	/** The files each built facet read (its inputs and copies), by plugin and kind. */
+	/** The files each built facet's last successful build used (its inputs and copies), by `facetKey`. */
 	readonly #used = new Map<string, { readonly plugin: string; readonly files: ReadonlySet<string> }>();
+	/** The start of each build under way (`building` to `built`), oldest first: changes since the oldest are kept. */
+	readonly #starts: number[] = [];
+	/** The plugin files changed since the oldest build under way started, oldest first, with each change's generation. */
+	readonly #pending: Change[] = [];
 	#value: JsonValue | undefined;
 	#scheduled = false;
 
@@ -159,10 +165,9 @@ export class PluginWatcher extends Source {
 			const before = this.#discovery.plugins.find(({ name }) => name === plugin.name);
 			if (before !== undefined && !sameFiles(before, plugin)) this.#dirty.set(plugin.name, generation);
 		}
-		// A plugin no longer discovered: what its builds read no longer dirties anything.
-		for (const [key, { plugin }] of this.#used) {
-			if (!discovery.plugins.some(({ name }) => name === plugin)) this.#used.delete(key);
-		}
+		// A facet no longer discovered (its plugin gone, or only its file): what its builds used no longer dirties anything.
+		const facets = facetKeys(discovery);
+		for (const key of this.#used.keys()) if (!facets.has(key)) this.#used.delete(key);
 		this.#discovery = discovery;
 		if (this.#set === seen.set) this.#set = 0;
 		if (this.#manifest === seen.manifest) this.#manifest = 0;
@@ -182,13 +187,84 @@ export class PluginWatcher extends Source {
 		this.#changed();
 	}
 
-	/** What `built` facets read: a later change of one of these files dirties their plugins. */
-	used(built: readonly BuiltFacet[]): void {
-		for (const facet of built) {
-			if (facet.kind !== "script") continue;
-			const files = new Set([...facet.inputs.map(({ file }) => file), ...facet.copied]);
-			this.#used.set(`${facet.plugin}\u0000${facet.facet}`, { plugin: facet.plugin, files });
+	/**
+	 * A build starts: from now until it ends (`built`), the changes of plugin files are kept, so that a file it reads
+	 * for the first time and that changes before it registers what it read still dirties it. Returns its start.
+	 */
+	building(): number {
+		// Generations only increase: the starts stay sorted.
+		this.#starts.push(this.#generation);
+		return this.#generation;
+	}
+
+	/**
+	 * The build that started at `since` ended with `built` (`undefined`: it threw, or a newer build of its facet
+	 * started, or its plugin was forgotten): a script's files (inputs and copies) replace its facet's, and a change of
+	 * one of its files since it started dirties its plugin at that change's generation; a failed build keeps the last
+	 * successful one's record and marks its plugin dirty. The changes no build under way can still need go.
+	 */
+	built(built: BuiltFacet | undefined, since: number): void {
+		// A failed build holds a retry mark until an apply ships a successful one, also a new plugin's first (D122).
+		if (built?.kind === "failed") {
+			this.#dirty.set(built.plugin, this.#generation++);
+			this.#changed();
 		}
+		if (built?.kind === "script") {
+			const files = new Set([...built.inputs.map(({ file }) => file), ...built.copied]);
+			this.#used.set(facetKey(built.plugin, built.facet), { plugin: built.plugin, files });
+			let changed = false;
+			for (const change of this.#pending) {
+				const { generation } = change;
+				if (generation < since || !touches(change, files)) continue;
+				if ((this.#dirty.get(built.plugin) ?? 0) < generation) this.#dirty.set(built.plugin, generation);
+				changed = true;
+			}
+			if (changed) this.#changed();
+		}
+		this.#starts.splice(this.#starts.indexOf(since), 1);
+		// What no build under way can still need goes: the changes before the oldest one's start.
+		const oldest = this.#starts[0] ?? this.#generation;
+		let kept = 0;
+		while (kept < this.#pending.length && this.#pending[kept]!.generation < oldest) kept++;
+		this.#pending.splice(0, kept);
+	}
+
+	/**
+	 * After a discovery, marks dirty and returns the plugins whose last successful build copied a file of a plugin
+	 * directory `before` had and `now` has not (a contract copied by relative path, its plugin gone): their code is no
+	 * longer the app's. A single-file plugin has no directory of its own.
+	 */
+	markReaders(before: Iterable<Plugin>, now: readonly Plugin[]): string[] {
+		const dirs = new Set(now.map(directoryOf));
+		const gone: string[] = [];
+		for (const plugin of before) {
+			const dir = directoryOf(plugin);
+			if (dir !== undefined && !dirs.has(dir)) gone.push(dir);
+		}
+		if (gone.length === 0) return [];
+		// Only when a plugin directory went: a walk of what every facet read.
+		const readers = new Set<string>();
+		for (const { plugin, files } of this.#used.values()) {
+			// A plugin already marked by one of its facets needs no walk of its others.
+			if (!readers.has(plugin) && readsIn(files, gone)) readers.add(plugin);
+		}
+		if (readers.size > 0) {
+			const generation = this.#generation++;
+			for (const name of readers) this.#dirty.set(name, generation);
+			this.#changed();
+		}
+		return [...readers].sort();
+	}
+
+	/** Gives each of `names` a retry mark unless it has one already (a newer mark is kept). */
+	retry(names: readonly string[]): void {
+		let changed = false;
+		for (const name of names) {
+			if (this.#dirty.has(name)) continue;
+			this.#dirty.set(name, this.#generation++);
+			changed = true;
+		}
+		if (changed) this.#changed();
 	}
 
 	/** The marks a build of `names` starts from: each one's latest change. */
@@ -362,6 +438,7 @@ export class PluginWatcher extends Source {
 			this.#dirty.set(plugin.name, generation);
 		}
 		for (const { plugin: user, files } of this.#used.values()) if (files.has(path)) this.#dirty.set(user, generation);
+		if (this.#starts.length > 0) this.#pending.push({ kind: "file", path, generation });
 	}
 
 	/** Whether `file` (at a plugin's top) is named as a facet file of one of the app's kinds. */
@@ -512,11 +589,32 @@ export class PluginWatcher extends Source {
 		const name = basename(path);
 		if (!IGNORED.has(name)) {
 			if (isDirectory(path)) {
-				if (this.#watchers.has(path) && this.#replaced(path)) this.#unwatchDirs(path);
+				if (this.#watchers.has(path) && this.#replaced(path)) {
+					this.#unwatchDirs(path);
+					this.#markBeneath(path);
+				}
 				this.#watchDirs(path);
-			} else if (this.#watchers.has(path)) this.#unwatchDirs(path);
+			} else if (this.#watchers.has(path)) {
+				this.#unwatchDirs(path);
+				this.#markBeneath(path);
+			}
 		}
 		this.mark(path);
+	}
+
+	/**
+	 * The watched directory at `path` was removed or replaced (moved aside, another moved in): every file beneath it
+	 * may be another now, so every facet that used one is dirty, and so is a build under way that will say it did. Only
+	 * for a directory's own event: an ordinary file write matches its path alone.
+	 */
+	#markBeneath(path: string): void {
+		if (ignored(path)) return;
+		const generation = this.#generation++;
+		const change: Change = { kind: "beneath", path, generation };
+		for (const { plugin, files } of this.#used.values())
+			if (touches(change, files)) this.#dirty.set(plugin, generation);
+		if (this.#starts.length > 0) this.#pending.push(change);
+		this.#changed();
 	}
 
 	/** Stops watching `dir` and the directories under it (it was removed, or its tree is not watched any more). */
@@ -547,6 +645,25 @@ export class PluginWatcher extends Source {
 			this.batch.within(() => this.changed(), BACKGROUND_CONTEXT);
 		});
 	}
+}
+
+/** A change of a plugin file at `path`, or of everything beneath the directory at `path`, at `generation`. */
+type Change = { readonly kind: "file" | "beneath"; readonly path: string; readonly generation: number };
+
+/** Whether `change` concerns one of `files`. */
+function touches(change: Change, files: ReadonlySet<string>): boolean {
+	return change.kind === "file" ? files.has(change.path) : readsIn(files, [change.path]);
+}
+
+/** Whether one of `files` lies in one of `dirs`. */
+function readsIn(files: ReadonlySet<string>, dirs: readonly string[]): boolean {
+	for (const file of files) for (const dir of dirs) if (inside(dir, file)) return true;
+	return false;
+}
+
+/** The directory of `plugin` when it is a directory plugin; `undefined` for a single-file plugin. */
+function directoryOf(plugin: Plugin): string | undefined {
+	return plugin.layout === "directory" ? plugin.dir : undefined;
 }
 
 /** Whether `path` is `plugin`'s: in its directory, or one of a single-file plugin's files. */

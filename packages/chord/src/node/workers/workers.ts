@@ -1,7 +1,9 @@
 // The workers component (slice 10 §3, §4; decision "Slice 10's points"): a forked worker process per address of one
 // host kind, started on demand by the route it owns, stopped when idle, never restarted by itself (R2): a crash, a
 // `fatal` or a failed start leaves the address failed until `retry` or a rollout. A running worker's lost link is a
-// stop its holders start a new worker after, once a minute (decision "A lost worker link is recovered from").
+// stop its holders start a new worker after, once a minute (decision "A lost worker link is recovered from"). A stop
+// asked while a start runs is that start's: the link the route refuses for the suspension, or a child that dies before
+// it returned one, ends as the stop, never as a failure.
 // Per address, a child's events are recorded on that child as they happen; starts and stops run one after another.
 // A worker's exit is published only after its link's work ended (decision "A worker's exit is published after its
 // link's work ended"): no call of an exited worker runs, and no change it made lands, once `state` says it is gone.
@@ -144,9 +146,18 @@ export interface Workers<K extends KindShape> {
 	build(): Promise<WorkersBuilt>;
 	/** How the build ended, once it did. */
 	readonly built: WorkersBuilt | undefined;
-	/** Suspends `address` while it has holders (`RouteHandle.suspend`), then stops its worker. */
+	/**
+	 * Suspends `address` while it has holders (`RouteHandle.suspend`), then stops its worker: one a start under way forks
+	 * too (the route refuses the link it returns while the address is still suspended), as a stop, never a failure. A
+	 * suspension lifted before that start's link for a holder (a `retry`, the last holder's release followed by a new
+	 * hold) drops the stop (D120); the last release alone keeps it (D131).
+	 */
 	stop(address: Address<K>, context: Context): Promise<void>;
-	/** Clears `address`'s failure and suspension: it starts again now if held (`RouteHandle.retry`). */
+	/**
+	 * Clears `address`'s failure and suspension: it starts again now if held (`RouteHandle.retry`). During a start whose
+	 * stop it lifts, that start's link serves the holders (the stop queued behind it is dropped), and a child of it that
+	 * dies before its link is followed by a new start (D120).
+	 */
 	retry(address: Address<K>, context: Context): Promise<void>;
 	/** A rollout step shipping the kind's current set to every worker, one result per worker (§4). */
 	step(name: string): RolloutStep;
@@ -248,6 +259,19 @@ type Child = {
 	lock: string | undefined;
 };
 
+/**
+ * A start queued and not settled, and the stop state the route decides for it (D120, D131): `stopAsked`, set only by a
+ * stop whose suspension the route holds, makes its child's end before its link that stop, never a failure (the route
+ * agrees: still suspended, the rejection served nobody; lifted, the address resolves again or goes); `refused` that the
+ * route did not take its link. `child`: the one it forked, once it did.
+ */
+type Starting = {
+	readonly started: Promise<Resolved<Principal>>;
+	stopAsked: boolean;
+	refused: boolean;
+	child: Child | undefined;
+};
+
 /** One address: its operations in a queue, its child, its failure. Kept while it has any of them. */
 type Routed = {
 	readonly address: Address<HostKind>;
@@ -255,8 +279,7 @@ type Routed = {
 	pending: number;
 	child: Child | undefined;
 	failure: Failure | undefined;
-	/** A start was queued and has not settled. */
-	starting: Promise<unknown> | undefined;
+	starting: Starting | undefined;
 	/** When it last recovered from a lost link (`#recovers`). */
 	recovered: number | undefined;
 };
@@ -298,6 +321,7 @@ type Resolved<P extends Principal> = {
 	readonly principal: P;
 	readonly trusted: true;
 	readonly opened: (incarnation: string) => void;
+	readonly refused: () => void;
 };
 
 class WorkersComponent implements Workers<HostKind> {
@@ -369,21 +393,34 @@ class WorkersComponent implements Workers<HostKind> {
 		const routed = this.#routed(address);
 		if (routed.failure !== undefined) return Promise.reject(uncrossed(routed.failure.error));
 		if (this.#closing.signal.aborted) return Promise.reject(closed());
-		const started = this.#enqueue(routed, () => this.#start(routed, routing));
-		routed.starting = started;
-		void started.then(
-			() => this.#settled(routed, started),
-			() => this.#settled(routed, started),
+		// The queued start runs after this assignment: it reads its own record.
+		const starting: Starting = {
+			started: this.#enqueue(routed, () => this.#start(routed, starting, routing)),
+			stopAsked: false,
+			refused: false,
+			child: undefined,
+		};
+		routed.starting = starting;
+		void starting.started.then(
+			() => this.#settled(routed, starting),
+			() => this.#settled(routed, starting),
 		);
-		return started;
+		return starting.started;
 	}
 
 	async stop(address: Address<HostKind>, context: Context): Promise<void> {
-		this.route.suspend(address);
+		const suspended = this.route.suspend(address);
 		const routed = this.#addresses.get(address.key);
 		if (routed === undefined) return;
+		// Only a suspension the route holds marks the start under way (the route then decides its outcome); a stop of an
+		// address nobody holds stops, at its turn, whatever child that start leaves (D131).
+		const marked = suspended ? routed.starting : undefined;
+		if (marked !== undefined) {
+			marked.stopAsked = true;
+			if (marked.child !== undefined) marked.child.stopping = true;
+		}
 		await awaitWithContext(
-			this.#enqueue(routed, () => this.#stop(routed)),
+			this.#enqueue(routed, () => (marked === undefined ? this.#stop(routed) : this.#stopMarked(routed, marked))),
 			context,
 		);
 	}
@@ -462,8 +499,8 @@ class WorkersComponent implements Workers<HostKind> {
 	}
 
 	/** A start settled: no longer starting. */
-	#settled(routed: Routed, started: Promise<unknown>): void {
-		if (routed.starting === started) routed.starting = undefined;
+	#settled(routed: Routed, starting: Starting): void {
+		if (routed.starting === starting) routed.starting = undefined;
 	}
 
 	/** Forgets an address with no operation, no child and no failure. */
@@ -478,7 +515,7 @@ class WorkersComponent implements Workers<HostKind> {
 	 * start timer (fork, lock and connect only). Its failure fails the address; `close` ends it at any of its waits (an
 	 * app's `start` that ignores its signal too), a forked child is stopped.
 	 */
-	async #start(routed: Routed, routing: Context): Promise<Resolved<Principal>> {
+	async #start(routed: Routed, starting: Starting, routing: Context): Promise<Resolved<Principal>> {
 		const { address } = routed;
 		// After the previous child's exit was published (its link closes before, which may have asked for this start):
 		// a crash recorded meanwhile rejects this start.
@@ -506,7 +543,7 @@ class WorkersComponent implements Workers<HostKind> {
 		if (this.#closing.signal.aborted) throw closed();
 		let child: Child;
 		try {
-			child = this.#fork(routed, base.base);
+			child = this.#fork(routed, starting, base.base);
 		} catch (error) {
 			throw this.#fail(routed, { error, public: START_FAILED }, undefined);
 		}
@@ -534,6 +571,10 @@ class WorkersComponent implements Workers<HostKind> {
 				principal: this.#options.principal(address),
 				trusted: true,
 				opened: (incarnation) => this.#opened(routed, child, incarnation),
+				// The route did not take the link: the stop queued behind this start stops its child.
+				refused: () => {
+					starting.refused = true;
+				},
 			};
 		} catch (error) {
 			// Closing is a stop (no failure); anything else fails the start.
@@ -549,7 +590,7 @@ class WorkersComponent implements Workers<HostKind> {
 	}
 
 	/** Forks the address's worker and records its events on it as they happen. */
-	#fork(routed: Routed, base: WorkerBase): Child {
+	#fork(routed: Routed, starting: Starting, base: WorkerBase): Child {
 		const { address } = routed;
 		const onOutput = this.#options.onOutput;
 		let child!: Child;
@@ -574,7 +615,8 @@ class WorkersComponent implements Workers<HostKind> {
 		child = {
 			process,
 			status: "starting",
-			stopping: false,
+			// A stop asked while its start ran (before this fork): the child's end is that stop.
+			stopping: starting.stopAsked,
 			cause: undefined,
 			started: Promise.withResolvers(),
 			ready: Promise.withResolvers(),
@@ -592,6 +634,7 @@ class WorkersComponent implements Workers<HostKind> {
 		// Nobody may wait for them.
 		child.started.promise.catch(() => {});
 		child.ready.promise.catch(() => {});
+		starting.child = child;
 		routed.child = child;
 		this.#state.refresh();
 		this.#watchIdle();
@@ -645,14 +688,15 @@ class WorkersComponent implements Workers<HostKind> {
 
 	/**
 	 * The child's side closed its link (it is exiting, or it closed its IPC and lives on): its reloads end; one that does
-	 * not exit within the grace is killed, its exit a lost link.
+	 * not exit within the grace is killed, its exit a lost link unless a stop was asked by then (read when the grace
+	 * ends: a stop asked after the close is that stop too). A stop's own grace stays; a stop asked during its start has
+	 * sent no `shutdown` yet and armed none.
 	 */
 	#linkClosed(child: Child): void {
 		this.#ended(child);
-		if (child.stopping || child.grace !== undefined) return;
-		const lost = lostLink(child);
+		if (child.grace !== undefined) return;
 		child.grace = setTimeout(() => {
-			child.cause ??= lost;
+			if (!child.stopping) child.cause ??= lostLink(child);
 			child.process.kill();
 		}, GRACE);
 	}
@@ -757,6 +801,21 @@ class WorkersComponent implements Workers<HostKind> {
 		return uncrossed(cause.public);
 	}
 
+	/**
+	 * A stop whose suspension marked `starting`, at its turn (after the start settled and the route answered it). A
+	 * refused link: the stop. Otherwise the route took the link because the suspension was lifted for a start (a
+	 * `retry`, the last holder's release followed by a new hold), or the start ended before its link (nothing is left
+	 * to stop): the stop is dropped and the mark cleared, so the child's later end counts as what it is (D120, D131).
+	 */
+	async #stopMarked(routed: Routed, starting: Starting): Promise<void> {
+		if (starting.refused) {
+			await this.#stop(routed);
+			return;
+		}
+		// The start settled: only its child still reads the mark.
+		if (starting.child !== undefined) starting.child.stopping = false;
+	}
+
 	/** A stop: `shutdown`, the grace, then the tree killed; resolves once its exit was published. */
 	async #stop(routed: Routed): Promise<void> {
 		const child = routed.child;
@@ -817,9 +876,9 @@ class WorkersComponent implements Workers<HostKind> {
 
 	/**
 	 * The rollout step (§4): the set as this rollout applied it, read now (before another rollout changes it); the
-	 * failures recorded before it cleared and the held ones retried (listed once ready or failed); the set shipped to
-	 * every worker whose last applied set differs, in parallel. `context`'s abort ends only this wait: the entries
-	 * still waiting are listed with its error.
+	 * failures recorded before it cleared and the held ones recovered (`RouteHandle.recover`: a stopped address stays
+	 * suspended; listed once ready or failed); the set shipped to every worker whose last applied set differs, in
+	 * parallel. `context`'s abort ends only this wait: the entries still waiting are listed with its error.
 	 */
 	async #rollout(context: Context): Promise<{ readonly hosts: readonly RolloutHost[] }> {
 		const { kind, plugins } = this.#options;
@@ -830,10 +889,10 @@ class WorkersComponent implements Workers<HostKind> {
 			if (routed.failure === undefined) continue;
 			routed.failure = undefined;
 			this.#state.refresh();
-			this.route.retry(routed.address);
-			const started = routed.starting;
-			if (started === undefined) this.#forget(routed);
-			else entries.push({ host: routed.address.key, entry: this.#retried(routed, started) });
+			this.route.recover(routed.address);
+			const starting = routed.starting;
+			if (starting === undefined) this.#forget(routed);
+			else entries.push({ host: routed.address.key, entry: this.#retried(routed, starting.started) });
 		}
 		for (const routed of this.#addresses.values()) {
 			const child = routed.child;

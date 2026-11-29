@@ -326,7 +326,12 @@ describe("building a facet: the import table", () => {
 			"worker.ts": `import { name } from ${JSON.stringify(join(second, "elsewhere", "contract.ts"))};\nexport default { setup: () => name };`,
 		});
 		await writePlugin(first, "named", "@test/named", {
-			"worker.ts": 'import { name } from "@test/contracts/contract";\nexport default { setup: () => name };',
+			"worker.ts": [
+				'import { name } from "@test/contracts/contract";',
+				// A loaded plugin of another root is no package either: a bare import needs it in `dependencies`.
+				'import { far } from "@test/elsewhere/contract";',
+				"export default { setup: () => [name, far] };",
+			].join("\n"),
 		});
 		const { plugins } = await discoverPlugins([first, second], { kinds: KINDS }, context);
 		const build = (name: string) =>
@@ -343,6 +348,7 @@ describe("building a facet: the import table", () => {
 		]);
 		expect(errors(await build("@test/named"))).toEqual([
 			'worker.ts:1:22: "@test/contracts/contract": neither a host package nor in the dependencies of plugin "@test/named"',
+			'worker.ts:2:21: "@test/elsewhere/contract": neither a host package nor in the dependencies of plugin "@test/named"',
 		]);
 	});
 

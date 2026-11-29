@@ -65,10 +65,10 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
 - **Slice 14, first part** (built 2026-11-15, `slice-14.md`; committed `92e1db6ca`): column sets (`defineColumns`,
   `exposes`), `exists`, `existsNode`, the one-to-one `join`, conditions as data (`compile`, `whereNode`) in
   `src/store/` (`column-set.ts`, `expression.ts`, `query.ts`, `read-plan.ts`); the store's reads with the skip test
-  and the keyed probe (`read.ts`, `reads.ts`, `skip.ts`, `open-query.ts`, `page.ts`), `self.query` rebuilt over
+  and the keyed probe (`read.ts`, `ranged.ts` since ERNDL-1177, `reads.ts`, `skip.ts`, `open-query.ts`, `page.ts`), `self.query` rebuilt over
   them; the `queries` member kind and `self.queries`, `self.liveQuery`, `self.count`, `page` (`host/named-query.ts`,
   `host/query-reader.ts`, `host/read-declarations.ts`); lists over one source, `self.list` (`host/list.ts`,
-  `host/tiling.ts`; `state/framed.ts`); examples 70, 71 and 72; `test/bench/slice-14.ts`. The rest of the slice is under "Carry-over".
+  `host/list-window.ts`, `host/list-requests.ts`, `store/window.ts` and `store/window-rows.ts` since ERNDL-1177; `state/framed.ts`); examples 70, 71, 72 and 80 (a long list's frames as splices, ERNDL-1177); `test/bench/slice-14.ts`. The rest of the slice is under "Carry-over".
 - **Slice 14, second part** (built 2026-11-15, `slice-14.md` §2, §6; not committed): admission with a typed value
   (`admission` in a remote contract, `host.serve(Type, factory, { admit })`, `host/admission.ts`: the decision an
   attempt parks on, hands its factory and follows; the seal on a change in `host/object.ts`; staging's rehearsal by
@@ -136,6 +136,25 @@ slice spec's section citations are for orientation, not a reading limit (owner, 
   `host/follow.ts` (each attachment its own observer; a failed member retried with backoff; `follow_failed`;
   `chord.follow.attaches`), the `over` check (`followedOver`, also in staging); tests in `test/host/follow.test.ts`
   (the describes "over a changing source: …"); example 79.
+- **Builds staying current** (built 2026-11-29 with ERNDL-1292's shared entries, no slice of its own; the shared
+  entries removed again by ERNDL-1305, D149, decision "A plugin's shared entries are imported from the plugin the app
+  runs", reversed in part): changes during builds kept until each says what it used (`PluginWatcher.building`,
+  `built`), the readers of a removed plugin's directory marked and built (`markReaders`, also after a build made while
+  discovery changed), a directory replaced in place dirtying what was used beneath it; only the latest build started of
+  a facet publishing (`Plugins` `#latest`, D122); a failed build dirty until an apply ships a successful build, whatever
+  the hosts reported (`PluginWatcher.built`); an apply never shipping a facet a newer build replaced, its plugin given a
+  retry mark (`Plugins` `#rollout` through `#retryLeft`, `PluginWatcher.retry`); builds and records retired per facet
+  (`facetKey`, `facetKeys`); overlapping plugins refused (`discover.ts`, `PathOwners`); tests in
+  `test/node/plugins/plugins.test.ts`, `watcher.test.ts`, `discover.test.ts`, and `build.test.ts` (a bare import of
+  another loaded plugin refused without a dependency).
+- **A facade over named queries** (built 2026-11-29, no slice of its own; decision "A facade re-exposes a reference's
+  named queries", ERNDL-1290, D115): a `queries` member implemented with a reference's (`QueriesImplementation`,
+  `resolveQueries` and `ReferenceQueries.source` in `host/named-query.ts`), the member check of its listed queries'
+  schemas (`checkReexposed` in `host/members.ts`), reads resolved through every facade (`Attempt.queryMember`); the
+  tagged changes readers are told (`QueriesChange`, `QueryFollower` in `host/named-query.ts`; `Binding.followQueries`,
+  `Holder.queriesChanged`, `ChordObject.queriesChanged`), a facade's follows of its sources and its `gone` at its end
+  (`host/query-facade.ts`, `Attempt.#endFacade`), readers retiring (`Reading.retire`: `LiveQuery`, `List`); tests in
+  `test/host/named-query.test.ts` (the describes "a facade: …"); example 83; `test/bench/query-facade.ts`.
 - **Chord's shared code** (upstream pi): `src/watch.ts` (`Watch`, `NativeWatch`, `WatchHandle`, `WatchEnd`,
   `NativeWatchable`), Delta (`track`, `diffRevisions`, `applyImmutable`, encoders, `PendingOps`, `appendText`),
   context, JSON, output, SQLite drivers.
@@ -185,6 +204,7 @@ pattern, no code. Decided cuts are noted where they apply.
 | 3 | `load([{ name, facet }])` with static facets; start barrier (host-lifetime objects live before `load` resolves) | 1 (failed plugins reported: 2) |
 | 3 | `connect`, `accept`, memory link pair, incarnations in the handshake, protocol-version handshake | 3a |
 | 3 | host kinds, addresses, `route` (`authorize`, `resolve`), relayed holds and calls, re-resolve after a drop | 4a |
+| 3 | a resolve completing while its address is still suspended serves nobody (its link refused, the resolve result's `refused`; its rejection no failure, or a new resolve once the suspension was lifted for a holder; the last release alone refuses the link), `RouteHandle.recover`, `suspend`'s answer; §23: a stop asked during a start is that start's stop (the workers keep only route-decided stop state), the rollout recovers; example 82 | after 15 (ERNDL-1293) |
 | 3 | IPC and WebSocket links, trusted links, the ack-clocked window per origin (K unacked state messages, pending queues, call window N per origin), relays with flow control per origin (`origin`, `closed`, senders FIFO), heartbeat | 4a |
 | 3 | call windows by trust (`callWindow`, none announced on trusted links, optional `hello.calls`), relays honouring each upstream window (relayed calls queued per upstream link and origin); the event window per link and origin (`eventWindow`), event tickets, relays forwarding and filtering events without acks of their own | events |
 | 3 | timeouts: `closeTimeout`, call drain, `readyTimeout` (C13: two host timeouts) | 2 |
@@ -237,11 +257,13 @@ pattern, no code. Decided cuts are noted where they apply.
 | 11 | live queries (`self.query(table, q, limit)`: run before live, re-run per touching commit, diffed) | after 11 |
 | 10 | column sets (`defineColumns`, `exposes`), `exists`, `existsNode`, the one-to-one `join`, conditions as data (`compile`, `whereNode`), the store's reads, the skip test and the probe | 14 |
 | 11 | named queries (`queries`, `self.queries`), `self.liveQuery` (arguments that follow a value), `self.count`, `page` | 14 |
-| 11 | lists over one named query (`self.list`: pages between bookmarks, `more`, splits and merges, overflow, bookmarks across a reload) | 14 |
+| 11 | lists over one named query (`self.list`: the rows through one end, one window per list followed by key, `more`, the end across a reload; pages until ERNDL-1177) | 14 |
+| 11 | a followed commit touches only the rows it changed: splices by key and binary search, the commit index's keys and the decoded rows by the splices, a frame of splice ops; one flat copy of the row arrays per list and commit (D61, D70) | 14 (ERNDL-1177) |
 | 11 | lists over several named queries merged into one | 14 (carry-over) |
 | 11 | the commit index: a commit skip-tests only the reads its writes can concern (buckets by equality, kept keys) | 15 |
 | 3 | why a link closed (`chord.links.closed { reason }`), a heartbeat close reported (`link_closed`); a stall leaves no holder live and old | 15 |
 | 11 | a reference's named queries made on first use | 15 |
+| 11 | a facade: a reference's `queries` member re-exposed (a subset with the owner's schemas, read as the owner's declaration, one read with its direct readers, moves across the owner's and the facade's restarts) | facade (ERNDL-1290) |
 | 6 | admission with a typed value (`admission`, `admit`, the watch table, staging's rehearsal, no jobs in an admitted object) | 14 |
 | 6 | `deny(reason, message?)`: a message as data for the person in the denial's `details.message` | 15 |
 | 3 | a route's admission (`RouteOptions.admit`, one decision per principal and address, the fence after a denial, `createWorkers`' `admit`) | 14 |
@@ -327,9 +349,9 @@ deleted (the slice's spec and code are the record). Moved here from `carry-over.
 - **An activation's steps are async functions** (`#activate`, `#runAdmission`, `#ownSteps`, `#decide`, `settle` and
   others: 0.3 to 1.2 KiB each). Running the ones whose common path never awaits as plain functions saved about 3 KiB
   of garbage per hold and per rebuild, with the turns kept; taken out again as too brittle (owner, 2026-11-26).
-- **A list's pages keep the backend's rows** (`host/tiling.ts`): node:sqlite returns a row as an object in dictionary
-  mode, about 240 B more per row of two columns than an array of its values. Keeping the values, with one column
-  list per statement as a live query's `DecodedRows` does, costs about 11 µs per page of 50 rows run. Undecided trade
+- **A list's window keeps the backend's rows** (`store/window.ts`): node:sqlite returns a row as an object in
+  dictionary mode, about 240 B more per row of two columns than an array of its values. Keeping the values, with one
+  column list per statement as a live query's `DecodedRows` does, costs about 11 µs per 50 rows run. Undecided trade
   (`test/bench/list-heap.ts`).
 - **node:sqlite's `setReturnArrays`** in the backend: a select of 100 rows 43 → 30 µs in a micro-bench and no
   dictionary rows at the source, but every row access of the store changes.
@@ -416,7 +438,7 @@ Not built yet:
   them so).
 - Examples `73-sidebar.ts`, `74-access.ts` and `75-reload.ts` (§9 items 1, 7, 9, 10, 11); the page, server and
   worker reload suite's cases of tests 17 to 22 (the kernel-level reload tests exist: named queries, column sets and
-  lists in `test/host/query-reader.test.ts`, `named-query.test.ts`, `list.test.ts` and `tiling.test.ts`; admission
+  lists in `test/host/query-reader.test.ts`, `named-query.test.ts` and `list.test.ts` (`tiling.test.ts` went with ERNDL-1177: `list-model.test.ts`, `list-cost.test.ts`); admission
   and route admission in `test/host/admission.test.ts` and `route-admission.test.ts`); a list's re-hold within
   `linger` over a link (§9 item 8); "a server restart with a new `admit` uses it" (test 21's integration case).
 
@@ -436,9 +458,9 @@ Left by the second part (admission, route admission, `deleteHostData({ plugin })
 
 Left by the first part itself:
 
-- **A list's bookmarks are kept by its object** (`ChordObject.listMemory`), not in an in-memory document as §4
+- **A list's end is kept by its object** (`ChordObject.listMemory`), not in an in-memory document as §4
   says: the same life (across attempts, gone with the object), no document machinery in a read's adoption.
-- **Test files:** `store/read.ts`, `store/open-query.ts` and `store/page.ts` have no test file of their own; they
+- **Test files:** `store/read.ts`, `store/ranged.ts`, `store/open-query.ts` and `store/page.ts` have no test file of their own; they
   are tested in `test/store/reads.test.ts`, `test/store/skip.test.ts` and `test/store/read-plan.test.ts`.
   `host/query-reader.ts` is tested through live queries and lists (`test/host/query-reader.test.ts`,
   `list.test.ts`, `named-query.test.ts`); `state/framed.ts` and `host/read-declarations.ts` have their own since
@@ -459,16 +481,20 @@ Left by the first part itself:
   watchers, `ReadRefresh`): to split into `reads.ts`, `set-bindings.ts` and `read-refresh.ts` with the next change
   there. Not done in code review round 2: `store.reads` is the name the reviews' reproductions use.
 - **Small leftovers of code review round 1:** `QueryPage` (contracts) and `Page` (store) are one shape with two
-  names; a list decodes every loaded row's identity on each page adoption (0.6 ms a message at 20 pages); a list's
-  method is `more` beside the values `more` and `moreAfter`, as the spec has it.
+  names; a list's method is `more` beside the values `more` and `moreAfter`, as the spec has it.
 - **A shared read holds its subscribers strongly** (`store/shared-read.ts`; ERNDL-1176, Opus's explainer check): a
   reader leaves it only through its attempt's end (`detach`), its failure or another read; an object dropped without
   its attempt ending would stay subscribed. Every way an object ends today detaches (tested: release, failure, reload,
   a subscriber leaving while a frame is delivered). Weak subscriptions only if a case drops objects without ending them.
-- **A list's pages are not shared between lists** (decision "Identical live reads share one source"; ERNDL-1176):
-  live queries and counts share one read per (provider instance, query, arguments, shape); two lists of one query
-  with equal arguments are still two tilings. Next: share pages keyed by (query, arguments, bookmarks), every fresh
-  list's first page, pages behind a list's own `more` its own.
+- **A list's window is not shared between lists** (decisions "Identical live reads share one source" and "A list is
+  its query's rows through one end"; ERNDL-1176, ERNDL-1177): live queries and counts share one read per (provider
+  instance, query, arguments, shape); two lists of one query with equal arguments are still two windows. Next (D6's
+  second step): one window per target (provider instance, query, arguments) through the deepest reader's end, each
+  reader an end and its own `more`, a new reader its own first page. (A window followed by key changes only its
+  changed rows since D61: splices, kept keys by key, frames of the splices' ops.)
+- **An object's own named query is known by its name** (ERNDL-1177 rounds 4 and 5): a list keeps its end by the path
+  its reader got its query through (provider, reference member, name); a query its own object reads has no member,
+  so two of one name in one object (two `self.queries` calls) share an end. The case: such a pair read by lists.
 - **A failed migration's held reads** keep their rows and stay held; §5 asks for `failed unavailable` ("table X is
   not ready") with the rows as last values. The case: a screen that must say why it is stale.
 - **Staging knows a recorded handle as a table, a named query of the object, or anything else.** A table given to
@@ -477,10 +503,12 @@ Left by the first part itself:
   recorded reference does not carry its contract's member kinds. The case: a wrong member name in a reload that
   should keep the old code.
 - **`evolve` and `accepts` edits for named queries**: the first released contract with a `queries` member that
-  changes. A `queries` member is carried over unchanged by `evolve` today.
+  changes. A `queries` member is carried over unchanged by `evolve` today. With them, a facade's re-exposed member
+  (ERNDL-1290) resolves only the names its current contract lists: an older consumer's names would have to be checked
+  there (`Attempt.queryMember`), and its member check compare the source's schemas at the consumer's version.
 - **A partner's row type in `map`** is `{ [column: string]: unknown }`: typed from the joined set when a second
   user asks.
-- `self.list`'s carry-over of the spec's §12 (opening at a bookmark, `more` towards the start, a live `moreAfter`,
+- `self.list`'s carry-over of the spec's §12 (opening at a given position, the spec's "bookmark", `more` towards the start, a live `moreAfter`,
   sources that follow a value, offsets), a probe for counts, an in-memory evaluator before the probe, a left join,
   aggregates, `matches`.
 
