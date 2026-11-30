@@ -19,6 +19,7 @@ import {
 	withTelemetry,
 } from "../../src/context/index.ts";
 import {
+	bool,
 	evolve,
 	grantable,
 	int,
@@ -30,6 +31,7 @@ import {
 	queries,
 	remote,
 	str,
+	whileFollowed,
 } from "../../src/contracts/index.ts";
 import { currentVersion } from "../../src/contracts/internal.ts";
 import { broken, ChordError, type MessageData } from "../../src/data/index.ts";
@@ -54,6 +56,7 @@ import { memoryLinkPair } from "../../src/link/index.ts";
 import { constant } from "../../src/state/index.ts";
 import { Source } from "../../src/state/internal.ts";
 import { query } from "../../src/store/index.ts";
+import { Read } from "../../src/store/read.ts";
 import { defineTable } from "../../src/store/table.ts";
 import {
 	changesOf,
@@ -73,6 +76,7 @@ import {
 	type TestPrincipal,
 	valuesOf,
 } from "../support.ts";
+import { Store as FollowedStore, followedWorld, serveFollowed, upstreamFailure } from "./fixtures/followed.ts";
 
 /** Every decision declared while this file runs, weakly. */
 const decisions = instancesOf(Decision, "declare");
@@ -2449,4 +2453,109 @@ describe("what a decision keeps (hold memory)", () => {
 		await client.close(context);
 		await server.close(context);
 	}, 60_000);
+});
+
+describe("a decision over a followed member (ERNDL-1242)", () => {
+	it("follows what it reads for its life: a policy's whileFollowed member has its value, and the gated object goes live", async () => {
+		const Policy = local("app.policy", { version: 1, params: {}, members: { open: whileFollowed(bool()) } });
+		const Gated = remote("app.gated", {
+			version: 1,
+			params: {},
+			hostAddress: () => Server(),
+			admission: obj({}),
+			state: { n: int() },
+		});
+		const host = createHost({ address: Server(), principal: { kind: "server" }, onError: () => {} });
+		const facet = defineFacet((h) => {
+			h.serve(Policy, () => ({ open: constant(true) }));
+			h.serve(Gated, () => ({ n: constant(1) }), {
+				admit: (_params, _principal, self) =>
+					self.derive([self.get(Policy, {}).open], ([open]) => (open ? allow({}) : deny("closed"))),
+			});
+		});
+		await host.load([{ name: "@test/gated", facet }], context);
+		const gated = host.hold(Gated, {}, context);
+		await delivered();
+		expect(gated.state.value.kind).toBe("live");
+		await host.close(context);
+	});
+
+	it.each([
+		["its first value", undefined],
+		["a first failure, a plain error", "plain"],
+		["a first failure, Chord's not_ready", "not_ready"],
+		["a first failure, Chord's unavailable", "unavailable"],
+	] as const)(
+		"opens its own live query on %s of the followed member of a reference its arguments read, waiting for a failure to heal",
+		async (_case, failure) => {
+			// Astra, review rounds 4 and 5: the admission's reader opened while that member was loading and broke as if its
+			// arguments read a followed source or a native; a first failure of that member broke it by the error's class
+			// instead of waiting for it (a dependency's failure).
+			const Size = local("app.size", { version: 1, params: {}, members: { n: whileFollowed(int()) } });
+			const Gated = remote("app.sized-gate", {
+				version: 1,
+				params: {},
+				hostAddress: () => Server(),
+				admission: obj({}),
+				state: { n: int() },
+			});
+			const world = await followedWorld();
+			const facet = defineFacet<TestPrincipal>((h) => {
+				serveFollowed(h, world.probe);
+				h.serve(Size, (_params, self) => {
+					const count = self.count(self.get(FollowedStore, {}).notes.of, { board: "size" });
+					if (failure === undefined) return { n: count };
+					return {
+						n: self.derive([count], ([n]) => {
+							if (n === 0) throw upstreamFailure(failure);
+							return n;
+						}),
+					};
+				});
+				h.serve(Gated, () => ({ n: constant(1) }), {
+					admit: (_params, _principal, self) => {
+						const args = self.derive([self.get(Size, {}).n], ([n]) => ({ board: `answers${n}` }));
+						const rows = self.liveQuery(self.get(FollowedStore, {}).notes.of, args, { first: 1 });
+						return self.derive([rows], ([result]) => (result.rows.length === 0 ? allow({}) : deny("a row")));
+					},
+				});
+			});
+			expect((await world.server.reload([{ name: "@test/sized", facet }], context)).failed).toEqual([]);
+			const store = await world.server.get(FollowedStore, {}, context);
+			const size = await world.server.get(Size, {}, context);
+			// The size's first count is held in flight once it fetched: the admission waits on it.
+			const entered = Promise.withResolvers<void>();
+			const held = Promise.withResolvers<void>();
+			const fetch = Read.prototype.fetch;
+			Read.prototype.fetch = async function (...args) {
+				const result = await fetch.apply(this, args);
+				entered.resolve();
+				await held.promise;
+				return result;
+			};
+			try {
+				const gated = world.server.hold(Gated, {}, context);
+				await entered.promise;
+				await delivered();
+				// While the member loads, the admission shows loading: no failure.
+				expect(gated.state.value).toEqual({ kind: "loading" });
+				held.resolve();
+				await delivered();
+				if (failure !== undefined) {
+					expect(gated.state.value).toMatchObject({ kind: "failed", cause: { kind: "waiting" } });
+					// The upstream heals: the arguments move, and the admission goes on.
+					await store.add({ board: "size", id: 1, author: "1" }, context);
+					await delivered();
+				}
+				expect(gated.state.value).toEqual({ kind: "live" });
+				expect(gated.n.value).toBe(1);
+				gated.release();
+				size.release();
+			} finally {
+				held.resolve();
+				Read.prototype.fetch = fetch;
+				await world.close();
+			}
+		},
+	);
 });

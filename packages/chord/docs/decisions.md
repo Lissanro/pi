@@ -1995,7 +1995,8 @@ validation and copies the v2 kernel added around Delta.
   stop); whether an archived session may be opened is the app's (`authorize`, its views). Memory stays bounded.
   (Q4, "a") The start timer (60 s) covers fork, lock and connect (`started`) only; after `started` a slow `load` is
   objects showing `loading`; `ready` sets `state` to `running` and lets idle stops begin; a `load` that never ends
-  shows `starting` until `stop` (no kill, no retry).
+  shows `starting` until `stop` (no kill, no retry). (Amended by ERNDL-1296, decision "One start timer covers the
+  app's start hook": the timer also covers the app's `start` hook before the fork.)
   (Q5, "a"; refines R3) A worker's idleness is `references`, `jobs`, `lingering` and the app's `busy`, not `calls`: a
   remote call runs on a hold (counted), local calls come from routines (not counted, §14), jobs, Durable tasks (`busy`)
   and handlers under a hold; no message per local call, no timer. The first report goes with `ready` (`ready { idle }`),
@@ -3842,10 +3843,10 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   restart staying `loading`). The rule: a list is the query's rows from the start of its order through one end position,
   all of them while it has none; `moreAfter` is "it has an end". (D1) A list that shows everything takes a row that
   arrives behind it. (D2) No cap: every row one commit brings into the range is in that commit's frame; the commit reads
-  what it wrote. (D3, built with ERNDL-1242, not yet) A list nobody follows has no window; followed again it opens a
-  first page. (D4, with ERNDL-1242) The marker is ERNDL-1180's option C, named `whileFollowed(schema)` by decision 141;
-  a marked reader nobody follows does not run at activation. (D5, with ERNDL-1242) A UI binding keeps its watch while
-  its component is mounted, hidden or not. (D6) Built now: one window per list (`store/window.ts`) following each commit
+  what it wrote. (D3, built with ERNDL-1242) A list nobody follows has no window; followed again it opens a first
+  page. (D4, built with ERNDL-1242) The marker is ERNDL-1180's option C, named `whileFollowed(schema)` by decision 141
+  (`listOf(Row)` implies it); a reader only followed members read does not run at activation. (D5) A UI binding keeps
+  its watch while its component is mounted, hidden or not. (D6) Built now: one window per list (`store/window.ts`) following each commit
   by key (the query's statement restricted to what a written row pairs with; a write it cannot follow runs it through
   its end); other arguments open a first page; a restart with the same arguments, order and table opens through the kept
   end, exactly. Next, with ERNDL-1176: one window per target shared by readers' ends. Measured
@@ -4183,6 +4184,77 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   facade's path (provider, member, name). Bench `test/bench/query-facade.ts` (`benchmarks.md`, "A facade over named
   queries").
 
+- **A worker says what it runs; the rollout decides at its turn (ERNDL-1296, closes ERNDL-1196; decided by the main
+  session, reversible; D110, D144, D145, D150, D164, D176):** the problem: the workers component guessed what a worker ran from the set its start
+  message or its last reload without failures carried (`shipped`, compared as a joined key). After a reload in part
+  the guess stayed the earlier set, so a rollout back to it shipped nothing while the worker ran the newer code of the
+  plugins that applied; after a start in part the guess was the whole start set, so a plugin that failed at the start
+  was never tried again until the set changed. The rule: `PluginRuntime.runs(host)` gives each loaded plugin's name and
+  its script's digest as of the runtime's last settled load or reload (what `LoadedFacets` adopted: a failed plugin
+  keeps its loaded digest, one never loaded has none, a reload aborted past its commit gives what the commit applied;
+  a reload still pending, also after the host published its commit, shows the earlier set, D145, since every caller
+  reads it after settlement); `workerMain` sends it with `ready`, `reloaded` and `reload_failed`, and `ready`'s report
+  lists what loaded (the keys of `runs`, a required plugin's `PluginError` caught by the app included); the component
+  decides at each worker's reload turn (after its earlier reloads) whether the worker runs exactly the set, field by
+  field, and ships it otherwise. `shipped` and its key go. A reload that threw before its commit leaves the worker on the earlier set,
+  which it says, so a rollout back to it ships nothing (ERNDL-1196's second case, turned around now that what the
+  worker runs is known). **A rollout never waits for a starting worker's `ready`** (D144, amending the plan's wait,
+  after a review found an apply hanging behind a worker that connected and never got ready, where nothing bounds
+  `ready`): before `ready` a worker is decided from its start message's set, nothing shipped when it is the rollout's,
+  else the reload sent at once (the worker applies it after `ready`); a worker that starts in part is retried by the
+  next rollout after its `ready`. A reload that a worker's lost link leaves unanswered settles at the loss, not at the
+  exit; `ready` still rejects only at the exit, and a failed start's public error is taken when its link is lost
+  (also when the server drops it), so a retried address's entry keeps its start's own error. **A start a rollout
+  recovers loads that rollout's set** (D150, after a review found a later rollout's set loaded by that start and
+  reported as the earlier rollout's, the later one listing nothing and clearing its dirty mark): its entry reports that
+  load; a later rollout that finds it before its fork ships once it started, decided from its start message, in
+  rollout order, the wait bounded by the start timer (decision "One start timer covers the app's start hook"); any
+  other start before its fork is not waited for, since it has not read its set and reads the newest when it forks.
+  **One turn order per address, decided from what the start recorded** (D164, after review: a rollout arriving before
+  a recovered start's fork took its turn only once it started, behind one arriving after the fork, and the worker kept
+  the older set; a turn took a start set not recorded yet for "the newest", while the start's read held the older one;
+  an unchanged set with a failed build waited for a starting worker's `ready`; a rollout run from the published failure
+  joined the failing start and lost the held address): each address's rollouts reserve their turns when they arrive;
+  a turn waits for a recovered start's `started`, and for a child's `started` while its start has not recorded its
+  set, both within the start timer; before `ready` the start message's builds decide (a script at its digest, a failed
+  build the same build object, so a new failing build is a change); after `ready`, what the worker said, where a
+  failed build ships every time; a starting child keeps only its start set's digests and failed builds (identity),
+  never the builds' sources. A failure whose start is still in flight belongs to that start (a failed address starts
+  nothing else): the rollout recovers it once that start settled, in a reaction registered after the route's own await
+  of it (`createWorkers` passes it unwrapped), which settles the rejection with no await before it, so the recovery
+  resolves anew. A new hold's resolve of a failed address throws the recorded failure synchronously (D176, review
+  round 4: a fast rejected promise left a window, and a second hold a microtask later started another resolve before
+  a recovery waiting on the first rejection ran; that recovery then cleared the failure during the second resolve);
+  the route calls `resolve` inside its try, so the throw is settled in the call, exactly as a rejection (failure,
+  report, settle before report, the suspension rules: tested both ways). Rejected for this: re-checking a recorded
+  resolve recursively (it reorders two rollouts), an explicit recovery reservation with ordered waiters (more state for
+  a window the synchronous throw removes). One difference is inherent: holds arriving within microtasks of each other
+  no longer share one rejection; each new hold of a failed address resolves and reports on its own, as any hold after
+  a settled rejection already did. The crossing of
+  errors and reports is exported from `workers/child` (the same functions, not copies) for an app's own runner.
+  Options weighed: keeping `shipped` as a fast path beside `runs` (two sources of the same fact); rejecting `ready` at
+  the link's loss (the start's error lost); waiting for a starting worker's `ready` (unbounded once it connected), a
+  time limit on `ready` (a new arbitrary bound against slice 10's start timer) or bounded contexts from every caller
+  (every apply still waits the bound); `runs` adopted at the host's commit (a second authority nobody reads); a set
+  digest or interned digests instead of the map (2.5 KB per worker kept for the readable, exact data the decision
+  needs); every start snapshotting its set when queued, with every rollout waiting for any start before its fork
+  (every apply would wait on a slow start hook, against D144), or the later rollout handing its set to the unforked
+  start and listing it failed to keep its mark (a failure that did not happen in its report); waiting for `started`
+  only where no start set is recorded (the rollout arriving before a recovered fork still overtaken); a failed build
+  equal by being failed in both sets (a new failing edit would never reach a starting worker); a route-level retry of a
+  failing resolve (a contract change in the route, and the rollout's set would have to outlive its call).
+
+- **One start timer covers the app's start hook (ERNDL-1296; decided by the main session, reversible; D151; amends
+  slice 10's Q4):** the problem: the 60 s start timer was armed at the fork, so the app's `start(address, ctx)` hook
+  before it was bounded only by `close`; a rollout waiting behind a recovered start (decision "A worker says what it
+  runs") would wait without bound for a hook that never settles. The rule: the timer is armed when the start begins its
+  own work, before the hook, so one 60 s covers the hook, fork, lock and connect; before the fork it aborts the hook's
+  context (and stops waiting for a hook that ignores it), after it kills the child; either way the start fails
+  (`worker failed to start`, `worker_failed` "did not start within 60 s"). The wait for the previous child's exit
+  (bounded by the grace and the store's settle) and the component's one base build stay outside. Options weighed:
+  bounding only the rollout's wait (the start runs on unbounded and the entry fails while the start may still succeed);
+  a second timer of its own for the hook (a new number for one start).
+
 ## Still valid from `target-design.md`
 
 Documents and the store (async `tx.draft`, keys, tags, eviction, Durable's transaction rule), job sandwich, routines
@@ -4211,3 +4283,69 @@ Everything else from earlier lists is decided (see the entries above and `packag
 - p3 domain points (decided per domain when p3 is designed): `SessionFiles {session}` (proposed), session delete,
   connection pools, config files with a single writer, file formats as versioned interfaces, the terminal host
   process as a revision artifact.
+
+## Followed members (ERNDL-1242, 2026-11-29; decisions 138, 141; the main session's D96 for the owner)
+
+- **The problem:** a list member and the reads behind it ran and crossed the link for every holder of a reference,
+  also for one that never looks at it (notes2's measurement for ERNDL-1180: an agent holding a notebook only to add
+  doubled the server's list runs, received 296 KB and grew a 1,049-row unread list over 1,000 notes).
+- **The marks:** `listOf(Row)` (a list member, `{ rows, moreAfter }`) and `whileFollowed(schema)` mark a state member
+  followed; both are classes like `grantable(...)`'s (schemas stay JSON Schema), allowed on state members of both kinds
+  and inside `grantable(...)`, refused elsewhere; the version lists them (`VersionData.followed`), the normal form's
+  node says `followed: true`. A member becoming followed or plain is an evolve edit (no new base: following has no
+  refusal per version, the provider reads the consumer's version from the hold). The list rule: a plain member reaches
+  no list and no followed member, neither its own `self.list` value nor a reference's followed member (checked at activation and at
+  staging, through derives and readers' arguments).
+- **Demand:** a follower count per JSON source, passed on through derives, reference members, readers' arguments and
+  admissions' decisions on 0↔1 only; in a version with followed members the object follows its plain members and the
+  readers (own queries included) no followed member alone reads (a reader only a method reads keeps running); readers
+  are armed after activation and resume or pause a microtask after their followers changed (a flip in one turn keeps
+  the read); a paused list drops its window, requests and kept end (a sealed attempt's list leaves the end to its
+  successor); a reader whose arguments read a followed member waits for their first value. `watch` on a source with no
+  value follows it until its first value or failure (`openWhenValued`).
+- **Nothing for objects without followed members (D134):** a version without followed members follows nothing and
+  arms no reader; decision 138's rule for references guarantees nothing of it reaches a list or a followed member. Rejected:
+  paying the follows for every object (+2.7 µs and +0.8 KiB per hold and release in round 1's bench).
+- **Availability is part of a source's state (D135):** a start is a value, a failure or `none`; framed sources,
+  derives and reference members keep none / value / told apart, so a first failure reaches watchers waiting for a first
+  outcome and duplicates stay suppressed; a derive over a source with none is none; a reference member's followed
+  member getting or losing its value marks its derives; a reader's pause always vacates. Rejected: one `NO_VALUE` for
+  loading and a told failure (a first failure reached nobody).
+- **Object-level demand (D135):** an object counts its holders' follows per followed member (references, holds bound
+  or waiting) and the members an older holder's version has plain; whichever attempt runs follows exactly those, so a
+  restart keeps a following holder's rows until it moves and lets go when the last leaves (a read nothing follows is
+  not waited for). Rejected: a one-time carry released at `live()` (too early for a hold waiting for a slot, too late
+  for a follower that left) and releasing the carry per holder as it rebinds (still a copy of demand, not demand).
+- **The wire (`PROTOCOL_VERSION` 3):** `hold.follows { members, n }` and the control message `follow { members, n }`
+  (coalesced per hold a microtask after a change, sent only when the set differs) name the followed members a consumer
+  follows, as indexes into the version's sorted state members, numbered per hold; relays forward it and keep the
+  latest for a re-hold. A `state` entry's `fresh` lists the members whose encoder starts there with the number of the
+  set they were started for, a `bound` entry's `follows` the set applied before its snapshot; a consumer takes a start
+  or snapshot only for the set that started the member or a later one (D135; rejected: "accept the next `r`", which
+  desynchronizes Delta's per-member path interning and can show a stale `r`; ignoring the next fresh entry, not exact
+  since the cancelled follow may have produced none; implicit counting of `follow` messages, which a relay's re-hold on
+  a new link breaks).
+- **Review round 2's corrections:** a reader waits or fails by its path's resolution (D125), never by an error's
+  code; a reference of an older version shows `loading` until its implied members have their first outcome, and
+  waiting for that outcome observes the member without following it; a restart's activation waits on no read its
+  holders let go of (an own query's first load, a reader chain's arguments); a state entry's fresh starts are indexed
+  once (taking an entry is O(members)). The fence keeps "that set or later" (confirmed with a relay's re-hold in both
+  codecs).
+- **Review round 3's corrections:** a reader check its attempt gave up on opens no further reader; a reader opened at
+  activation is decided by where it stops too (a live provider's builder that throws breaks the attempt); an older
+  version's reference taps its events when it goes live after hydration; a hold's waiting failures are kept by member
+  (a follow of N failed members is O(N)); an abandoned own load's failure is reported; an admission's decision is
+  followed only when it got a reference to a contract with followed members.
+- **Review round 4's corrections:** a reader forgets the arguments read last before computing them, so arguments that
+  failed and come back the same heal it; a reader check is given up on synchronously at the holders' drop (a read
+  resolving before the drop reached the check's wait opened the next reader); a reader opening at activation or in an
+  admission waits for arguments that read a reference's followed member with no value yet, which only a reader
+  after activation did (a source's `start` is total, so asking a followed source with no value yet answers instead of
+  throwing).
+- **Review round 5's correction:** an opening reader whose arguments fail is decided by where the failure comes from
+  (followed back through the derives that passed it on), never by its class: a dependency's failure (a reference's
+  followed member whose first outcome failed, whatever it threw) is waited for and heals with it; the arguments' own
+  derive and a followed source read before it attached break it.
+- **The owner's own `self.query` pauses (D134):** in a version with followed members it loads at the reader step only
+  when something follows it, and then reads only while something does. Admission readers run for their decision's
+  life (a decision always runs).

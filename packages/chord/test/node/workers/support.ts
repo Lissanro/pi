@@ -21,7 +21,7 @@ import {
 } from "../../../src/node/workers/index.ts";
 import type { Store } from "../../../src/store/index.ts";
 import { Server, Session, type WorkerBehaviour } from "../fixtures/workers/control.ts";
-import { settleFileEvents } from "../plugins/support.ts";
+import { settleFileEvents, writePlugin } from "../plugins/support.ts";
 
 /** The fixture plugin's notes at a worker. */
 export const Notes = remote("test.notes", {
@@ -89,10 +89,14 @@ export async function fleet(
 		readonly onError?: (error: WorkersError) => void;
 		/** The server host's telemetry (its spans: the route's resolves among them). */
 		readonly telemetry?: TelemetryContext;
+		/** More worker plugins in the root, by directory: each file's source (its `package.json` is written). */
+		readonly plugins?: Readonly<Record<string, Readonly<Record<string, string>>>>;
 	} = {},
 ): Promise<Fleet> {
 	const root = await mkdtemp(join(tmpdir(), "chord-workers-"));
 	await cp(PLUGINS, root, { recursive: true });
+	for (const [dir, files] of Object.entries(options.plugins ?? {}))
+		await writePlugin(root, dir, `@test/${dir}`, files);
 	await settleFileEvents();
 	const errors: WorkersError[] = [];
 	const hostErrors: HostError[] = [];
