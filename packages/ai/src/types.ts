@@ -487,6 +487,12 @@ export interface ToolCall {
 	/** OpenAI Responses namespace for calls to dynamically loaded or namespaced tools. */
 	namespace?: string;
 	/**
+	 * Exact model-format tool-call tokens, concatenated across streaming deltas.
+	 * llama-server emits these as `__raw`; the client sends them back as
+	 * `tool_calls_raw` to resume a complete or partial call during prefill continuation.
+	 */
+	raw?: string;
+	/**
 	 * Set when the model's complete arguments text was not a valid JSON object. `arguments` is then `{}`,
 	 * or the last partial snapshot when the text was cut off mid-stream (abort or output cutoff), so the
 	 * received content survives in the transcript. Describes the problem and includes the text the model

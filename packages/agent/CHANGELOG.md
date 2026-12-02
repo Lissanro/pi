@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Fixed prefill continuation rejecting assistant messages with tool calls. Echo verification checks raw-token prefixes and accepts a completed call name when the interrupted prefill had not received one
+
 ## [1.7.0] - 2026-11-27
 
 ## [1.6.1] - 2026-11-25

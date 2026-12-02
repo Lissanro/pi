@@ -198,10 +198,8 @@ export async function runAgentLoopContinue(
  * A user or tool-result message is always continuable. An assistant message is
  * only continuable via prefill continuation (`config.returnPrefill`): the last
  * assistant message is re-sent as a prefill so the provider echoes it back with
- * newly generated tokens. Only thought/text messages qualify: a message with
- * tool calls cannot be resumed, because the provider would have to re-emit a
- * half-finished tool call; such turns end and the model re-issues the call from
- * the recorded error result instead. Non-openai-completions providers are not
+ * newly generated tokens. Raw tool-call tokens resume complete and partial tool
+ * calls through `tool_calls_raw`. Non-openai-completions providers are not
  * supported for prefill continuation.
  */
 function assertContinuableLastMessage(lastMessage: AgentMessage, config: AgentLoopConfig): void {
@@ -213,9 +211,6 @@ function assertContinuableLastMessage(lastMessage: AgentMessage, config: AgentLo
 	}
 	if (config.model.api !== "openai-completions") {
 		throw new Error("Continuation is only supported for openai-completions providers (e.g., llama-server)");
-	}
-	if (lastMessage.content.some((block) => block.type === "toolCall")) {
-		throw new Error("Cannot continue from an assistant message with tool calls");
 	}
 }
 

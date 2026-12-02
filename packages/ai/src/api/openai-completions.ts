@@ -151,6 +151,8 @@ export interface OpenAICompletionsOptions extends StreamOptions {
 
 export interface ConvertCompletionsMessagesOptions {
 	grammarToolInputProperties?: ReadonlyMap<string, string>;
+	/** Keep a trailing assistant prefill last, including its unresolved tool calls. */
+	prefill?: boolean;
 }
 
 interface OpenAICompatCacheControl {
@@ -318,6 +320,7 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 				type?: string;
 				function?: { name?: string; arguments?: string };
 				custom?: { name?: string; input?: string };
+				__raw?: string;
 			};
 
 			let textBlock: TextContent | null = null;
@@ -588,6 +591,12 @@ export const stream: StreamFunction<"openai-completions", OpenAICompletionsOptio
 									appendGrammarToolInputJsonDelta(input.buffer, input.property, toolCall.custom.input) ?? "";
 								block.arguments = { [input.property]: input.buffer.input };
 							}
+							// llama-server streams exact model-format tokens as per-delta
+							// `__raw` fields. Their concatenation is the prefill that resumes
+							// this call, including a call interrupted mid-arguments.
+							if (toolCall.__raw !== undefined && toolCall.__raw.length > 0) {
+								block.raw = (block.raw ?? "") + toolCall.__raw;
+							}
 							stream.push({
 								type: "toolcall_delta",
 								contentIndex: getContentIndex(block),
@@ -734,6 +743,7 @@ function buildParams(
 	);
 	const messages = convertMessages(model, context, compat, {
 		grammarToolInputProperties,
+		prefill: options?.returnPrefill === true,
 	});
 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
 	const promptCacheKeyMode = compat.promptCacheKeyMode ?? "auto";
@@ -1149,7 +1159,9 @@ export function convertMessages(
 		return id;
 	};
 
-	const transformedMessages = transformMessages(normalizedContext.messages, model, (id) => normalizeToolCallId(id));
+	const transformedMessages = transformMessages(normalizedContext.messages, model, (id) => normalizeToolCallId(id), {
+		skipTrailingToolResultSynthesis: options?.prefill === true,
+	});
 	const transcriptTools = resolveTranscriptTools(
 		normalizedContext.messages,
 		compat.supportsMidConvoSystemMessages === true && compat.supportsMidConvoToolAdditions === true
@@ -1284,27 +1296,36 @@ export function convertMessages(
 			}
 
 			if (toolCalls.length > 0) {
-				assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {
-					const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
-					if (customInputProperty !== undefined) {
+				// Raw tokens preserve the parser's exact position inside a partial
+				// call. Complete calls can use the structured fallback when a
+				// provider supplied no raw tokens.
+				const isPrefillMessage = options?.prefill === true && i === transformedMessages.length - 1;
+				const hasRawTokens = toolCalls.every((tc) => typeof tc.raw === "string" && tc.raw.length > 0);
+				if (isPrefillMessage && hasRawTokens) {
+					(assistantMsg as { tool_calls_raw?: string }).tool_calls_raw = toolCalls.map((tc) => tc.raw!).join("");
+				} else {
+					assistantMsg.tool_calls = toolCalls.map((tc): ChatCompletionMessageToolCall => {
+						const customInputProperty = options?.grammarToolInputProperties?.get(tc.name);
+						if (customInputProperty !== undefined) {
+							return {
+								id: tc.id,
+								type: "custom",
+								custom: {
+									name: tc.name,
+									input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
+								},
+							};
+						}
 						return {
 							id: tc.id,
-							type: "custom",
-							custom: {
+							type: "function",
+							function: {
 								name: tc.name,
-								input: sanitizeSurrogates(getGrammarToolInput(tc.name, tc.arguments, customInputProperty)),
+								arguments: JSON.stringify(tc.arguments),
 							},
 						};
-					}
-					return {
-						id: tc.id,
-						type: "function",
-						function: {
-							name: tc.name,
-							arguments: JSON.stringify(tc.arguments),
-						},
-					};
-				});
+					});
+				}
 			}
 			if (reasoningReplay?.kind === "details" && replaySameModel) {
 				assistantMsg.reasoning_details = reasoningReplay.details;
@@ -1329,7 +1350,8 @@ export function convertMessages(
 				content !== null &&
 				content !== undefined &&
 				(typeof content === "string" ? content.length > 0 : content.length > 0);
-			if (!hasContent && !assistantMsg.tool_calls && nonEmptyThinkingBlocks.length === 0) {
+			const hasToolCallsRaw = typeof (assistantMsg as { tool_calls_raw?: string }).tool_calls_raw === "string";
+			if (!hasContent && !assistantMsg.tool_calls && !hasToolCallsRaw && nonEmptyThinkingBlocks.length === 0) {
 				continue;
 			}
 			params.push(assistantMsg);

@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Fixed llama-server prefill continuation for interrupted tool calls: streaming `__raw` deltas are retained on `ToolCall.raw` and sent back as `tool_calls_raw`, with trailing tool-result synthesis disabled so the partial assistant stays last. Complete calls without raw tokens still use structured `tool_calls`
 - Kept OpenAI Codex WebSocket continuation when the output token limit shrinks as the context grows, instead of resending the full history every turn ([#12444](https://github.com/earendil-works/pi/issues/12444))
 
 ## [1.7.0] - 2026-11-27

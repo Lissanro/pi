@@ -26,6 +26,7 @@ import type {
 	AgentMessage,
 	AgentState,
 	AgentTool,
+	AgentToolCall,
 	BeforeToolCallContext,
 	BeforeToolCallResult,
 	FinishTurn,
@@ -210,11 +211,10 @@ function extractText(message: Extract<AgentMessage, { role: "assistant" }>): str
 
 /**
  * Whether a streamed assistant message fully contains a prefill: its
- * reasoning and text start with the prefill's (at least as long). Used to
- * decide whether a failed or aborted continuation may keep the streamed
- * replacement, or must restore the original prefill message so no content is
- * lost. Prefills are thought/text messages; the streamed replacement may add
- * tool calls after the echoed content.
+ * reasoning and text start with the prefill's (at least as long), and its
+ * first tool calls reproduce the prefill's raw-token prefixes. Used to decide
+ * whether a failed or aborted continuation may keep the streamed replacement,
+ * or must restore the original prefill message so no content is lost.
  */
 export function prefillEchoComplete(
 	partial: Extract<AgentMessage, { role: "assistant" }>,
@@ -229,6 +229,18 @@ export function prefillEchoComplete(
 	const prefillText = extractText(prefill);
 	if (partialText.length < prefillText.length || !partialText.startsWith(prefillText)) {
 		return false;
+	}
+	const prefillToolCalls = prefill.content.filter((b): b is AgentToolCall => b.type === "toolCall");
+	const partialToolCalls = partial.content.filter((b): b is AgentToolCall => b.type === "toolCall");
+	if (partialToolCalls.length < prefillToolCalls.length) return false;
+	for (let i = 0; i < prefillToolCalls.length; i++) {
+		const prefillTc = prefillToolCalls[i]!;
+		const partialTc = partialToolCalls[i]!;
+		if (prefillTc.name.length > 0 && prefillTc.name !== partialTc.name) return false;
+		if (prefillTc.raw !== undefined && prefillTc.raw.length > 0) {
+			if (partialTc.raw === undefined || partialTc.raw.length < prefillTc.raw.length) return false;
+			if (!partialTc.raw.startsWith(prefillTc.raw)) return false;
+		}
 	}
 	return true;
 }
@@ -539,11 +551,11 @@ export class Agent {
 	/**
 	 * Gatekept prefill echo verification.
 	 *
-	 * Runs on every streamed partial message. Once the reasoning_content
-	 * (thinking) and content (text) are at least as long as the prefill, it
-	 * performs a one-time comparison. If everything matches, verification is
-	 * marked complete and generation continues normally. If anything does not
-	 * match, it throws so the caller can restore the original message.
+	 * Runs on every streamed partial message. Once the reasoning_content,
+	 * content, and raw tool-call tokens cover the prefill, it performs a
+	 * one-time comparison. Matching marks verification complete and generation
+	 * continues normally. A mismatch throws so the caller can restore the
+	 * original message.
 	 */
 	private checkPrefillEcho(partialMessage: AgentMessage): void {
 		if (!this._pendingPrefill || this._prefillVerified) {
@@ -574,6 +586,27 @@ export class Agent {
 		}
 		if (!partialText.startsWith(prefillText)) {
 			throw new Error("Prefill echo mismatch: content does not match the prefill.");
+		}
+
+		const prefillToolCalls = prefill.content.filter((b): b is AgentToolCall => b.type === "toolCall");
+		const partialToolCalls = partial.content.filter((b): b is AgentToolCall => b.type === "toolCall");
+		if (partialToolCalls.length < prefillToolCalls.length) {
+			return;
+		}
+		for (let i = 0; i < prefillToolCalls.length; i++) {
+			const prefillTc = prefillToolCalls[i]!;
+			const partialTc = partialToolCalls[i]!;
+			if (prefillTc.name.length > 0 && prefillTc.name !== partialTc.name) {
+				throw new Error(`Prefill echo mismatch: tool call ${i} name does not match the prefill.`);
+			}
+			if (prefillTc.raw !== undefined && prefillTc.raw.length > 0) {
+				if (partialTc.raw === undefined || partialTc.raw.length < prefillTc.raw.length) {
+					return;
+				}
+				if (!partialTc.raw.startsWith(prefillTc.raw)) {
+					throw new Error(`Prefill echo mismatch: tool call ${i} raw tokens do not match the prefill.`);
+				}
+			}
 		}
 
 		this._prefillVerified = true;

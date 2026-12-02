@@ -1,10 +1,11 @@
-import type { StreamFn } from "@earendil-works/pi-agent-core";
+import type { AgentTool, StreamFn } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	type AssistantMessageEvent,
 	EventStream,
 	fauxAssistantMessage,
 	fauxText,
+	fauxThinking,
 	fauxToolCall,
 	type Message,
 } from "@earendil-works/pi-ai/compat";
@@ -105,6 +106,192 @@ describe("AgentSession continue with prefill", () => {
 		expect(getMessageText(harness.session.messages[2]!)).toBe("Partial response continued");
 	});
 
+	it("resumes an interrupted tool call without losing the original reasoning or raw tokens", async () => {
+		const writeSchema = {
+			type: "object",
+			properties: { path: { type: "string" }, content: { type: "string" } },
+			required: ["path", "content"],
+		};
+		const writeTool: AgentTool = {
+			name: "write",
+			label: "Write",
+			description: "Write a file",
+			parameters: writeSchema,
+			async execute() {
+				return { content: [{ type: "text", text: "written" }], details: {}, terminate: true };
+			},
+		};
+		const harness = await createHarness({ fauxApi: "openai-completions", tools: [writeTool] });
+		harnesses.push(harness);
+
+		const partialRaw = "<tool_call><function=write><parameter=content>hel";
+		const completeRaw = `${partialRaw}lo</parameter></function></tool_call>`;
+		const partialCall = {
+			...fauxToolCall("write", { path: "a.txt", content: "hel" }, { id: "call-1" }),
+			raw: partialRaw,
+		};
+		let capturedReturnPrefill: boolean | undefined;
+		let capturedRaw: string | undefined;
+		harness.setResponses([
+			fauxAssistantMessage(
+				[fauxThinking("preserve this reasoning"), fauxText("preserve this content"), partialCall],
+				{
+					stopReason: "aborted",
+				},
+			),
+			(context, options) => {
+				capturedReturnPrefill = options?.returnPrefill;
+				const last = context.messages.at(-1);
+				if (last?.role === "assistant" && Array.isArray(last.content)) {
+					capturedRaw = last.content.find((block) => block.type === "toolCall")?.raw;
+				}
+				return fauxAssistantMessage(
+					[
+						fauxThinking("preserve this reasoning"),
+						fauxText("preserve this content"),
+						{
+							...fauxToolCall("write", { path: "a.txt", content: "hello" }, { id: "call-1" }),
+							raw: completeRaw,
+						},
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+		]);
+		await harness.session.prompt("write a file");
+		const originalEntry = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		expect(originalEntry).toBeDefined();
+
+		await harness.session.continue();
+
+		expect(capturedReturnPrefill).toBe(true);
+		expect(capturedRaw).toBe(partialRaw);
+		const continued = harness.session.messages.filter((message) => message.role === "assistant").at(-1);
+		expect(continued?.role).toBe("assistant");
+		if (continued?.role === "assistant") {
+			expect(continued.content).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ type: "thinking", thinking: "preserve this reasoning" }),
+					expect.objectContaining({ type: "text", text: "preserve this content" }),
+					expect.objectContaining({ type: "toolCall", raw: completeRaw }),
+				]),
+			);
+		}
+		const preservedOriginal = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
+		expect(preservedOriginal).toBeDefined();
+		expect(preservedOriginal?.deletedAt).toBeUndefined();
+		if (preservedOriginal?.type === "message" && preservedOriginal.message.role === "assistant") {
+			expect(preservedOriginal.message.content).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ type: "thinking", thinking: "preserve this reasoning" }),
+					expect.objectContaining({ type: "toolCall", raw: partialRaw }),
+				]),
+			);
+		}
+	});
+
+	it("starts a fresh response after a completed message without deleting or marking the original", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+		let capturedReturnPrefill: boolean | undefined;
+		let capturedLastRole: string | undefined;
+		harness.setResponses([
+			fauxAssistantMessage([fauxThinking("completed reasoning"), fauxText("completed response")]),
+			(context, options) => {
+				capturedReturnPrefill = options?.returnPrefill;
+				capturedLastRole = context.messages.at(-1)?.role;
+				return fauxAssistantMessage("fresh response");
+			},
+		]);
+		await harness.session.prompt("Hello");
+		const originalEntry = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		expect(originalEntry).toBeDefined();
+
+		await harness.session.continue();
+
+		expect(capturedReturnPrefill).toBeFalsy();
+		expect(capturedLastRole).toBe("user");
+		expect(
+			harness.session.messages
+				.filter((message) => message.role === "assistant")
+				.map((message) => getMessageText(message)),
+		).toEqual(["completed response", "fresh response"]);
+		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
+		const originalAfterContinue = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
+		expect(originalAfterContinue).toBeDefined();
+		expect(originalAfterContinue?.deletedAt).toBeUndefined();
+
+		// Deleting the new response must leave the earlier thought intact too.
+		harness.session.softDeleteLastMessages(1);
+		const originalAfterDelete = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
+		expect(originalAfterDelete).toBeDefined();
+		expect(originalAfterDelete?.deletedAt).toBeUndefined();
+		if (originalAfterDelete?.type === "message" && originalAfterDelete.message.role === "assistant") {
+			expect(originalAfterDelete.message.content).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ type: "thinking", thinking: "completed reasoning" }),
+					expect.objectContaining({ type: "text", text: "completed response" }),
+				]),
+			);
+		}
+	});
+
+	it("preserves an interrupted tool call that lacks raw tokens when starting a fresh response", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+		let capturedReturnPrefill: boolean | undefined;
+		let capturedLastRole: string | undefined;
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxThinking("interrupted reasoning"),
+					fauxToolCall("write", { path: "a.txt", content: "hel" }, { id: "call-1" }),
+				],
+				{ stopReason: "aborted" },
+			),
+			(context, options) => {
+				capturedReturnPrefill = options?.returnPrefill;
+				capturedLastRole = context.messages.at(-1)?.role;
+				return fauxAssistantMessage("fresh response");
+			},
+		]);
+		await harness.session.prompt("write a file");
+		// A trailing harness notification stays in raw history and is stripped
+		// from the fresh request together with the interrupted assistant.
+		harness.sessionManager.appendMessage(fauxAssistantMessage("", { stopReason: "aborted" }));
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+		const originalEntry = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		expect(originalEntry).toBeDefined();
+
+		await harness.session.continue();
+
+		expect(capturedReturnPrefill).toBeFalsy();
+		expect(capturedLastRole).toBe("user");
+		expect(
+			harness.session.messages
+				.filter((message) => message.role === "assistant")
+				.map((message) => getMessageText(message)),
+		).toEqual(["", "", "fresh response"]);
+		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
+		const preservedOriginal = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
+		expect(preservedOriginal).toBeDefined();
+		expect(preservedOriginal?.deletedAt).toBeUndefined();
+		if (preservedOriginal?.type === "message" && preservedOriginal.message.role === "assistant") {
+			expect(preservedOriginal.message.content).toEqual(
+				expect.arrayContaining([
+					expect.objectContaining({ type: "thinking", thinking: "interrupted reasoning" }),
+					expect.objectContaining({ type: "toolCall", id: "call-1" }),
+				]),
+			);
+		}
+	});
+
 	it("falls back to normal continue when the last message is a user message", async () => {
 		const harness = await createHarness();
 		harnesses.push(harness);
@@ -165,7 +352,7 @@ describe("AgentSession continue with prefill", () => {
 		const harness = await createHarness();
 		harnesses.push(harness);
 
-		harness.setResponses([fauxAssistantMessage("Partial response")]);
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
 		await harness.session.prompt("Hello");
 
 		setOpenaiCompletions(harness);

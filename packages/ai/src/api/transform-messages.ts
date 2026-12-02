@@ -92,6 +92,7 @@ export function transformMessages<TApi extends Api>(
 	messages: Message[],
 	model: Model<TApi>,
 	normalizeToolCallId?: (id: string, model: Model<TApi>, source: AssistantMessage) => string,
+	options?: { skipTrailingToolResultSynthesis?: boolean },
 ): Message[] {
 	// Build a map of original tool call IDs to normalized IDs
 	const toolCallIdMap = new Map<string, string>();
@@ -236,8 +237,11 @@ export function transformMessages<TApi extends Api>(
 		}
 	}
 
-	// If the conversation ends with unresolved tool calls, synthesize results now.
-	closePendingToolCalls();
+	// A trailing assistant prefill must remain last so the provider can resume its
+	// unresolved tool calls. Other orphaned calls receive synthetic results above.
+	if (!options?.skipTrailingToolResultSynthesis) {
+		closePendingToolCalls();
+	}
 
 	return result;
 }

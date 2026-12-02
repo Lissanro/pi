@@ -588,6 +588,8 @@ export class AgentSession {
 	 * lost across a failed continue.
 	 */
 	private _prefillTrailingEntries: SessionEntry[] = [];
+	/** Previous assistant withheld from the first request of a fresh /continue while its entry stays in the transcript. */
+	private _freshContinuationOriginal?: AssistantMessage;
 	/**
 	 * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
 	 * retry is routed with it as `failed`, since the context no longer contains it.
@@ -1014,7 +1016,18 @@ export class AgentSession {
 	 * as the trailing assistant message (sent with return_prefill).
 	 */
 	private _projectedMessages(originalMessages?: AgentMessage[], projection?: SessionProjection): AgentMessage[] {
-		const messages = projection?.messages ?? this.sessionManager.buildSessionProjection().messages;
+		const projectedMessages = projection?.messages ?? this.sessionManager.buildSessionProjection().messages;
+		// Before the fresh response's first request, the session projection still
+		// ends with the previous assistant. Later turns already contain the new
+		// response, so the complete transcript returns to model context.
+		const freshOriginalIndex =
+			this._freshContinuationOriginal === undefined
+				? -1
+				: projectedMessages.lastIndexOf(this._freshContinuationOriginal);
+		const messages =
+			freshOriginalIndex >= 0 && projectedMessages.slice(freshOriginalIndex + 1).every(isHarnessMessage)
+				? projectedMessages.slice(0, freshOriginalIndex)
+				: projectedMessages;
 		// Preserve a trailing assistant prefill that only lives in the request
 		// context (pushed by runContinuation) and not in the projection (it was
 		// removed from the transcript on capture or deleted by the caller). A
@@ -3586,6 +3599,7 @@ export class AgentSession {
 		}
 
 		let effectivePrefill = prefill;
+		let freshContinuation = false;
 		if (effectivePrefill) {
 			// Caller provided a prefill they already removed from the transcript.
 			// Track it for restoration if the continuation fails.
@@ -3618,11 +3632,12 @@ export class AgentSession {
 				this._prefillTrailingEntries = [];
 				const last = this.agent.state.messages[this.agent.state.messages.length - 1];
 				if (last?.role === "assistant" && !isHarnessMessage(last)) {
-					// A non-continuable assistant message (e.g., a partial error on
-					// a chat provider) would make Agent.continue() throw. Remove it
-					// from the transcript and continue from the last user/tool-result
-					// message instead.
-					this.deleteLastMessages(1);
+					// A fresh response needs a user/tool-result tail. Keep the
+					// previous assistant in the session and withhold it from the
+					// first request of this run instead of deleting anything.
+					this._freshContinuationOriginal = last;
+					this.agent.state.messages = this.agent.state.messages.slice(0, -1);
+					freshContinuation = true;
 				}
 			}
 		}
@@ -3637,6 +3652,11 @@ export class AgentSession {
 				this._prefillRestorePoint = undefined;
 			}
 			throw error;
+		} finally {
+			if (freshContinuation) {
+				this._freshContinuationOriginal = undefined;
+				this._refreshFinalizedContext();
+			}
 		}
 	}
 
@@ -6014,18 +6034,22 @@ export class AgentSession {
 		}
 		// A message that completed on its own (stopReason "stop") needs no prefill
 		// continuation; the next turn starts with a fresh message. Only an
-		// interrupted message - mid-thought or mid-message - is continued via
-		// prefill: stopReason error (server/stream drop), aborted, or length
+		// interrupted message - mid-thought, mid-message, or mid-tool-call - is
+		// continued via prefill: stopReason error (server/stream drop), aborted, or length
 		// (token limit cut-off). A manual /continue that explicitly passes a
 		// prefill still works; this only governs auto-detection.
-		// A message with tool calls is never continued: the provider cannot
-		// resume a half-emitted tool call. The recorded error result asks the
-		// model to re-issue the call instead.
-		if (message.content.some((block) => block.type === "toolCall")) {
-			return false;
-		}
 		const stopReason = (message as AssistantMessage).stopReason;
 		if (stopReason === "stop") {
+			return false;
+		}
+		// Partial tool calls resume from llama-server's exact `__raw` tokens.
+		// A message lacking them starts a fresh response with its original
+		// entry preserved; complete toolUse calls can use structured prefill.
+		const toolCalls = message.content.filter((block) => block.type === "toolCall");
+		if (
+			stopReason !== "toolUse" &&
+			toolCalls.some((block) => block.type === "toolCall" && (block.raw === undefined || block.raw.length === 0))
+		) {
 			return false;
 		}
 		// When there are queued steering/follow-up messages, normally skip
@@ -6059,17 +6083,15 @@ export class AgentSession {
 	 * (agent state + session log) so it can be sent with return_prefill. The
 	 * original message is kept in `_pendingPrefill` for restoration on failure.
 	 *
-	 * Returns false and mutates nothing when the capture is refused: the message
-	 * carries tool calls, or it is not persisted on the leaf path. A message
-	 * with tool calls is never continued - the provider cannot resume a
-	 * half-emitted tool call; the recorded error result asks the model to
-	 * re-issue the call instead. Entries after the captured message (a trailing
-	 * compaction entry, model changes) stay on the leaf path: removeMessage
-	 * clones them onto the new branch so a continuation never loses them.
+	 * Returns false and mutates nothing when the message has no persisted entry
+	 * on the leaf path. Tool calls carry their raw tokens into the prefill so a
+	 * partial call resumes at its exact parser position. Entries after the
+	 * captured message (a trailing compaction entry, model changes) stay on the
+	 * leaf path: removeMessage clones them onto the new branch so a continuation
+	 * never loses them.
 	 */
 	private _capturePrefill(message: AgentMessage): boolean {
 		if (message.role !== "assistant") return false;
-		if (message.content.some((block) => block.type === "toolCall")) return false;
 		const targetEntryId = this._findPersistedMessageEntryId(message);
 		if (!targetEntryId) return false;
 		const branch = this.sessionManager.getBranch();

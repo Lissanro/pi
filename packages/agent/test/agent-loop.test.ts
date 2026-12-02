@@ -2466,10 +2466,10 @@ describe("agentLoopContinue prefill continuation", () => {
 		).toThrow("Cannot continue from message role: assistant");
 	});
 
-	it("throws when continuing an assistant message with a tool call even with returnPrefill", () => {
+	it("continues an assistant message with a tool call when returnPrefill is set", async () => {
 		const user = createUserMessage("Hello");
 		const prefill = createAssistantMessage([
-			{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" } },
+			{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw>" },
 		]);
 		const context: AgentContext = {
 			messages: [user, prefill],
@@ -2480,11 +2480,36 @@ describe("agentLoopContinue prefill continuation", () => {
 			convertToLlm: identityConverter,
 			returnPrefill: true,
 		};
-		expect(() =>
-			agentLoopContinue(context, config, undefined, () => {
-				throw new Error("streamFn must not be called");
-			}),
-		).toThrow("Cannot continue from an assistant message with tool calls");
+
+		let capturedContext: Context | undefined;
+		let capturedOptions: SimpleStreamOptions | undefined;
+		const streamFn: StreamFn = (_model, llmContext, options) => {
+			capturedContext = llmContext;
+			capturedOptions = options;
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				stream.push({
+					type: "done",
+					reason: "stop",
+					message: createAssistantMessage([{ type: "text", text: "continued" }]),
+				});
+			});
+			return stream;
+		};
+
+		const events: AgentEvent[] = [];
+		const stream = agentLoopContinue(context, config, undefined, streamFn);
+		for await (const event of stream) {
+			events.push(event);
+		}
+		const messages = await stream.result();
+
+		expect(capturedContext?.messages.length).toBe(2);
+		expect(capturedContext?.messages[1]).toBe(prefill);
+		expect(capturedOptions?.returnPrefill).toBe(true);
+		expect(messages.length).toBe(1);
+		expect(messages[0].role).toBe("assistant");
+		expect((messages[0] as AssistantMessage).content).toEqual([{ type: "text", text: "continued" }]);
 	});
 
 	it("throws when continuing an assistant message with a non-openai-completions model", () => {
