@@ -239,7 +239,7 @@ Configure delivery in [settings](docs/settings.md): `steeringMode` and `followUp
 
 ### `/continue`
 
-`/continue` resumes the session without adding a message: when the last assistant message was aborted mid-thought (or edited), it is sent back as a prefill so the model continues exactly where it stopped, instead of re-generating from scratch. The prefill is sent on the first streamed turn only; later tool loops in the same continuation are normal turns. Prefill needs an endpoint that echoes it back unchanged: set [`compat.supportsPrefillContinuation`](docs/models-configuration.md#openai-completions) for such endpoints (llama.cpp servers with continuation support). On other models, `/continue` regenerates the reply instead: the interrupted message stays in the transcript and is withheld from the first request of the continuation.
+`/continue` resumes the session without adding a message: when the last assistant message was aborted mid-thought (or edited), it is sent back as a prefill so the model continues exactly where it stopped, instead of re-generating from scratch. The prefill is sent on the first streamed turn only; later tool loops in the same continuation are normal turns. Prefill needs an endpoint that echoes it back unchanged: set [`compat.supportsPrefillContinuation`](docs/models-configuration.md#openai-completions) for such endpoints (llama.cpp servers with continuation support). On other models, `/continue` regenerates the reply instead: the interrupted message becomes an earlier version of the regenerated response (see `/swipe`), or, when entries such as a compaction follow it, it is soft-deleted so those entries stay in effect (`/restore` brings it back).
 
 ### `/edit`
 

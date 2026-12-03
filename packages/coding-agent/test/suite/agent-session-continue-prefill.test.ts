@@ -200,7 +200,7 @@ describe("AgentSession continue with prefill", () => {
 		}
 	});
 
-	it("starts a fresh response after a completed message without deleting or marking the original", async () => {
+	it("starts a fresh response after a completed message, keeping the original as an earlier swipe version", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
 			compat: { supportsPrefillContinuation: true },
@@ -226,21 +226,29 @@ describe("AgentSession continue with prefill", () => {
 
 		expect(capturedReturnPrefill).toBeFalsy();
 		expect(capturedLastRole).toBe("user");
+		// The original is set aside as an earlier version of the fresh response, not erased.
 		expect(
 			harness.session.messages
 				.filter((message) => message.role === "assistant")
 				.map((message) => getMessageText(message)),
-		).toEqual(["completed response", "fresh response"]);
+		).toEqual(["fresh response"]);
+		const group = harness.session.getSwipeGroup();
+		expect(group?.versions.map((entry) => getMessageText(entry.message))).toEqual([
+			"completed response",
+			"fresh response",
+		]);
+		expect(group?.currentIndex).toBe(1);
 		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
 		const originalAfterContinue = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
 		expect(originalAfterContinue).toBeDefined();
 		expect(originalAfterContinue?.deletedAt).toBeUndefined();
 
-		// Deleting the new response must leave the earlier thought intact too.
+		// The original and the fresh response are versions of one response now: /delete removes
+		// the whole version unit, and /restore brings it back with the earlier thought intact.
 		harness.session.softDeleteLastMessages(1);
 		const originalAfterDelete = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
 		expect(originalAfterDelete).toBeDefined();
-		expect(originalAfterDelete?.deletedAt).toBeUndefined();
+		expect(originalAfterDelete?.deletedAt).toBeDefined();
 		if (originalAfterDelete?.type === "message" && originalAfterDelete.message.role === "assistant") {
 			expect(originalAfterDelete.message.content).toEqual(
 				expect.arrayContaining([
@@ -249,6 +257,11 @@ describe("AgentSession continue with prefill", () => {
 				]),
 			);
 		}
+		harness.session.restoreDeletedMessages(2);
+		expect(harness.sessionManager.getEntry(originalEntry!.id)?.deletedAt).toBeUndefined();
+		expect(harness.session.messages.filter((m) => m.role === "assistant").map((m) => getMessageText(m))).toEqual([
+			"fresh response",
+		]);
 	});
 
 	it("preserves an interrupted tool call that lacks raw tokens when starting a fresh response", async () => {
@@ -287,11 +300,12 @@ describe("AgentSession continue with prefill", () => {
 
 		expect(capturedReturnPrefill).toBeFalsy();
 		expect(capturedLastRole).toBe("user");
+		// The partial is set aside as an earlier swipe version; the fresh response regenerates.
 		expect(
 			harness.session.messages
 				.filter((message) => message.role === "assistant")
 				.map((message) => getMessageText(message)),
-		).toEqual(["", "", "fresh response"]);
+		).toEqual(["fresh response"]);
 		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
 		const preservedOriginal = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
 		expect(preservedOriginal).toBeDefined();
@@ -360,11 +374,134 @@ describe("AgentSession continue with prefill", () => {
 		await harness.session.continue();
 
 		expect(capturedReturnPrefill).toBeFalsy();
-		// The partial is withheld from the first request (fresh continuation), not sent as a prefill.
+		// The partial is set aside (not sent as a prefill); the request regenerates from the user message.
 		expect(capturedLastRole).toBe("user");
-		// The partial stays in the transcript.
+		// The partial is not erased: it becomes an earlier swipe version of the fresh response.
 		const texts = harness.session.messages.filter((m) => m.role === "assistant").map(getMessageText);
-		expect(texts).toEqual(["Partial response", "Fresh response"]);
+		expect(texts).toEqual(["Fresh response"]);
+		const group = harness.session.getSwipeGroup();
+		expect(group?.versions.map((entry) => getMessageText(entry.message))).toEqual([
+			"Partial response",
+			"Fresh response",
+		]);
+		expect(group?.currentIndex).toBe(1);
+	});
+
+	it("announces the transcript change before regenerating, so the UI drops the set-aside partial", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("Hello");
+		const order: string[] = [];
+		harness.session.subscribe((event) => {
+			if (event.type === "transcript_changed" || event.type === "agent_start") order.push(event.type);
+		});
+		harness.setResponses([fauxAssistantMessage("Fresh response")]);
+
+		await harness.session.continue();
+
+		expect(order).toEqual(["transcript_changed", "agent_start"]);
+	});
+
+	it("leaves a partial that follows a completed response in place when it cannot be regenerated", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+
+		// After a compaction the kept range can start at a completed response, directly before the partial.
+		harness.sessionManager.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
+		harness.sessionManager.appendMessage(fauxAssistantMessage("Complete response"));
+		harness.sessionManager.appendMessage(fauxAssistantMessage("Partial response", { stopReason: "length" }));
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+
+		await expect(harness.session.continue()).rejects.toThrow("Cannot continue from message role: assistant");
+
+		// Nothing to regenerate from: the partial stays where it was, not set aside.
+		const partial = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "Partial response");
+		expect(partial).toBeDefined();
+		expect(partial).not.toHaveProperty("deletedAt");
+		expect(getMessageText(harness.session.messages.at(-1)!)).toBe("Partial response");
+	});
+
+	it("sets aside a partial that follows a completed response when a follow-up is queued", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+
+		harness.sessionManager.appendMessage({ role: "user", content: "Hello", timestamp: Date.now() });
+		harness.sessionManager.appendMessage(fauxAssistantMessage("Complete response"));
+		harness.sessionManager.appendMessage(fauxAssistantMessage("Partial response", { stopReason: "length" }));
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+		// The queued follow-up is delivered after the completed response, without the partial in its context.
+		harness.session.agent.followUp({ role: "user", content: "Next question", timestamp: Date.now() });
+		let sent: string[] = [];
+		harness.setResponses([
+			(context) => {
+				sent = context.messages
+					.filter((m) => m.role === "user" || m.role === "assistant")
+					.map((m) => getMessageText(m));
+				return fauxAssistantMessage("Answer");
+			},
+		]);
+
+		await harness.session.continue();
+
+		expect(sent).toEqual(["Hello", "Complete response", "Next question"]);
+	});
+
+	it("keeps a model switch made after the partial when regenerating it", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			models: [{ id: "first" }, { id: "second" }],
+		});
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("Hello");
+		// Interrupted, then the user switches models before continuing.
+		await harness.session.setModel(harness.getModel("second")!);
+		let requestedModel: string | undefined;
+		harness.setResponses([
+			(_context, _options, _state, model) => {
+				requestedModel = model.id;
+				return fauxAssistantMessage("Fresh response");
+			},
+		]);
+
+		await harness.session.continue();
+
+		expect(requestedModel).toBe("second");
+		const branch = harness.sessionManager.getBranch();
+		expect(branch.some((entry) => entry.type === "model_change" && entry.modelId === "second")).toBe(true);
+		const chat = harness.session.messages.filter((m) => m.role === "user" || m.role === "assistant");
+		expect(chat.map(getMessageText)).toEqual(["Hello", "Fresh response"]);
+		// The partial is soft-deleted: /restore brings it back.
+		const partial = harness.sessionManager
+			.getEntries()
+			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "Partial response");
+		expect(partial).toMatchObject({ deletedAt: expect.any(String) });
+	});
+
+	it("keeps earlier swipe versions when regenerating an interrupted version without prefill support", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("answer v1")]);
+		await harness.session.prompt("question");
+		harness.appendResponses([fauxAssistantMessage("partial v2", { stopReason: "aborted" })]);
+		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
+		harness.appendResponses([fauxAssistantMessage("answer v3")]);
+
+		await harness.session.continue();
+
+		const group = harness.session.getSwipeGroup()!;
+		expect(group.versions.map((entry) => getMessageText(entry.message))).toEqual([
+			"answer v1",
+			"partial v2",
+			"answer v3",
+		]);
+		expect(group.currentIndex).toBe(2);
 	});
 
 	it("falls back to normal continue when the last message is a user message", async () => {

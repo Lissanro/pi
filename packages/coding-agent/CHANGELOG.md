@@ -4,7 +4,7 @@
 
 ### Breaking Changes
 
-- Prefill continuation of interrupted responses on `/continue` and retries is now opt-in per model: `compat.supportsPrefillContinuation: true` in `models.json` (default `false`). Previously every `openai-completions` model sent the partial message back with `return_prefill`, which failed or errored on gateways that do not echo it. Set the flag for endpoints that echo the prefill byte-identically, such as llama.cpp servers with continuation support. Other models retry a dropped stream from the last complete request boundary, and `/continue` regenerates the response while keeping the interrupted message in the transcript
+- Prefill continuation of interrupted responses on `/continue` and retries is now opt-in per model: `compat.supportsPrefillContinuation: true` in `models.json` (default `false`). Previously every `openai-completions` model sent the partial message back with `return_prefill`, which failed or errored on gateways that do not echo it. Set the flag for endpoints that echo the prefill byte-identically, such as llama.cpp servers with continuation support. Other models retry a dropped stream from the last complete request boundary, and `/continue` regenerates the response. The interrupted message is set aside without erasing it: it becomes an earlier swipe version of the regenerated response, or, when entries such as a compaction or a model change follow it, it is soft-deleted so those entries stay in effect (`/restore` brings it back). Queued steering and follow-up messages are delivered without the set-aside message in their context
 
 ### Added
 
@@ -14,6 +14,7 @@
 
 - Fixed `/continue` permanently deleting a completed or non-continuable assistant message before starting a fresh response, which also erased it from later `/delete` history. The original entry stays in the active transcript and session history while only the fresh request's first turn excludes it, and interrupted tool calls with raw tokens resume through prefill continuation
 - Fixed retries of a dropped stream resending a partial assistant message to endpoints without prefill support: a dropped request on such an endpoint is retried from the last complete request boundary instead
+- Fixed `/continue` on models without prefill support leaving a regenerated response in a transcript that still showed the interrupted message: the response and the interrupted message now form one swipe group, so later turns and /swipe see them as versions of one response
 - Fixed WSL detection in terminals that start the shell without the WSL environment variables (for example from a systemd user service): the Windows keybinding defaults (`alt+v` image paste, `ctrl+q` follow-up) and the footer's branch polling for repos under `/mnt/<drive>` now apply there too, because all WSL checks share one detection that falls back to `/proc/version`.
 - Fixed HTML export dropping the `$` from the session cost and altering the embedded highlight.js, because `$$` and `$&` in inserted files were expanded as replacement patterns ([#12608](https://github.com/earendil-works/pi/issues/12608), [#12609](https://github.com/earendil-works/pi/pull/12609) by [@acmerfight](https://github.com/acmerfight))
 

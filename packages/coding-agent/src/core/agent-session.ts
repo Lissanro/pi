@@ -588,8 +588,6 @@ export class AgentSession {
 	 * lost across a failed continue.
 	 */
 	private _prefillTrailingEntries: SessionEntry[] = [];
-	/** Previous assistant withheld from the first request of a fresh /continue while its entry stays in the transcript. */
-	private _freshContinuationOriginal?: AssistantMessage;
 	/**
 	 * Failed response that the next request repeats, set by auto-retry and overflow recovery. The
 	 * retry is routed with it as `failed`, since the context no longer contains it.
@@ -1017,17 +1015,7 @@ export class AgentSession {
 	 */
 	private _projectedMessages(originalMessages?: AgentMessage[], projection?: SessionProjection): AgentMessage[] {
 		const projectedMessages = projection?.messages ?? this.sessionManager.buildSessionProjection().messages;
-		// Before the fresh response's first request, the session projection still
-		// ends with the previous assistant. Later turns already contain the new
-		// response, so the complete transcript returns to model context.
-		const freshOriginalIndex =
-			this._freshContinuationOriginal === undefined
-				? -1
-				: projectedMessages.lastIndexOf(this._freshContinuationOriginal);
-		const messages =
-			freshOriginalIndex >= 0 && projectedMessages.slice(freshOriginalIndex + 1).every(isHarnessMessage)
-				? projectedMessages.slice(0, freshOriginalIndex)
-				: projectedMessages;
+		const messages = projectedMessages;
 		// Preserve a trailing assistant prefill that only lives in the request
 		// context (pushed by runContinuation) and not in the projection (it was
 		// removed from the transcript on capture or deleted by the caller). A
@@ -3599,7 +3587,6 @@ export class AgentSession {
 		}
 
 		let effectivePrefill = prefill;
-		let freshContinuation = false;
 		if (effectivePrefill) {
 			// Caller provided a prefill they already removed from the transcript.
 			// Track it for restoration if the continuation fails.
@@ -3632,12 +3619,10 @@ export class AgentSession {
 				this._prefillTrailingEntries = [];
 				const last = this.agent.state.messages[this.agent.state.messages.length - 1];
 				if (last?.role === "assistant" && !isHarnessMessage(last)) {
-					// A fresh response needs a user/tool-result tail. Keep the
-					// previous assistant in the session and withhold it from the
-					// first request of this run instead of deleting anything.
-					this._freshContinuationOriginal = last;
-					this.agent.state.messages = this.agent.state.messages.slice(0, -1);
-					freshContinuation = true;
+					// A fresh response needs a user/tool-result tail. Set the
+					// assistant aside without erasing it: an earlier swipe version
+					// of the fresh response, or soft-deleted when entries follow it.
+					this._setAsideForRegeneration(last);
 				}
 			}
 		}
@@ -3652,12 +3637,46 @@ export class AgentSession {
 				this._prefillRestorePoint = undefined;
 			}
 			throw error;
-		} finally {
-			if (freshContinuation) {
-				this._freshContinuationOriginal = undefined;
-				this._refreshFinalizedContext();
-			}
 		}
+	}
+
+	/**
+	 * Take a non-continuable trailing assistant message out of the context so
+	 * the response is generated again, without erasing it. When only harness
+	 * messages follow it, branch at its parent like a swipe regeneration: it
+	 * stays an earlier version of the response. When other entries follow it
+	 * (a compaction, a model change), soft-delete it instead so they stay in
+	 * the context; /restore brings it back. When a completed response precedes
+	 * it and no message is queued, there is nothing to regenerate from: it
+	 * stays, and Agent.continue() reports that the session cannot continue from
+	 * an assistant message. (With queued messages, Agent.continue() delivers
+	 * them after the completed response, so the message is set aside first.)
+	 */
+	private _setAsideForRegeneration(message: AgentMessage): void {
+		const messages = this.agent.state.messages;
+		const previous = stripTrailingHarnessMessages(messages.slice(0, messages.lastIndexOf(message))).at(-1);
+		if (previous?.role === "assistant" && !this.agent.hasQueuedMessages()) return;
+
+		const entryId = this._findPersistedMessageEntryId(message);
+		const branch = this.sessionManager.getBranch();
+		const index = entryId === undefined ? -1 : branch.findIndex((entry) => entry.id === entryId);
+		const parentId = index < 0 ? undefined : branch[index].parentId;
+		const laterState =
+			index >= 0 &&
+			branch.slice(index + 1).some((entry) => !(entry.type === "message" && isHarnessMessage(entry.message)));
+		if (index < 0) {
+			this.deleteLastMessages(1);
+		} else if (parentId && !laterState) {
+			this.sessionManager.branch(parentId);
+			this._refreshFinalizedContext();
+			this._restoreToolsFromTranscript();
+		} else {
+			this.softDeleteMessage(branch[index].id);
+			// The rebuild brings back trailing harness messages stripped before.
+			this.agent.state.messages = stripTrailingHarnessMessages(this.agent.state.messages);
+		}
+		// The UI re-renders from the session, dropping the set-aside message before the new response streams.
+		this._emit({ type: "transcript_changed" });
 	}
 
 	/**
