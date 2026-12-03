@@ -819,4 +819,74 @@ describe("AgentSession continue with prefill", () => {
 		expect(resumeLastRole).toBe("toolResult");
 		expect(getAssistantTexts(harness)).toContain("resumed");
 	});
+
+	it("regenerating without prefill support keeps the compaction and the partial", async () => {
+		// An endpoint without supportsPrefillContinuation: the partial cannot be continued.
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			settings: { compaction: { keepRecentTokens: 1 } },
+		});
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("second question");
+
+		harness.setResponses([fauxAssistantMessage("compact summary")]);
+		await harness.session.compact();
+		expect(harness.sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+
+		let sent: string[] = [];
+		harness.setResponses([
+			(context) => {
+				// The leading system message stays in the request; check the conversation only.
+				sent = context.messages.filter((m) => m.role !== "system").map((m) => getMessageText(m));
+				return fauxAssistantMessage("fresh response");
+			},
+		]);
+
+		await expect(harness.session.continue()).resolves.toBeUndefined();
+
+		// The compaction stays in effect: with keepRecentTokens 1 it kept only the partial, so the
+		// request is its summary alone, without the summarized history or the partial.
+		expect(harness.sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(1);
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("compact summary");
+		expect(sent).not.toContain("second question");
+		// The partial is set aside, not erased: /restore brings it back.
+		const partial = harness.sessionManager
+			.getEntries()
+			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "partial response");
+		expect(partial).toMatchObject({ deletedAt: expect.any(String) });
+	});
+
+	it("regenerating a partial the compaction kept first does not bring back the summarized history", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+		const now = Date.now();
+		harness.sessionManager.appendMessage({ role: "user", content: "old question", timestamp: now - 2000 });
+		harness.sessionManager.appendMessage(fauxAssistantMessage("old answer", { timestamp: now - 1000 }));
+		const partialId = harness.sessionManager.appendMessage(
+			fauxAssistantMessage("partial response", { stopReason: "length", timestamp: now }),
+		);
+		// The compaction kept only the partial; everything before it is in the summary.
+		harness.sessionManager.appendCompaction("compact summary", partialId, 1000);
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+
+		let sent: string[] = [];
+		harness.setResponses([
+			(context) => {
+				// The leading system message stays in the request; check the conversation only.
+				sent = context.messages.filter((m) => m.role !== "system").map((m) => getMessageText(m));
+				return fauxAssistantMessage("fresh response");
+			},
+		]);
+
+		await expect(harness.session.continue()).resolves.toBeUndefined();
+
+		// The request carries the summary only, not the summarized history.
+		expect(sent).toHaveLength(1);
+		expect(sent[0]).toContain("compact summary");
+		expect(sent).not.toContain("old question");
+		expect(sent).not.toContain("partial response");
+	});
 });
