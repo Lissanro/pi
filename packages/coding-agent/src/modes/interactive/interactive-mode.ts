@@ -7163,10 +7163,12 @@ export class InteractiveMode {
 	/**
 	 * Continue the session by sending the LLM the existing messages.
 	 *
-	 * Prefill continuation (for openai-completions providers) is handled inside
-	 * AgentSession.continue(): the last assistant message is removed from the
-	 * transcript and re-sent with return_prefill, and restored if the
-	 * continuation fails.
+	 * Prefill continuation (for openai-completions endpoints with
+	 * compat.supportsPrefillContinuation, such as llama.cpp servers with
+	 * continuation support) is handled inside AgentSession.continue(): the last
+	 * assistant message is removed from the transcript and re-sent with
+	 * return_prefill, and restored if the continuation fails. On other
+	 * endpoints an interrupted message is withheld and the response regenerates.
 	 */
 	private async handleContinueCommand(): Promise<void> {
 		if (this.session.isCompacting) {
@@ -7195,8 +7197,13 @@ export class InteractiveMode {
 			if (errorMessage.includes("No messages to continue from")) {
 				this.showStatus("No messages to continue from");
 			} else if (errorMessage.includes("Cannot continue from message role: assistant")) {
-				if (last !== undefined && last.role === "assistant" && agent.state.model.api !== "openai-completions") {
-					this.showStatus("Continuation is only supported for llama-server");
+				// A completed response needs a new message; an interrupted one on an endpoint without
+				// prefill support needs a new message too (regeneration is the fallback path above).
+				const interrupted = last?.role === "assistant" && last.stopReason !== "stop";
+				if (interrupted) {
+					this.showStatus(
+						"Interrupted response: send a message to continue, or enable prefill continuation for this endpoint (compat.supportsPrefillContinuation in models.json). A completed response just needs a new message.",
+					);
 				} else {
 					this.showStatus("Last message is from assistant. Send a message first or use /new to start fresh.");
 				}

@@ -544,6 +544,11 @@
           "description": "Whether the provider supports stream_options.include_usage for token usage in streaming responses.",
           "default": true
         },
+        "supportsPrefillContinuation": {
+          "type": "boolean",
+          "description": "Whether the endpoint supports llama-server return_prefill with byte-identical reasoning, text, and tool-call echo. Enables automatic continuation of interrupted assistant messages on /continue and retries; otherwise interrupted responses are regenerated.",
+          "default": false
+        },
         "supportsFinishReason": {
           "type": "boolean",
           "description": "Whether streamed responses include finish_reason. When false, pi infers stop or toolUse when the stream ends.",

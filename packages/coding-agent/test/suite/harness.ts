@@ -113,6 +113,8 @@ export interface HarnessOptions {
 	models?: FauxModelDefinition[];
 	/** Override the faux provider API (e.g. "openai-completions" for prefill tests). */
 	fauxApi?: string;
+	/** Compat settings of the faux models (e.g. `{ supportsPrefillContinuation: true }` for prefill tests). */
+	compat?: Record<string, unknown>;
 	settings?: Partial<Settings>;
 	tools?: AgentTool[];
 	initialActiveToolNames?: string[];
@@ -171,6 +173,13 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 		models: options.models,
 		api: options.fauxApi,
 	});
+	if (options.compat) {
+		// Every model the harness hands out carries the compat settings, so tests that switch
+		// models mid-session see the same compat as the initially selected one.
+		for (const fauxModel of fauxProvider.models) {
+			(fauxModel as unknown as Record<string, unknown>).compat = options.compat;
+		}
+	}
 	fauxProvider.setResponses([]);
 	const model = fauxProvider.getModel();
 	const toolMap = options.tools ? Object.fromEntries(options.tools.map((tool) => [tool.name, tool])) : undefined;
@@ -205,6 +214,7 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 				contextWindow: registeredModel.contextWindow,
 				maxTokens: registeredModel.maxTokens,
 				baseUrl: registeredModel.baseUrl,
+				compat: options.compat,
 			})),
 		});
 	}

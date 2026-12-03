@@ -14,7 +14,13 @@
 
 import { type AssistantMessage, createAssistantMessageEventStream, fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { afterEach, describe, expect, it } from "vitest";
-import { createHarness, getMessageText, type Harness } from "../harness.ts";
+import { createHarness, getMessageText, type Harness, type HarnessOptions } from "../harness.ts";
+
+/** An endpoint that opted in to prefill continuation; without the flag the partial is regenerated. */
+const prefillHarnessOptions: HarnessOptions = {
+	fauxApi: "openai-completions",
+	compat: { supportsPrefillContinuation: true },
+};
 
 function createUsage(totalTokens: number) {
 	return {
@@ -71,7 +77,7 @@ describe("continue after compaction preserves the compaction entry", () => {
 	});
 
 	it("compact keeps the partial message with a trailing compaction entry", async () => {
-		const harness = await createHarness({ fauxApi: "openai-completions" });
+		const harness = await createHarness(prefillHarnessOptions);
 		harnesses.push(harness);
 		seedSessionWithPartial(harness);
 
@@ -90,7 +96,7 @@ describe("continue after compaction preserves the compaction entry", () => {
 	});
 
 	it("successful continue preserves the compaction entry", async () => {
-		const harness = await createHarness({ fauxApi: "openai-completions" });
+		const harness = await createHarness(prefillHarnessOptions);
 		harnesses.push(harness);
 		seedSessionWithPartial(harness);
 
@@ -129,7 +135,7 @@ describe("continue after compaction preserves the compaction entry", () => {
 	});
 
 	it("failed continue restores the partial and keeps the compaction entry", async () => {
-		const harness = await createHarness({ fauxApi: "openai-completions" });
+		const harness = await createHarness(prefillHarnessOptions);
 		harnesses.push(harness);
 		seedSessionWithPartial(harness);
 

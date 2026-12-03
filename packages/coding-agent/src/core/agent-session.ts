@@ -6029,7 +6029,17 @@ export class AgentSession {
 		if (isHarnessMessage(message)) {
 			return false;
 		}
+		// Agent.continue() sends the prefill through the selected model, so virtual selections are
+		// excluded by the api check: routing picks the physical model per turn, and the flag below
+		// belongs to the endpoint that must do the echoing, not to the model that produced the
+		// partial. A partial from any model - even another provider - may be continued on a flagged
+		// endpoint: the partial's reasoning, text, and raw tool-call tokens are sent back exactly
+		// as captured, the server re-tokenizes and echoes them before continuing, and the echo
+		// check verifies every continuation, restoring the partial on a mismatch.
 		if (this.agent.state.model.api !== "openai-completions") {
+			return false;
+		}
+		if ((this.agent.state.model as Model<"openai-completions">).compat?.supportsPrefillContinuation !== true) {
 			return false;
 		}
 		// A message that completed on its own (stopReason "stop") needs no prefill

@@ -13,7 +13,11 @@ import {
 const SUMMARY_TEXT = "## Summary\n- The user started a task.";
 
 function setOpenaiCompletions(harness: Harness): void {
-	harness.session.agent.state.model = { ...harness.session.agent.state.model, api: "openai-completions" };
+	harness.session.agent.state.model = {
+		...harness.session.agent.state.model,
+		api: "openai-completions",
+		compat: { supportsPrefillContinuation: true },
+	};
 }
 
 function pushAbortedResult(
@@ -121,7 +125,11 @@ describe("AgentSession continue with prefill", () => {
 				return { content: [{ type: "text", text: "written" }], details: {}, terminate: true };
 			},
 		};
-		const harness = await createHarness({ fauxApi: "openai-completions", tools: [writeTool] });
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+			tools: [writeTool],
+		});
 		harnesses.push(harness);
 
 		const partialRaw = "<tool_call><function=write><parameter=content>hel";
@@ -193,7 +201,10 @@ describe("AgentSession continue with prefill", () => {
 	});
 
 	it("starts a fresh response after a completed message without deleting or marking the original", async () => {
-		const harness = await createHarness({ fauxApi: "openai-completions" });
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
 		harnesses.push(harness);
 		let capturedReturnPrefill: boolean | undefined;
 		let capturedLastRole: string | undefined;
@@ -241,7 +252,10 @@ describe("AgentSession continue with prefill", () => {
 	});
 
 	it("preserves an interrupted tool call that lacks raw tokens when starting a fresh response", async () => {
-		const harness = await createHarness({ fauxApi: "openai-completions" });
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
 		harnesses.push(harness);
 		let capturedReturnPrefill: boolean | undefined;
 		let capturedLastRole: string | undefined;
@@ -290,6 +304,67 @@ describe("AgentSession continue with prefill", () => {
 				]),
 			);
 		}
+	});
+
+	it("continues a partial that another model produced when the selected endpoint echoes the prefill", async () => {
+		// The flag describes the selected endpoint's echo behavior, not the model that produced the
+		// partial: a thought started on one core can be continued on another. The echo check verifies
+		// every continuation, so cross-model capture is attempted and verified, not assumed.
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+			models: [{ id: "first" }, { id: "second" }],
+		});
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("Hello");
+		expect(harness.session.messages.at(-1)).toMatchObject({ model: "first" });
+
+		// Switch to the other flagged model before continuing.
+		await harness.session.setModel(harness.getModel("second")!);
+		let capturedReturnPrefill: boolean | undefined;
+		let capturedLastRole: string | undefined;
+		harness.setResponses([
+			(context, options) => {
+				capturedReturnPrefill = options?.returnPrefill;
+				capturedLastRole = context.messages.at(-1)?.role;
+				return fauxAssistantMessage("Partial response continued");
+			},
+		]);
+
+		await harness.session.continue();
+
+		expect(capturedReturnPrefill).toBe(true);
+		expect(capturedLastRole).toBe("assistant");
+		expect(getMessageText(harness.session.messages.at(-1)!)).toBe("Partial response continued");
+	});
+
+	it("regenerates on a model without prefill support instead of sending the partial", async () => {
+		const harness = await createHarness({ fauxApi: "openai-completions" });
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("Hello");
+
+		let capturedReturnPrefill: boolean | undefined;
+		let capturedLastRole: string | undefined;
+		harness.setResponses([
+			(context, options) => {
+				capturedReturnPrefill = options?.returnPrefill;
+				capturedLastRole = context.messages.at(-1)?.role;
+				return fauxAssistantMessage("Fresh response");
+			},
+		]);
+
+		await harness.session.continue();
+
+		expect(capturedReturnPrefill).toBeFalsy();
+		// The partial is withheld from the first request (fresh continuation), not sent as a prefill.
+		expect(capturedLastRole).toBe("user");
+		// The partial stays in the transcript.
+		const texts = harness.session.messages.filter((m) => m.role === "assistant").map(getMessageText);
+		expect(texts).toEqual(["Partial response", "Fresh response"]);
 	});
 
 	it("falls back to normal continue when the last message is a user message", async () => {
@@ -576,6 +651,7 @@ describe("AgentSession continue with prefill", () => {
 	it("resumes after a queued compaction without prefill-continuing the tool-result turn", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
 			settings: { compaction: { keepRecentTokens: 1 } },
 		});
 		harnesses.push(harness);
