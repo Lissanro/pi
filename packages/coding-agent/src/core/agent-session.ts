@@ -137,9 +137,10 @@ import {
 	formatMessageContent,
 	formatMessageForEdit,
 	formatMessageForSwipe,
+	MessageEditApplyError,
 	type ParsedEditBlock,
 	type ParsedSwipeBlock,
-	parseMessageEditsAndSwipes,
+	parseMessageEditsAndSwipesWithSources,
 } from "./message-edit.ts";
 import { type BashExecutionMessage, bashExecutionToText, type CustomMessage, convertToLlm } from "./messages.ts";
 import { ModelRegistry } from "./model-registry.ts";
@@ -2676,9 +2677,9 @@ export class AgentSession {
 	 * Does not run the agent. Returns the number of messages edited in place,
 	 * added, versioned (new swipes), and swipe-edited in place.
 	 *
-	 * @throws Error if the session is streaming/compacting, if a positive id
-	 * refers to a message that does not exist, or if a pi_swipe timestamp
-	 * matches no version of the current swipe group.
+	 * @throws Error if the session is streaming/compacting. An invalid target
+	 * or another block application failure throws MessageEditApplyError with
+	 * the original source blocks that did not apply.
 	 */
 	applyMessageEdits(text: string): { edited: number; added: number; versioned: number; swiped: number } {
 		if (this.isStreaming) {
@@ -2688,92 +2689,112 @@ export class AgentSession {
 			throw new Error("Cannot edit messages while compaction is in progress.");
 		}
 
-		const { edits, swipes } = parseMessageEditsAndSwipes(text);
+		const { edits, swipes } = parseMessageEditsAndSwipesWithSources(text);
 		if (edits.length === 0 && swipes.length === 0) {
 			return { edited: 0, added: 0, versioned: 0, swiped: 0 };
 		}
 
 		// Sort by id descending so higher ids are applied first.
-		edits.sort((a, b) => b.id - a.id);
+		edits.sort((a, b) => b.block.id - a.block.id);
+		const appliedOrders = new Set<number>();
+		const sourceBlocks = [...edits, ...swipes].sort((a, b) => a.order - b.order);
+		try {
+			const editableEntries = this.getEditableMessageEntries();
+			const replacements: Array<{ entryId: string; message: Message }> = [];
+			const resultReplacements: Array<{ entryId: string; message: Message }> = [];
+			const newMessages: Array<{ message: Message; block: ParsedEditBlock; order: number }> = [];
+			const replacementOrders: number[] = [];
+			const versionTargets: Array<{
+				order: number;
+				block: ParsedEditBlock;
+				target: { entryId: string; message: AgentMessage };
+			}> = [];
 
-		const editableEntries = this.getEditableMessageEntries();
-		const replacements: Array<{ entryId: string; message: Message }> = [];
-		const resultReplacements: Array<{ entryId: string; message: Message }> = [];
-		const newMessages: Array<{ message: Message; block: ParsedEditBlock }> = [];
-		const versionTargets: Array<{ block: ParsedEditBlock; target: { entryId: string; message: AgentMessage } }> = [];
-
-		for (const block of edits) {
-			if (block.id === 0) {
-				// The id=0 edit becomes a new swipe version of the latest message
-				// instead of replacing it. Targets resolve from the snapshot so
-				// appends applied later cannot shift them.
-				const target = editableEntries[editableEntries.length - 1];
-				if (!target) {
-					throw new Error("No message to edit at id=0");
+			for (const { block, order } of edits) {
+				if (block.id === 0) {
+					// The id=0 edit becomes a new swipe version of the latest message
+					// instead of replacing it. Targets resolve from the snapshot so
+					// appends applied later cannot shift them.
+					const target = editableEntries[editableEntries.length - 1];
+					if (!target) {
+						throw new Error("No message to edit at id=0");
+					}
+					versionTargets.push({ block, order, target });
+					continue;
 				}
-				versionTargets.push({ block, target });
-				continue;
+				if (block.id > 0) {
+					const target = editableEntries[editableEntries.length - 1 - block.id];
+					if (!target) {
+						throw new Error(`No message to edit at id=${block.id}`);
+					}
+					const baseAssistant =
+						target.message.role === "assistant" ? (target.message as AssistantMessage) : undefined;
+					const replacement = editBlockToMessage(block, baseAssistant);
+					if (replacement.role === "assistant") {
+						replacement.stopReason = this._editedAssistantStopReason(
+							block,
+							this._messagesAfterEntry(target.entryId),
+							(baseAssistant as AssistantMessage | undefined)?.stopReason,
+						);
+					}
+					replacements.push({ entryId: target.entryId, message: replacement });
+					// Tool results edited with the message are replaced in place too.
+					this._collectResultEdits(block, target.entryId, resultReplacements);
+					replacementOrders.push(order);
+				} else {
+					const baseAssistant = this._createBaseAssistantMessage();
+					const message = editBlockToMessage(block, baseAssistant);
+					// New messages append at the end of the transcript: nothing follows
+					// them, so an assistant message is always continuable.
+					if (message.role === "assistant") {
+						message.stopReason = this._editedAssistantStopReason(block, []);
+					}
+					newMessages.push({ message, block, order });
+				}
 			}
-			if (block.id > 0) {
-				const target = editableEntries[editableEntries.length - 1 - block.id];
-				if (!target) {
-					throw new Error(`No message to edit at id=${block.id}`);
-				}
-				const baseAssistant =
-					target.message.role === "assistant" ? (target.message as AssistantMessage) : undefined;
-				const replacement = editBlockToMessage(block, baseAssistant);
-				if (replacement.role === "assistant") {
-					replacement.stopReason = this._editedAssistantStopReason(
-						block,
-						this._messagesAfterEntry(target.entryId),
-						(baseAssistant as AssistantMessage | undefined)?.stopReason,
-					);
-				}
-				replacements.push({ entryId: target.entryId, message: replacement });
-				// Tool results edited with the message are replaced in place too.
-				this._collectResultEdits(block, target.entryId, resultReplacements);
-			} else {
-				const baseAssistant = this._createBaseAssistantMessage();
-				const message = editBlockToMessage(block, baseAssistant);
-				// New messages append at the end of the transcript: nothing follows
-				// them, so an assistant message is always continuable.
-				if (message.role === "assistant") {
-					message.stopReason = this._editedAssistantStopReason(block, []);
-				}
-				newMessages.push({ message, block });
+
+			// Version creations go first: they only append a child of the anchor,
+			// so snapshot entry ids of replacement targets stay valid.
+			let versioned = 0;
+			for (const { block, order, target } of versionTargets) {
+				this._appendEditAsNewSwipeVersion(block, target);
+				appliedOrders.add(order);
+				versioned++;
 			}
-		}
 
-		// Version creations go first: they only append a child of the anchor,
-		// so snapshot entry ids of replacement targets stay valid.
-		let versioned = 0;
-		for (const { block, target } of versionTargets) {
-			this._appendEditAsNewSwipeVersion(block, target);
-			versioned++;
-		}
-
-		if (replacements.length > 0 || resultReplacements.length > 0) {
-			this.sessionManager.replaceMessages([...replacements, ...resultReplacements]);
-		}
-
-		for (const { message, block } of newMessages) {
-			this.sessionManager.appendMessage(message);
-			// Tool results offered with a new message are appended right after it.
-			for (const result of this._toolResultMessagesForBlock(block)) {
-				this.sessionManager.appendMessage(result);
+			if (replacements.length > 0 || resultReplacements.length > 0) {
+				this.sessionManager.replaceMessages([...replacements, ...resultReplacements]);
+				for (const order of replacementOrders) appliedOrders.add(order);
 			}
+
+			for (const { message, block, order } of newMessages) {
+				this.sessionManager.appendMessage(message);
+				// Tool results offered with a new message are appended right after it.
+				for (const result of this._toolResultMessagesForBlock(block)) {
+					this.sessionManager.appendMessage(result);
+				}
+				appliedOrders.add(order);
+			}
+
+			let swiped = 0;
+			for (const { block, order } of swipes) {
+				this._applySwipeEdit(block);
+				appliedOrders.add(order);
+				swiped++;
+			}
+
+			const sessionContext = this.sessionManager.buildSessionContext();
+			this.agent.state.messages = sessionContext.messages;
+
+			return { edited: replacements.length, added: newMessages.length, versioned, swiped };
+		} catch (error: unknown) {
+			this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
+			const unappliedText = sourceBlocks
+				.filter((entry) => !appliedOrders.has(entry.order))
+				.map((entry) => entry.source)
+				.join("\n");
+			throw new MessageEditApplyError(error, unappliedText, appliedOrders.size > 0);
 		}
-
-		let swiped = 0;
-		for (const block of swipes) {
-			this._applySwipeEdit(block);
-			swiped++;
-		}
-
-		const sessionContext = this.sessionManager.buildSessionContext();
-		this.agent.state.messages = sessionContext.messages;
-
-		return { edited: replacements.length, added: newMessages.length, versioned, swiped };
 	}
 
 	/**

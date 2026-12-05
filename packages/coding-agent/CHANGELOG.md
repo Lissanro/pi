@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Fixed message edit drafts being erased when an edit could not apply: invalid targets, malformed edit blocks, and edits rejected during streaming or compaction stay in the input for correction, and a partially successful multi-block edit keeps only the blocks that did not apply
 - Fixed `/continue` permanently deleting a completed or non-continuable assistant message before starting a fresh response, which also erased it from later `/delete` history. The original entry stays in the active transcript and session history while only the fresh request's first turn excludes it, and interrupted tool calls with raw tokens resume through prefill continuation
 - Fixed retries of a dropped stream resending a partial assistant message to endpoints without prefill support: a dropped request on such an endpoint is retried from the last complete request boundary instead
 - Fixed compaction being undone when its first kept message was soft-deleted, for example with `/delete`: the session sent the compaction summary followed by the full history it had summarized, which could overflow the context window. The kept range now starts at the next visible message. Shredding the first kept message already repointed the compaction's kept range and is covered by a regression test

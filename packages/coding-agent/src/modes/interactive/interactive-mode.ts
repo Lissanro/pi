@@ -112,7 +112,12 @@ import type {
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
-import { formatMessageContent, formatMessageForEdit, isMessageEdit } from "../../core/message-edit.ts";
+import {
+	formatMessageContent,
+	formatMessageForEdit,
+	isMessageEdit,
+	MessageEditApplyError,
+} from "../../core/message-edit.ts";
 import { createCompactionSummaryMessage, createCustomMessage } from "../../core/messages.ts";
 import {
 	defaultModelPerProvider,
@@ -4020,10 +4025,12 @@ export class InteractiveMode {
 			if (isMessageEdit(text)) {
 				if (this.session.isStreaming) {
 					this.showStatus("Cannot edit messages while streaming is in progress");
+					this.editor.setText(text);
 					return;
 				}
 				if (this.session.isCompacting) {
 					this.showStatus("Cannot edit messages while compaction is in progress");
+					this.editor.setText(text);
 					return;
 				}
 				await this.handleApplyMessageEdits(text);
@@ -7763,6 +7770,7 @@ export class InteractiveMode {
 			const result = this.session.applyMessageEdits(text);
 			if (result.edited === 0 && result.added === 0 && result.versioned === 0 && result.swiped === 0) {
 				this.showStatus("No edits to apply");
+				this.editor.setText(text);
 				return;
 			}
 			this.editor.setText("");
@@ -7776,6 +7784,11 @@ export class InteractiveMode {
 			this.showStatus(parts.join(", "));
 		} catch (error: unknown) {
 			this.showError(error instanceof Error ? error.message : String(error));
+			if (error instanceof MessageEditApplyError && error.hasApplied) {
+				this.chatContainer.clear();
+				this.renderInitialMessages();
+			}
+			this.editor.setText(error instanceof MessageEditApplyError ? error.unappliedText : text);
 		}
 	}
 

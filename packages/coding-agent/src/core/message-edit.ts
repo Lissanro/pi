@@ -59,6 +59,31 @@ export interface ParsedToolResult {
 	isError: boolean;
 }
 
+export interface ParsedEditBlockWithSource {
+	block: ParsedEditBlock;
+	source: string;
+	order: number;
+}
+
+export interface ParsedSwipeBlockWithSource {
+	block: ParsedSwipeBlock;
+	source: string;
+	order: number;
+}
+
+/** A failed edit application that preserves the source blocks which did not apply. */
+export class MessageEditApplyError extends Error {
+	readonly unappliedText: string;
+	readonly hasApplied: boolean;
+
+	constructor(cause: unknown, unappliedText: string, hasApplied = false) {
+		super(cause instanceof Error ? cause.message : String(cause), { cause });
+		this.name = "MessageEditApplyError";
+		this.unappliedText = unappliedText;
+		this.hasApplied = hasApplied;
+	}
+}
+
 interface TagMatch {
 	name: string;
 	attributes: Record<string, string>;
@@ -205,12 +230,28 @@ export function isMessageEdit(text: string): boolean {
  * invalid block or trailing content invalidates the whole text.
  */
 export function parseMessageEditsAndSwipes(text: string): { edits: ParsedEditBlock[]; swipes: ParsedSwipeBlock[] } {
-	const empty: { edits: ParsedEditBlock[]; swipes: ParsedSwipeBlock[] } = { edits: [], swipes: [] };
+	const parsed = parseMessageEditsAndSwipesWithSources(text);
+	return { edits: parsed.edits.map((entry) => entry.block), swipes: parsed.swipes.map((entry) => entry.block) };
+}
+
+/** Parse edit blocks together with their exact source XML and original ordering. */
+export function parseMessageEditsAndSwipesWithSources(text: string): {
+	edits: ParsedEditBlockWithSource[];
+	swipes: ParsedSwipeBlockWithSource[];
+} {
+	const empty: { edits: ParsedEditBlockWithSource[]; swipes: ParsedSwipeBlockWithSource[] } = {
+		edits: [],
+		swipes: [],
+	};
 	const trimmed = text.trimStart();
 	if (!trimmed.startsWith("<pi_edit") && !trimmed.startsWith("<pi_swipe")) return empty;
 
-	const result = { edits: [] as ParsedEditBlock[], swipes: [] as ParsedSwipeBlock[] };
+	const result = {
+		edits: [] as ParsedEditBlockWithSource[],
+		swipes: [] as ParsedSwipeBlockWithSource[],
+	};
 	let pos = 0;
+	let order = 0;
 
 	while (pos < trimmed.length) {
 		const openTag = findNextTag(trimmed, pos);
@@ -225,18 +266,19 @@ export function parseMessageEditsAndSwipes(text: string): { edits: ParsedEditBlo
 		const content = trimmed.slice(openTag.end, close.start);
 		const parsed = parseInnerContent(content, role);
 		const aborted = parseAbortedAttr(openTag.attributes.aborted);
+		const source = trimmed.slice(openTag.start, close.end);
 		if (openTag.name === "pi_edit") {
 			const id = Number.parseInt(openTag.attributes.id ?? "", 10);
 			if (Number.isNaN(id)) return empty;
 			const block: ParsedEditBlock = { id, role, aborted, content: parsed.content };
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
-			result.edits.push(block);
+			result.edits.push({ block, source, order: order++ });
 		} else {
 			const timestamp = openTag.attributes.timestamp ?? "";
 			if (timestamp === "") return empty;
 			const block: ParsedSwipeBlock = { timestamp, role, aborted, content: parsed.content };
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
-			result.swipes.push(block);
+			result.swipes.push({ block, source, order: order++ });
 		}
 
 		pos = close.end;
