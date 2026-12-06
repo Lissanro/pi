@@ -11,6 +11,10 @@ const NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN = buildProviderErrorPattern([
 	// would answer with the same wrong model, so the failure is final, not transient.
 	"model stream mismatch",
 
+	// A prefill echo mismatch is deterministic endpoint incompatibility. The original partial
+	// must stay available instead of being retried or regenerated away.
+	"prefill echo mismatch",
+
 	// OpenCode Go/free-tier limits returned as 429 JSON error types by OpenCode's
 	// Zen API. These are subscription/account limits, not transient throttles.
 	"GoUsageLimitError",

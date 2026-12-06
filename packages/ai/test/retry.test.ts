@@ -202,6 +202,14 @@ describe("provider retry classification", () => {
 		).toBe(false);
 	});
 
+	it("keeps prefill echo mismatches non-retryable", () => {
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "Prefill echo mismatch" }),
+			),
+		).toBe(false);
+	});
+
 	it("keeps the ChatGPT subscription usage limit non-retryable", () => {
 		const errorMessage =
 			'OpenAI API error (429): {"code":"subscription_sharing_usage_limit_exceeded","message":"Usage limit reached."}';

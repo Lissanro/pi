@@ -3656,7 +3656,9 @@ export class AgentSession {
 			// Auto-detect prefill continuation for openai-completions providers.
 			effectivePrefill = this._detectPrefillCandidate();
 			if (effectivePrefill && !this._capturePrefill(effectivePrefill)) {
-				effectivePrefill = undefined;
+				throw new Error(
+					"Cannot capture assistant message for prefill continuation; the transcript was left unchanged",
+				);
 			}
 			if (!effectivePrefill) {
 				this._pendingPrefill = undefined;
@@ -3710,7 +3712,9 @@ export class AgentSession {
 			index >= 0 &&
 			branch.slice(index + 1).some((entry) => !(entry.type === "message" && isHarnessMessage(entry.message)));
 		if (index < 0) {
-			this.deleteLastMessages(1);
+			// Even an unresolved projected message stays recoverable; regeneration
+			// never justifies permanently removing transcript history.
+			this.softDeleteLastMessages(1);
 		} else if (parentId && !laterState) {
 			this.sessionManager.branch(parentId);
 			this._refreshFinalizedContext();
@@ -6194,6 +6198,9 @@ export class AgentSession {
 			this.sessionManager.resetLeaf();
 		}
 		const restoredMessageId = this.sessionManager.appendMessage(prefill as Message);
+		// Restoration creates a new entry for the same message object. Update its
+		// identity mapping so a later capture resolves the restored leaf entry.
+		this._entryIdsByMessage.set(prefill, restoredMessageId);
 		// Re-append trailing entries (e.g. a compaction entry) that were removed
 		// with the prefill so the restored transcript keeps them on the leaf path.
 		// If a trailing compaction's first kept entry was the removed prefill, its
