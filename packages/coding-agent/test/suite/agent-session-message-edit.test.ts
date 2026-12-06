@@ -212,7 +212,7 @@ describe("message edit XML parsing", () => {
 
 	it("parses an assistant edit block with reasoning and text", () => {
 		const blocks = parseMessageEdits(
-			'<pi_edit id="0" role="assistant"><pi_reasoning_content>think</pi_reasoning_content>answer</pi_edit>',
+			'<pi_edit id="0" role="assistant"><pi_reasoning_content>think</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
 		);
 		expect(blocks[0]?.content).toEqual([
 			{ type: "thinking", thinking: "think" },
@@ -222,7 +222,7 @@ describe("message edit XML parsing", () => {
 
 	it("parses a signed reasoning block (with signature attribute) as thinking, not raw XML", () => {
 		const xml =
-			'<pi_edit id="0" role="assistant"><pi_reasoning_content signature="reasoning_content">think</pi_reasoning_content>answer</pi_edit>';
+			'<pi_edit id="0" role="assistant"><pi_reasoning_content signature="reasoning_content">think</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>';
 		const blocks = parseMessageEdits(xml);
 		expect(blocks[0]?.content).toEqual([
 			{ type: "thinking", thinking: "think", thinkingSignature: "reasoning_content" },
@@ -372,7 +372,7 @@ describe("message edit XML parsing", () => {
 		// The thinking text itself discusses `<pi_reasoning_content>` tags, so it
 		// contains stray opening and closing tags. The real close is the last one.
 		const blocks = parseMessageEdits(
-			'<pi_edit id="0" role="assistant"><pi_reasoning_content>The <pi_reasoning_content> and </pi_reasoning_content> tags should not split me</pi_reasoning_content>answer</pi_edit>',
+			'<pi_edit id="0" role="assistant"><pi_reasoning_content>The <pi_reasoning_content> and </pi_reasoning_content> tags should not split me</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
 		);
 		expect(blocks[0]?.content).toEqual([
 			{

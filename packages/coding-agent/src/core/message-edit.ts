@@ -92,6 +92,16 @@ interface TagMatch {
 	isClosing: boolean;
 }
 
+const KNOWN_PI_TAGS = new Set([
+	"pi_edit",
+	"pi_swipe",
+	"pi_reasoning_content",
+	"pi_content",
+	"pi_tool_call",
+	"pi_tool_result",
+	"pi_image",
+]);
+
 function escapeXmlAttr(text: string): string {
 	return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
@@ -121,28 +131,51 @@ function parseTag(tagText: string): { name: string; attributes: Record<string, s
 	return { name, attributes, isClosing };
 }
 
+/** Find the next complete known pi tag, leaving unknown and malformed tag-like text literal. */
 function findNextTag(text: string, pos: number): TagMatch | undefined {
-	const start = text.indexOf("<", pos);
-	if (start === -1) return undefined;
-
-	let i = start + 1;
-	let inQuote: string | undefined;
-	while (i < text.length) {
-		const ch = text[i];
-		if (inQuote) {
-			if (ch === inQuote) inQuote = undefined;
-		} else if (ch === '"' || ch === "'") {
-			inQuote = ch;
-		} else if (ch === ">") {
-			break;
+	let searchPos = pos;
+	while (searchPos < text.length) {
+		const start = text.indexOf("<", searchPos);
+		if (start === -1) return undefined;
+		const nameStart = start + (text[start + 1] === "/" ? 2 : 1);
+		let nameEnd = nameStart;
+		while (nameEnd < text.length && /[\w:-]/.test(text[nameEnd])) nameEnd++;
+		const name = text.slice(nameStart, nameEnd);
+		if (!KNOWN_PI_TAGS.has(name)) {
+			searchPos = start + 1;
+			continue;
 		}
-		i++;
-	}
-	if (i >= text.length) return undefined;
 
-	const tagText = text.slice(start, i + 1);
-	const parsed = parseTag(tagText);
-	return { ...parsed, start, end: i + 1 };
+		let i = nameEnd;
+		let inQuote: string | undefined;
+		let malformed = false;
+		while (i < text.length) {
+			const ch = text[i];
+			if (inQuote) {
+				if (ch === inQuote) inQuote = undefined;
+			} else if (ch === '"' || ch === "'") {
+				inQuote = ch;
+			} else if (ch === "<") {
+				// A new tag start makes the candidate unterminated. Rescan from
+				// that start so literal text cannot consume the real closing tag.
+				malformed = true;
+				break;
+			} else if (ch === ">") {
+				break;
+			}
+			i++;
+		}
+		if (malformed) {
+			searchPos = start + 1;
+			continue;
+		}
+		if (i >= text.length) return undefined;
+
+		const tagText = text.slice(start, i + 1);
+		const parsed = parseTag(tagText);
+		return { ...parsed, start, end: i + 1 };
+	}
+	return undefined;
 }
 
 function findBlockClose(text: string, startPos: number, tagName: string): { start: number; end: number } | undefined {
@@ -153,10 +186,12 @@ function findBlockClose(text: string, startPos: number, tagName: string): { star
 		if (tag.name === tagName && tag.isClosing) {
 			let after = tag.end;
 			while (after < text.length && /\s/.test(text[after])) after++;
+			const follower = after < text.length ? findNextTag(text, after) : undefined;
 			if (
 				after >= text.length ||
-				text.slice(after, after + 8) === "<pi_edit" ||
-				text.slice(after, after + 9) === "<pi_swipe"
+				(follower?.start === after &&
+					!follower.isClosing &&
+					(follower.name === "pi_edit" || follower.name === "pi_swipe"))
 			) {
 				return { start: tag.start, end: tag.end };
 			}
@@ -194,22 +229,38 @@ function findFirstClosingTag(text: string, pos: number, tagName: string): { star
 	return undefined;
 }
 
-/**
- * Find the last closing tag of `tagName` located at or after `fromPos` but
- * strictly before `beforePos`. Returns undefined if none exists.
- */
+/** A close is structural only at the section end or before an allowed opening tag. */
+function closingHasValidFollower(
+	text: string,
+	closeEnd: number,
+	beforePos: number,
+	followers: readonly string[],
+): boolean {
+	let after = closeEnd;
+	while (after < beforePos && /\s/.test(text[after])) after++;
+	if (after >= beforePos) return true;
+	const follower = findNextTag(text, after);
+	return (
+		follower !== undefined && follower.start === after && !follower.isClosing && followers.includes(follower.name)
+	);
+}
+
+/** Find the last context-valid closing tag before the next section boundary. */
 function findLastClosingTagBefore(
 	text: string,
 	fromPos: number,
 	beforePos: number,
 	tagName: string,
+	followers: readonly string[],
 ): { start: number; end: number } | undefined {
 	let last: { start: number; end: number } | undefined;
 	let p = fromPos;
 	while (p < beforePos && p < text.length) {
 		const tag = findNextTag(text, p);
 		if (!tag || tag.start >= beforePos) break;
-		if (tag.name === tagName && tag.isClosing) last = { start: tag.start, end: tag.end };
+		if (tag.name === tagName && tag.isClosing && closingHasValidFollower(text, tag.end, beforePos, followers)) {
+			last = { start: tag.start, end: tag.end };
+		}
 		p = tag.end;
 	}
 	return last;
@@ -325,16 +376,20 @@ function parseInnerContent(
 				const contentOpen = findFirstOpeningTag(rest, firstClose.end, "pi_content");
 				const toolOpen = findFirstOpeningTag(rest, firstClose.end, "pi_tool_call");
 				const boundary = Math.min(contentOpen?.start ?? rest.length, toolOpen?.start ?? rest.length);
-				const reasoningClose =
-					findLastClosingTagBefore(rest, openEnd, boundary, "pi_reasoning_content") ?? firstClose;
-				const thinking = rest.slice(openEnd, reasoningClose.start);
-				const reasoningOpen = findNextTag(rest, openStart);
-				const reasoningAttrs = reasoningOpen?.attributes ?? {};
-				const block: ThinkingContent = { type: "thinking", thinking };
-				if (reasoningAttrs.signature) block.thinkingSignature = reasoningAttrs.signature;
-				if (reasoningAttrs.redacted === "true") block.redacted = true;
-				blocks.push(block);
-				rest = rest.slice(reasoningClose.end);
+				const reasoningClose = findLastClosingTagBefore(rest, openEnd, boundary, "pi_reasoning_content", [
+					"pi_content",
+					"pi_tool_call",
+				]);
+				if (reasoningClose) {
+					const thinking = rest.slice(openEnd, reasoningClose.start);
+					const reasoningOpen = findNextTag(rest, openStart);
+					const reasoningAttrs = reasoningOpen?.attributes ?? {};
+					const block: ThinkingContent = { type: "thinking", thinking };
+					if (reasoningAttrs.signature) block.thinkingSignature = reasoningAttrs.signature;
+					if (reasoningAttrs.redacted === "true") block.redacted = true;
+					blocks.push(block);
+					rest = rest.slice(reasoningClose.end);
+				}
 			}
 		}
 	}
@@ -354,16 +409,28 @@ function parseInnerContent(
 					? findFirstSpecialTagOpen(rest, firstClose.end, ["pi_tool_call", "pi_tool_result"])
 					: findFirstOpeningTag(rest, firstClose.end, "pi_image");
 			const boundary = specialOpen?.start ?? rest.length;
-			const contentClose = findLastClosingTagBefore(rest, openEnd, boundary, "pi_content") ?? firstClose;
-			const text = rest.slice(openEnd, contentClose.start);
-			if (text.trim().length > 0) blocks.push({ type: "text", text });
-			if (role === "assistant") {
-				const parsed = parseAssistantSpecialBlocks(rest.slice(contentClose.end));
-				blocks.push(...parsed.toolCalls);
-				return { content: blocks, toolResults: parsed.toolResults };
+			const contentClose = findLastClosingTagBefore(rest, openEnd, boundary, "pi_content", [
+				"pi_tool_call",
+				"pi_tool_result",
+			]);
+			if (contentClose) {
+				const text = rest.slice(openEnd, contentClose.start);
+				if (text.trim().length > 0) blocks.push({ type: "text", text });
+				if (role === "assistant") {
+					const parsed = parseAssistantSpecialBlocks(rest.slice(contentClose.end));
+					if (parsed === undefined) {
+						return { content: [{ type: "text", text: content }], toolResults: [] };
+					}
+					blocks.push(...parsed.toolCalls);
+					return { content: blocks, toolResults: parsed.toolResults };
+				}
+				const specialBlocks = parseSpecialBlocksForward(rest.slice(contentClose.end), "pi_image", role);
+				if (specialBlocks === undefined) {
+					return { content: [{ type: "text", text: content }], toolResults: [] };
+				}
+				blocks.push(...specialBlocks);
+				return { content: blocks, toolResults: [] };
 			}
-			blocks.push(...parseSpecialBlocksForward(rest.slice(contentClose.end), "pi_image", role));
-			return { content: blocks, toolResults: [] };
 		}
 		// No closing `<pi_content>`: treat everything as raw text.
 		const text = rest.slice(openEnd);
@@ -406,7 +473,9 @@ function findFirstSpecialTagOpen(text: string, pos: number, tagNames: string[]):
  * tags inside a block body (e.g. in tool call JSON or result text) are
  * ignored.
  */
-function parseAssistantSpecialBlocks(region: string): { toolCalls: ToolCall[]; toolResults: ParsedToolResult[] } {
+function parseAssistantSpecialBlocks(
+	region: string,
+): { toolCalls: ToolCall[]; toolResults: ParsedToolResult[] } | undefined {
 	const toolCalls: ToolCall[] = [];
 	const toolResults: ParsedToolResult[] = [];
 	let pos = 0;
@@ -421,7 +490,8 @@ function parseAssistantSpecialBlocks(region: string): { toolCalls: ToolCall[]; t
 		if (!firstClose) break;
 		const nextBlockOpen = findFirstSpecialTagOpen(region, firstClose.end, ["pi_tool_call", "pi_tool_result"]);
 		const boundary = nextBlockOpen?.start ?? region.length;
-		const close = findLastClosingTagBefore(region, open.end, boundary, open.name) ?? firstClose;
+		const close = findLastClosingTagBefore(region, open.end, boundary, open.name, ["pi_tool_call", "pi_tool_result"]);
+		if (!close) return undefined;
 		const inner = region.slice(open.end, close.start);
 		if (open.name === "pi_tool_call") {
 			let args: JsonObject = {};
@@ -467,7 +537,8 @@ function parseToolResultContent(inner: string): (TextContent | ImageContent)[] {
 		if (!firstClose) break;
 		const nextOpen = findFirstOpeningTag(inner, firstClose.end, "pi_image");
 		const boundary = nextOpen?.start ?? inner.length;
-		const close = findLastClosingTagBefore(inner, open.end, boundary, "pi_image") ?? firstClose;
+		const close = findLastClosingTagBefore(inner, open.end, boundary, "pi_image", ["pi_image"]);
+		if (!close) break;
 		blocks.push({
 			type: "image",
 			data: inner.slice(open.end, close.start),
@@ -545,7 +616,7 @@ function parseSpecialBlocksForward(
 	region: string,
 	tagName: string,
 	role: "user" | "assistant",
-): (ToolCall | ImageContent)[] {
+): (ToolCall | ImageContent)[] | undefined {
 	const blocks: (ToolCall | ImageContent)[] = [];
 	let pos = 0;
 	while (pos < region.length) {
@@ -555,7 +626,8 @@ function parseSpecialBlocksForward(
 		if (!firstClose) break;
 		const nextOpen = findFirstOpeningTag(region, firstClose.end, tagName);
 		const boundary = nextOpen?.start ?? region.length;
-		const close = findLastClosingTagBefore(region, open.end, boundary, tagName) ?? firstClose;
+		const close = findLastClosingTagBefore(region, open.end, boundary, tagName, [tagName]);
+		if (!close) return undefined;
 		const inner = region.slice(open.end, close.start);
 
 		if (role === "assistant") {
