@@ -159,7 +159,7 @@ For an endpoint that echoes `return_prefill` byte-identically (llama.cpp servers
 
 ### Safe text replacements (Pi Crystal)
 
-Use `textReplacements` when literal text in a prompt would be unsafe for the model to see, such as raw chat-template tokens in source files returned by `read` or `bash`. Each rule maps an original string to a distinctive placeholder:
+Use `textReplacements` when literal text in a prompt would be unsafe for the model to see. The main use case is inference-engine development, especially files that define or exercise chat templates and contain raw special tokens returned by `read` or `bash`. Each rule maps an original string to a distinctive placeholder:
 
 ```json
 {
@@ -182,9 +182,13 @@ Use `textReplacements` when literal text in a prompt would be unsafe for the mod
 }
 ```
 
+The `<thinking>` pair is only an arbitrary example with no general meaning across models. Every LLM has its own chat template and complete set of special tags and tokens; configure the full set of replacements needed for the particular model and inference engine instead of treating this example as a standard list.
+
 Before every request, Pi replaces matching text in the system prompt, message history, reasoning and content blocks, tool results, tool-call arguments, and tool declarations. The stored session keeps its original text. The replacement is a single non-recursive pass: inserted placeholders are not matched again by another rule, and the longest match wins when rules overlap.
 
 The response decoder restores placeholders in streamed reasoning, content, and tool-call arguments before the terminal or tools receive them. A `write` or `edit` call containing `#_#thinking#_#` saves `<thinking>`. Split placeholders are buffered across deltas, so the visible stream normally shows only decoded text; an unmatched prefix is emitted literally when its block ends. Tool arguments are decoded with JSON escaping preserved, so restoration does not invalidate a streamed call. Provider-native raw tool-call tokens stay unchanged as opaque continuation state.
+
+Each `to` placeholder must be unique within its rule set and absent from unrelated text. If the same placeholder occurs naturally in a source file or model output, the decoder restores that occurrence as well and mangles it. Choose distinctive strings that cannot plausibly appear in the project, prompt, or ordinary model output.
 
 Provider-level `textReplacements` supplies defaults for every chat model in that provider. A model definition's array replaces the provider array, and `modelOverrides.<model-id>.textReplacements` replaces both. An empty array disables inherited rules for that model. Original values and placeholders must each be unique within one array; ambiguous mappings fail configuration loading instead of risking incorrect file content.
 

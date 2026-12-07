@@ -37,7 +37,7 @@ The `$` cost is computed from the model's per-million-token rates, so it stays a
 
 ## Safe text replacements
 
-Pi Crystal can replace literal text with safe placeholders whenever a prompt is sent to a model. This is useful when source files contain raw chat-template tokens: the model sees placeholders in the system prompt, message history, tool results, and tool declarations, while the session and terminal continue to show the original text. Set `textReplacements` on a model in `~/.pi/agent/models.json`:
+Pi Crystal can replace literal text with safe placeholders whenever a prompt is sent to a model. The main use case is inference-engine development, especially source files that define or exercise chat templates and contain raw special tokens: the model sees placeholders in the system prompt, message history, tool results, and tool declarations, while the session and terminal continue to show the original text. Set `textReplacements` on a model in `~/.pi/agent/models.json`:
 
 ```json
 {
@@ -60,7 +60,11 @@ Pi Crystal can replace literal text with safe placeholders whenever a prompt is 
 }
 ```
 
+The `<thinking>` tag in this example has no general meaning across models; it is only an arbitrary illustration. Every LLM has its own chat template and complete set of special tags and tokens. Configure replacements for the particular model and inference engine being used, covering every unsafe token needed for the work rather than treating this example as a standard list.
+
 Streamed reasoning, content, and tool arguments are decoded before display and execution. A model writing or editing `#_#thinking#_#` therefore saves `<thinking>` to the file. Incomplete placeholders are held until enough streamed text arrives to identify them. Provider-native raw continuation tokens remain opaque so prefill continuation keeps its exact parser state.
+
+Each `to` placeholder must be unique within its rule set and must not occur anywhere except as an intentional replacement. If a placeholder occurs naturally in unrelated source text or model output, the decoder will restore that occurrence too and mangle the text. Choose distinctive strings that cannot plausibly appear in the project, prompt, or ordinary model output.
 
 Rules can also be set at provider level as a default. A model's rules replace provider rules, and `modelOverrides` replaces the model's rules; an empty array disables inherited rules. Matches are literal and non-recursive, with the longest match winning at a given position. Duplicate originals or placeholders in one rule set are rejected because they would make restoration ambiguous. See [packages/coding-agent/docs/models.md](packages/coding-agent/docs/models.md#safe-text-replacements-pi-crystal) for more details.
 
