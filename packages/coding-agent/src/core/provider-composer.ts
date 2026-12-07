@@ -2,6 +2,7 @@ import {
 	type AnyModel,
 	type Api,
 	type ApiKeyAuth,
+	type AssistantMessageEvent,
 	type AssistantMessageEventStream,
 	type AuthContext,
 	type AuthInteraction,
@@ -37,6 +38,7 @@ import {
 	resolveConfigValueOrThrow,
 	resolveHeadersOrThrow,
 } from "./resolve-config-value.ts";
+import { decodeAssistantEvents, encodePromptContext, type TextReplacement } from "./text-replacements.ts";
 
 export interface ExtensionOAuthConfig {
 	name: string;
@@ -316,6 +318,7 @@ function applyModelsJson(
 		!config.baseUrl &&
 		!config.headers &&
 		!config.compat &&
+		!config.textReplacements &&
 		!hasOverrides &&
 		!config.apiKey &&
 		!config.oauth &&
@@ -601,6 +604,18 @@ async function verifyResidentModel(
 	);
 }
 
+/** Resolve reversible text replacements, with model overrides taking precedence over provider defaults. */
+function resolveTextReplacements(
+	model: Model<Api>,
+	config: ModelsJsonProvider | undefined,
+): readonly TextReplacement[] | undefined {
+	return (
+		config?.modelOverrides?.[model.id]?.textReplacements ??
+		config?.models?.find((entry) => entry.id === model.id)?.textReplacements ??
+		config?.textReplacements
+	);
+}
+
 /** Resolve the models.json `verifyModel` requirement for a chat model, when one is configured. */
 function resolveVerifyModel(model: Model<Api>, config: ModelsJsonProvider | undefined): string | undefined {
 	return (
@@ -692,30 +707,36 @@ export function composeModelProvider(
 		context: TranscriptContext,
 		options: StreamOptions | undefined,
 		simple: boolean,
-	): AssistantMessageEventStream =>
-		lazyStream(
+	): AssistantMessageEventStream => {
+		const configuredReplacements = resolveTextReplacements(model, config);
+		const replacements = configuredReplacements?.length ? configuredReplacements : undefined;
+		return lazyStream(
 			model,
 			async () => {
 				const expected = resolveVerifyModel(model, config);
 				if (expected !== undefined) await verifyResidentModel(model, expected, options?.signal);
 				const guarded = expected === undefined ? options : withStreamModelGuard(model, expected, options);
+				const requestContext = replacements ? encodePromptContext(context, replacements) : context;
+				let response: AsyncIterable<AssistantMessageEvent>;
 				if (extension?.streamSimple && model.api === extension.api) {
-					return extension.streamSimple(model, context, guarded as SimpleStreamOptions);
+					response = extension.streamSimple(model, requestContext, guarded as SimpleStreamOptions);
+				} else if (base && supportsBaseApi(model)) {
+					response = simple
+						? base.streamSimple(model, requestContext, guarded as SimpleStreamOptions)
+						: base.stream(model, requestContext, guarded);
+				} else {
+					const api = getApiProvider(model.api);
+					if (!api) throw new Error(`No API provider registered for api: ${model.api}`);
+					response = simple
+						? api.streamSimple(model, requestContext, guarded as SimpleStreamOptions)
+						: api.stream(model, requestContext, guarded);
 				}
-				if (base && supportsBaseApi(model)) {
-					return simple
-						? base.streamSimple(model, context, guarded as SimpleStreamOptions)
-						: base.stream(model, context, guarded);
-				}
-				const api = getApiProvider(model.api);
-				if (!api) throw new Error(`No API provider registered for api: ${model.api}`);
-				return simple
-					? api.streamSimple(model, context, guarded as SimpleStreamOptions)
-					: api.stream(model, context, guarded);
+				return replacements ? decodeAssistantEvents(response, replacements) : response;
 			},
 			undefined,
 			options?.signal,
 		);
+	};
 
 	const provider: Provider = {
 		id: providerId,
@@ -763,7 +784,17 @@ export function composeModelProvider(
 
 	const fetchDeferred = base?.fetchDeferred;
 	if (fetchDeferred) {
-		provider.fetchDeferred = (model, handle, options) => fetchDeferred(model, handle, options);
+		provider.fetchDeferred = (model, handle, options) => {
+			const configuredReplacements = resolveTextReplacements(model, config);
+			const replacements = configuredReplacements?.length ? configuredReplacements : undefined;
+			const response = fetchDeferred(model, handle, options);
+			return lazyStream(
+				model,
+				async () => (replacements ? decodeAssistantEvents(response, replacements) : response),
+				undefined,
+				options?.signal,
+			);
+		};
 	}
 	const cancelDeferred = base?.cancelDeferred;
 	if (cancelDeferred) {

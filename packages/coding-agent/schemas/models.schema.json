@@ -50,6 +50,29 @@
               },
               "description": "Request headers. Values resolve like apiKey."
             },
+            "textReplacements": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Literal text to hide from the model."
+                  },
+                  "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Safe placeholder sent to the model instead."
+                  }
+                }
+              },
+              "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
+            },
             "compat": {
               "$ref": "#/$defs/ProviderCompat",
               "description": "Provider and model compatibility overrides."
@@ -198,6 +221,29 @@
                       }
                     },
                     "description": "Request headers. Values resolve like apiKey."
+                  },
+                  "textReplacements": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "required": [
+                        "from",
+                        "to"
+                      ],
+                      "properties": {
+                        "from": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Literal text to hide from the model."
+                        },
+                        "to": {
+                          "type": "string",
+                          "minLength": 1,
+                          "description": "Safe placeholder sent to the model instead."
+                        }
+                      }
+                    },
+                    "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
                   },
                   "compat": {
                     "$ref": "#/$defs/ProviderCompat",
@@ -380,6 +426,29 @@
                         }
                       },
                       "description": "Request headers. Values resolve like apiKey."
+                    },
+                    "textReplacements": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Literal text to hide from the model."
+                          },
+                          "to": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Safe placeholder sent to the model instead."
+                          }
+                        }
+                      },
+                      "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
                     },
                     "compat": {
                       "$ref": "#/$defs/ProviderCompat",

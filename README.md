@@ -35,6 +35,35 @@ The footer shows the session's token usage and context state on the status line.
 
 The `$` cost is computed from the model's per-million-token rates, so it stays absent (no `$`) for local models unless you give them a cost. To track energy or hardware cost for a local model, set its `cost` in `~/.pi/agent/models.json`; for example `{ "input": 1, "output": 3, "cacheRead": 0.1, "cacheWrite": 0.5 }` sets rates in dollars per million tokens, with an optional `tiers` array for cheaper rates above an `inputTokensAbove` threshold. See [packages/coding-agent/docs/models.md](packages/coding-agent/docs/models.md) for the full schema.
 
+## Safe text replacements
+
+Pi Crystal can replace literal text with safe placeholders whenever a prompt is sent to a model. This is useful when source files contain raw chat-template tokens: the model sees placeholders in the system prompt, message history, tool results, and tool declarations, while the session and terminal continue to show the original text. Set `textReplacements` on a model in `~/.pi/agent/models.json`:
+
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://localhost:5000/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [
+        {
+          "id": "local-model",
+          "textReplacements": [
+            { "from": "<thinking>", "to": "#_#thinking#_#" },
+            { "from": "</thinking>", "to": "#_#/thinking#_#" }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+Streamed reasoning, content, and tool arguments are decoded before display and execution. A model writing or editing `#_#thinking#_#` therefore saves `<thinking>` to the file. Incomplete placeholders are held until enough streamed text arrives to identify them. Provider-native raw continuation tokens remain opaque so prefill continuation keeps its exact parser state.
+
+Rules can also be set at provider level as a default. A model's rules replace provider rules, and `modelOverrides` replaces the model's rules; an empty array disables inherited rules. Matches are literal and non-recursive, with the longest match winning at a given position. Duplicate originals or placeholders in one rule set are rejected because they would make restoration ambiguous. See [packages/coding-agent/docs/models.md](packages/coding-agent/docs/models.md#safe-text-replacements-pi-crystal) for more details.
+
 ## Framing and providers
 
 The default system prompt is a factual reference: a tool inventory and the documentation locations. The effective system prompt and skill set are saved with each session and restored verbatim on resume, so the model's prefill cache survives edits to `APPEND_SYSTEM.md`; pass `--update-system-prompt` to force a rebuild from current files. `/update [all|system-prompt|skills]` reloads the prompt and/or skills from current files, and `/system-prompt` shows, sets, or clears it. Compaction and summary prompts use neutral direction labels (INCOMING/OUTGOING/TOOL). The `incomingMessagePrefix` setting prepends text to each user message when it is sent to the model; the session file keeps the typed text.

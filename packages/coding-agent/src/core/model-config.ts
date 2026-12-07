@@ -37,6 +37,14 @@ const SamplingParamsFieldSchema = Type.Record(Type.String(), Type.Unknown(), {
 const HeadersSchema = Type.Record(Type.String(), Type.String(), {
 	description: "Request headers. Values resolve like apiKey.",
 });
+const TextReplacementSchema = Type.Object({
+	from: Type.String({ minLength: 1, description: "Literal text to hide from the model." }),
+	to: Type.String({ minLength: 1, description: "Safe placeholder sent to the model instead." }),
+});
+const TextReplacementsSchema = Type.Array(TextReplacementSchema, {
+	description:
+		"Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules.",
+});
 
 /** Model fields shared by models entries and modelOverrides entries. Defaults apply only to models entries. */
 const ModelFieldDescriptions = {
@@ -69,6 +77,7 @@ const ModelDefinitionSchema = Type.Object({
 	samplingParams: Type.Optional(SamplingParamsFieldSchema),
 	samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
 	headers: Type.Optional(HeadersSchema),
+	textReplacements: Type.Optional(TextReplacementsSchema),
 	compat: Type.Optional(ProviderCompatSchema),
 });
 
@@ -88,6 +97,7 @@ const ModelOverrideSchema = Type.Object({
 	samplingParams: Type.Optional(SamplingParamsFieldSchema),
 	samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
 	headers: Type.Optional(HeadersSchema),
+	textReplacements: Type.Optional(TextReplacementsSchema),
 	compat: Type.Optional(ProviderCompatSchema),
 });
 
@@ -111,6 +121,7 @@ const ProviderConfigSchema = Type.Object({
 	),
 	oauth: Type.Optional(Type.Literal("radius", { description: "OAuth login flow. Requires baseUrl." })),
 	headers: Type.Optional(HeadersSchema),
+	textReplacements: Type.Optional(TextReplacementsSchema),
 	compat: Type.Optional(ProviderCompatSchema),
 	authHeader: Type.Optional(
 		Type.Boolean({ default: false, description: "Whether to send the resolved API key as Authorization: Bearer." }),
@@ -137,6 +148,7 @@ export const ModelsJsonSchemas = {
 
 const validateModelsConfig = Compile(ModelsConfigSchema);
 
+export type ModelsJsonTextReplacement = Static<typeof TextReplacementSchema>;
 export type ModelsJsonModel = Static<typeof ModelDefinitionSchema>;
 export type ModelsJsonModelOverride = Static<typeof ModelOverrideSchema>;
 export type ModelsJsonProvider = Static<typeof ProviderConfigSchema>;
@@ -158,6 +170,62 @@ function deepFreeze<T>(value: T): T {
 	if (typeof value !== "object" || value === null || Object.isFrozen(value)) return value;
 	for (const child of Object.values(value)) deepFreeze(child);
 	return Object.freeze(value);
+}
+
+function textReplacementErrors(
+	providerId: string,
+	owner: string,
+	rules: readonly ModelsJsonTextReplacement[] | undefined,
+): string[] {
+	if (!rules) return [];
+	const originals = new Map<string, string>();
+	const placeholders = new Map<string, string>();
+	const errors: string[] = [];
+	for (const rule of rules) {
+		const previousPlaceholder = originals.get(rule.from);
+		if (previousPlaceholder !== undefined) {
+			errors.push(
+				`providers.${providerId}.${owner}: original text ${JSON.stringify(rule.from)} has more than one replacement`,
+			);
+		} else {
+			originals.set(rule.from, rule.to);
+		}
+		const previousOriginal = placeholders.get(rule.to);
+		if (previousOriginal !== undefined) {
+			errors.push(
+				`providers.${providerId}.${owner}: placeholder ${JSON.stringify(rule.to)} restores more than one original text`,
+			);
+		} else {
+			placeholders.set(rule.to, rule.from);
+		}
+	}
+	return errors;
+}
+
+function validateTextReplacementUniqueness(providers: Record<string, ModelsJsonProvider>): string[] {
+	const errors: string[] = [];
+	for (const [providerId, provider] of Object.entries(providers)) {
+		errors.push(...textReplacementErrors(providerId, "textReplacements", provider.textReplacements));
+		for (const model of provider.models ?? []) {
+			errors.push(
+				...textReplacementErrors(
+					providerId,
+					`models[${JSON.stringify(model.id)}].textReplacements`,
+					model.textReplacements,
+				),
+			);
+		}
+		for (const [modelId, override] of Object.entries(provider.modelOverrides ?? {})) {
+			errors.push(
+				...textReplacementErrors(
+					providerId,
+					`modelOverrides[${JSON.stringify(modelId)}].textReplacements`,
+					override.textReplacements,
+				),
+			);
+		}
+	}
+	return errors;
 }
 
 /** One immutable load of models.json. */
@@ -201,6 +269,14 @@ export class ModelConfig {
 					.map((error) => `  - ${formatValidationPath(error)}: ${error.message}`)
 					.join("\n") || "Unknown schema error";
 			return new ModelConfig(new Map(), `Invalid models.json schema:\n${errors}\n\nFile: ${path}`);
+		}
+
+		const replacementErrors = validateTextReplacementUniqueness(parsed.providers);
+		if (replacementErrors.length > 0) {
+			return new ModelConfig(
+				new Map(),
+				`Invalid models.json replacement rules:\n${replacementErrors.map((error) => `  - ${error}`).join("\n")}\n\nFile: ${path}`,
+			);
 		}
 
 		const providers = new Map<string, ModelsJsonProvider>();

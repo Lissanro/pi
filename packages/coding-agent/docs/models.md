@@ -155,6 +155,39 @@ Compatibility settings should describe verified differences in the endpoint's re
 
 For an endpoint that echoes `return_prefill` byte-identically (llama.cpp servers with continuation support do), set `compat.supportsPrefillContinuation: true` to resume interrupted assistant output automatically on `/continue` and retries. Leave it unset for ordinary gateways: an interrupted response is regenerated from the last complete boundary instead of requiring the endpoint to echo partial reasoning.
 
+<a id="safe-text-replacements-pi-crystal"></a>
+
+### Safe text replacements (Pi Crystal)
+
+Use `textReplacements` when literal text in a prompt would be unsafe for the model to see, such as raw chat-template tokens in source files returned by `read` or `bash`. Each rule maps an original string to a distinctive placeholder:
+
+```json
+{
+  "providers": {
+    "local": {
+      "baseUrl": "http://localhost:5000/v1",
+      "api": "openai-completions",
+      "apiKey": "local",
+      "models": [
+        {
+          "id": "local-model",
+          "textReplacements": [
+            { "from": "<thinking>", "to": "#_#thinking#_#" },
+            { "from": "</thinking>", "to": "#_#/thinking#_#" }
+          ]
+        }
+      ]
+    }
+  }
+}
+```
+
+Before every request, Pi replaces matching text in the system prompt, message history, reasoning and content blocks, tool results, tool-call arguments, and tool declarations. The stored session keeps its original text. The replacement is a single non-recursive pass: inserted placeholders are not matched again by another rule, and the longest match wins when rules overlap.
+
+The response decoder restores placeholders in streamed reasoning, content, and tool-call arguments before the terminal or tools receive them. A `write` or `edit` call containing `#_#thinking#_#` saves `<thinking>`. Split placeholders are buffered across deltas, so the visible stream normally shows only decoded text; an unmatched prefix is emitted literally when its block ends. Tool arguments are decoded with JSON escaping preserved, so restoration does not invalidate a streamed call. Provider-native raw tool-call tokens stay unchanged as opaque continuation state.
+
+Provider-level `textReplacements` supplies defaults for every chat model in that provider. A model definition's array replaces the provider array, and `modelOverrides.<model-id>.textReplacements` replaces both. An empty array disables inherited rules for that model. Original values and placeholders must each be unique within one array; ambiguous mappings fail configuration loading instead of risking incorrect file content.
+
 <a id="use-classifier-models"></a>
 
 ## Use decision models

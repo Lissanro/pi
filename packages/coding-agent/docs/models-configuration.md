@@ -18,6 +18,9 @@ Each key under `providers` is a provider ID. A built-in provider ID changes that
 | `api` | string |  | API for the provider's models, such as "openai-completions", "openai-responses", "anthropic-messages", or "google-generative-ai". |
 | `oauth` | `"radius"` |  | OAuth login flow. Requires baseUrl. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `textReplacements` | `object[]` |  | Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules. |
+| `textReplacements[].from` | string |  | Required. Literal text to hide from the model. |
+| `textReplacements[].to` | string |  | Required. Safe placeholder sent to the model instead. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 | `authHeader` | boolean | `false` | Whether to send the resolved API key as Authorization: Bearer. |
 | `models` | [`object[]`](#models) |  |  |
@@ -56,6 +59,9 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `textReplacements` | `object[]` |  | Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules. |
+| `textReplacements[].from` | string |  | Required. Literal text to hide from the model. |
+| `textReplacements[].to` | string |  | Required. Safe placeholder sent to the model instead. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 
 ## Model overrides
@@ -88,6 +94,9 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
+| `textReplacements` | `object[]` |  | Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules. |
+| `textReplacements[].from` | string |  | Required. Literal text to hide from the model. |
+| `textReplacements[].to` | string |  | Required. Safe placeholder sent to the model instead. |
 | `compat` | [object](#compatibility) |  | Provider and model compatibility overrides. |
 
 ## Input limits
