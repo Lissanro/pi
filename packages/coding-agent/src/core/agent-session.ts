@@ -15,6 +15,7 @@
 
 import { readFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import {
 	type AfterToolCallContext,
 	type AfterToolCallResult,
@@ -320,6 +321,44 @@ function getMessageTextContent(message: AgentMessage): string | undefined {
 		}
 	}
 	return text.trim() || undefined;
+}
+
+/** Compare editable content, excluding raw tool tokens that the edit XML does not expose. */
+function editableContentUnchanged(
+	original: UserMessage["content"] | AssistantMessage["content"],
+	replacement: UserMessage["content"] | AssistantMessage["content"],
+): boolean {
+	const originalBlocks = typeof original === "string" ? [{ type: "text", text: original } as TextContent] : original;
+	const replacementBlocks =
+		typeof replacement === "string" ? [{ type: "text", text: replacement } as TextContent] : replacement;
+	if (originalBlocks.length !== replacementBlocks.length) return false;
+	for (let i = 0; i < originalBlocks.length; i++) {
+		const originalBlock = originalBlocks[i];
+		const replacementBlock = replacementBlocks[i];
+		if (originalBlock.type !== replacementBlock.type) return false;
+		if (originalBlock.type === "toolCall" && replacementBlock.type === "toolCall") {
+			const { raw: _originalRaw, ...originalEditable } = originalBlock;
+			const { raw: _replacementRaw, ...replacementEditable } = replacementBlock;
+			if (!isDeepStrictEqual(originalEditable, replacementEditable)) return false;
+		} else if (!isDeepStrictEqual(originalBlock, replacementBlock)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+/** Whether an edit reconstructs the same editable message, ignoring non-editable metadata. */
+function editableMessageUnchanged(original: AgentMessage, replacement: Message): boolean {
+	if (original.role === "user" && replacement.role === "user") {
+		return editableContentUnchanged(original.content, replacement.content);
+	}
+	if (original.role === "assistant" && replacement.role === "assistant") {
+		return (
+			original.stopReason === replacement.stopReason &&
+			editableContentUnchanged(original.content, replacement.content)
+		);
+	}
+	return false;
 }
 
 export interface AgentSessionConfig {
@@ -2665,23 +2704,31 @@ export class AgentSession {
 	 * Apply message edits encoded in `<pi_edit>` and `<pi_swipe>` XML blocks.
 	 *
 	 * `<pi_edit>` positive ids replace existing messages counting from the
-	 * latest message (0 = latest), except id 0 on the latest editable message:
-	 * that edit is appended as a NEW swipe version (a fresh child of the
-	 * message's parent), keeping the original version intact as the previous
-	 * swipe. Negative ids append new messages in descending id order.
+	 * latest message (0 = latest), except a changed id 0 on the latest editable
+	 * message: that edit is appended as a NEW swipe version (a fresh child of
+	 * the message's parent), keeping the original version intact as the previous
+	 * swipe. Identical blocks are accepted without replacements or new versions.
+	 * Negative ids append new messages in descending id order.
 	 *
 	 * `<pi_swipe>` blocks edit existing swipe versions in place (matched by
 	 * their entry timestamp); they never create a version and never change a
 	 * version's position.
 	 *
 	 * Does not run the agent. Returns the number of messages edited in place,
-	 * added, versioned (new swipes), and swipe-edited in place.
+	 * added, versioned (new swipes), and swipe-edited in place. The optional
+	 * unchanged count reports accepted blocks that required no mutation.
 	 *
 	 * @throws Error if the session is streaming/compacting. An invalid target
 	 * or another block application failure throws MessageEditApplyError with
 	 * the original source blocks that did not apply.
 	 */
-	applyMessageEdits(text: string): { edited: number; added: number; versioned: number; swiped: number } {
+	applyMessageEdits(text: string): {
+		edited: number;
+		added: number;
+		versioned: number;
+		swiped: number;
+		unchanged?: number;
+	} {
 		if (this.isStreaming) {
 			throw new Error("Cannot edit messages while the agent is running.");
 		}
@@ -2698,6 +2745,7 @@ export class AgentSession {
 		edits.sort((a, b) => b.block.id - a.block.id);
 		const appliedOrders = new Set<number>();
 		const sourceBlocks = [...edits, ...swipes].sort((a, b) => a.order - b.order);
+		let unchanged = 0;
 		try {
 			const editableEntries = this.getEditableMessageEntries();
 			const replacements: Array<{ entryId: string; message: Message }> = [];
@@ -2737,6 +2785,14 @@ export class AgentSession {
 							(baseAssistant as AssistantMessage | undefined)?.stopReason,
 						);
 					}
+					if (
+						editableMessageUnchanged(target.message, replacement) &&
+						this._toolResultEditsUnchanged(block, target.entryId)
+					) {
+						appliedOrders.add(order);
+						unchanged++;
+						continue;
+					}
 					replacements.push({ entryId: target.entryId, message: replacement });
 					// Tool results edited with the message are replaced in place too.
 					this._collectResultEdits(block, target.entryId, resultReplacements);
@@ -2757,9 +2813,13 @@ export class AgentSession {
 			// so snapshot entry ids of replacement targets stay valid.
 			let versioned = 0;
 			for (const { block, order, target } of versionTargets) {
-				this._appendEditAsNewSwipeVersion(block, target);
+				const changed = this._appendEditAsNewSwipeVersion(block, target);
 				appliedOrders.add(order);
-				versioned++;
+				if (changed) {
+					versioned++;
+				} else {
+					unchanged++;
+				}
 			}
 
 			if (replacements.length > 0 || resultReplacements.length > 0) {
@@ -2778,15 +2838,25 @@ export class AgentSession {
 
 			let swiped = 0;
 			for (const { block, order } of swipes) {
-				this._applySwipeEdit(block);
+				const changed = this._applySwipeEdit(block);
 				appliedOrders.add(order);
-				swiped++;
+				if (changed) {
+					swiped++;
+				} else {
+					unchanged++;
+				}
 			}
 
 			const sessionContext = this.sessionManager.buildSessionContext();
 			this.agent.state.messages = sessionContext.messages;
 
-			return { edited: replacements.length, added: newMessages.length, versioned, swiped };
+			return {
+				edited: replacements.length,
+				added: newMessages.length,
+				versioned,
+				swiped,
+				...(unchanged > 0 ? { unchanged } : {}),
+			};
 		} catch (error: unknown) {
 			this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
 			const unappliedText = sourceBlocks
@@ -2853,28 +2923,45 @@ export class AgentSession {
 		return results;
 	}
 
+	/** Whether every tool result carried by an edit block is already identical. */
+	private _toolResultEditsUnchanged(block: ParsedEditBlock | ParsedSwipeBlock, entryId: string): boolean {
+		const overrides = block.toolResults;
+		if (!overrides || overrides.length === 0) return true;
+		const existing = this._toolResultsForEntry(entryId);
+		for (const override of overrides) {
+			const original = existing.get(override.id);
+			if (!original || original.isError !== override.isError) return false;
+			if (!isDeepStrictEqual(original.content, override.content)) return false;
+		}
+		return true;
+	}
+
 	/**
 	 * Append a `<pi_edit id="0">` block as a new swipe version of the latest
 	 * editable message: the session branches at the message's parent (the
 	 * swipe-group anchor) and the edited message is appended as a fresh child,
 	 * so it becomes the latest version and the original stays as the previous
 	 * one. When the latest message is the session root (no parent to anchor
-	 * a group at), the edit replaces it in place instead.
+	 * a group at), the edit replaces it in place instead. Returns false when
+	 * the editable message and its tool results were already identical.
 	 */
 	private _appendEditAsNewSwipeVersion(
 		block: ParsedEditBlock,
 		target: { entryId: string; message: AgentMessage },
-	): void {
+	): boolean {
 		const targetEntry = this.sessionManager.getEntry(target.entryId);
 		const baseAssistant = target.message.role === "assistant" ? (target.message as AssistantMessage) : undefined;
 		const message = editBlockToMessage(block, baseAssistant);
 		if (message.role === "assistant") {
 			message.stopReason = this._editedAssistantStopReason(block, [], baseAssistant?.stopReason);
 		}
+		if (editableMessageUnchanged(target.message, message) && this._toolResultEditsUnchanged(block, target.entryId)) {
+			return false;
+		}
 		if (!targetEntry || targetEntry.parentId === null) {
 			// No anchor for a swipe group: replace in place.
 			this.sessionManager.replaceMessages([{ entryId: target.entryId, message }]);
-			return;
+			return true;
 		}
 		// Entries that followed the target on the current branch are attached to
 		// the original version. A new swipe version gets its own copies so the
@@ -2957,6 +3044,7 @@ export class AgentSession {
 				timestamp: Date.now(),
 			});
 		}
+		return true;
 	}
 
 	/**
@@ -3018,8 +3106,9 @@ export class AgentSession {
 	 * version. The version is matched by its entry timestamp within the
 	 * current swipe group (any version, not only the current one). When the
 	 * target is not the current version, the session first navigates to it.
+	 * Returns false when the editable version was already identical.
 	 */
-	private _applySwipeEdit(block: ParsedSwipeBlock): void {
+	private _applySwipeEdit(block: ParsedSwipeBlock): boolean {
 		const group = this.getSwipeGroup();
 		const index = group?.versions.findIndex((entry) => entry.timestamp === block.timestamp) ?? -1;
 		if (!group || index < 0) {
@@ -3038,10 +3127,17 @@ export class AgentSession {
 				baseAssistant?.stopReason,
 			);
 		}
+		if (
+			editableMessageUnchanged(versionEntry.message, message) &&
+			this._toolResultEditsUnchanged(block, versionEntry.id)
+		) {
+			return false;
+		}
 		const replacements: Array<{ entryId: string; message: Message }> = [{ entryId: versionEntry.id, message }];
 		// Tool results edited with the version are replaced in place too.
 		this._collectResultEdits(block, versionEntry.id, replacements);
 		this.sessionManager.replaceMessages(replacements);
+		return true;
 	}
 
 	/**

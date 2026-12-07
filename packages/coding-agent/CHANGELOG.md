@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Fixed identical `/edit` submissions creating duplicate swipes. Byte-equivalent editable messages and tool results are now consumed as successful unchanged blocks without replacements or new versions, including within multi-message edits and partial failures
 - Fixed `/edit` returning "No edits to apply" when message text contained `<|` or an unterminated tag-like sequence. Parsing now recognizes only complete known `pi_*` tags and accepts closing tags only at their section end or before a context-valid opening tag, preserving invalid closing sequences and malformed structured blocks as literal text
 - Fixed `/continue` after a failed prefill echo regenerating and permanently deleting the restored partial. Restoration now updates the message's session-entry mapping so a later attempt uses prefill continuation again, capture failure is fatal without changing the transcript, echo mismatches are non-retryable, and every regeneration fallback keeps the original recoverable as a swipe or soft deletion
 - Fixed message edit drafts being erased when an edit could not apply: invalid targets, malformed edit blocks, and edits rejected during streaming or compaction stay in the input for correction, and a partially successful multi-block edit keeps only the blocks that did not apply

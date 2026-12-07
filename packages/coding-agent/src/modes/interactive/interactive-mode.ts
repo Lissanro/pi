@@ -7682,8 +7682,9 @@ export class InteractiveMode {
 	 * `<pi_tool_result>` sections, so the message and its results are edited
 	 * as one unit. Harness messages are skipped and do not count.
 	 *
-	 * `/edit` blocks (<pi_edit>) create a new swipe version when applied to the
-	 * latest message. The unquoted `swipe` subcommand instead populates
+	 * Changed `/edit` blocks (<pi_edit>) create a new swipe version when applied
+	 * to the latest message; identical blocks are accepted without a new version.
+	 * The unquoted `swipe` subcommand instead populates
 	 * <pi_swipe> blocks, which edit versions in place: `/edit swipe` for the
 	 * current swipe, `/edit swipe N[,a-b,-K]` for selected versions.
 	 */
@@ -7762,13 +7763,19 @@ export class InteractiveMode {
 
 	/**
 	 * Apply `<pi_edit>` / `<pi_swipe>` XML blocks from the editor and refresh
-	 * the chat. The editor text is cleared only when edits are actually
-	 * applied; on failure the text is left so the user can fix it.
+	 * the chat. The editor text is cleared when edits apply or unchanged
+	 * blocks are accepted; on failure the text is left for correction.
 	 */
 	private async handleApplyMessageEdits(text: string): Promise<void> {
 		try {
 			const result = this.session.applyMessageEdits(text);
-			if (result.edited === 0 && result.added === 0 && result.versioned === 0 && result.swiped === 0) {
+			if (
+				result.edited === 0 &&
+				result.added === 0 &&
+				result.versioned === 0 &&
+				result.swiped === 0 &&
+				(result.unchanged ?? 0) === 0
+			) {
 				this.showStatus("No edits to apply");
 				this.editor.setText(text);
 				return;
@@ -7781,6 +7788,10 @@ export class InteractiveMode {
 			if (result.added > 0) parts.push(`added ${result.added} message${result.added === 1 ? "" : "s"}`);
 			if (result.versioned > 0) parts.push(`created ${result.versioned} swipe${result.versioned === 1 ? "" : "s"}`);
 			if (result.swiped > 0) parts.push(`swipe-edited ${result.swiped}`);
+			const unchanged = result.unchanged ?? 0;
+			if (unchanged > 0) {
+				parts.push(`unchanged ${unchanged} message${unchanged === 1 ? "" : "s"}`);
+			}
 			this.showStatus(parts.join(", "));
 		} catch (error: unknown) {
 			this.showError(error instanceof Error ? error.message : String(error));

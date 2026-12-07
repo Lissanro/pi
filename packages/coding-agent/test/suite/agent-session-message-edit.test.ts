@@ -956,7 +956,7 @@ describe("AgentSession.applyMessageEdits", () => {
 		harness.session.agent.state.messages = harness.session.sessionManager.buildSessionContext().messages;
 
 		harness.session.applyMessageEdits(
-			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="read">{"path":"/foo"}</pi_tool_call></pi_edit>',
+			'<pi_edit id="0" role="assistant"><pi_content>edited</pi_content><pi_tool_call id="tc1" name="read">{"path":"/foo"}</pi_tool_call></pi_edit>',
 		);
 
 		// The new swipe version keeps its own copy of the tool result.

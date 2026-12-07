@@ -7,6 +7,7 @@ interface EditResult {
 	added: number;
 	versioned: number;
 	swiped: number;
+	unchanged?: number;
 }
 
 interface MessageEditContext {
@@ -82,6 +83,17 @@ describe("InteractiveMode message edit drafts", () => {
 		expect(context.showError).toHaveBeenCalledWith("stale swipe");
 		expect(context.chatContainer.clear).toHaveBeenCalled();
 		expect(context.renderInitialMessages).toHaveBeenCalled();
+	});
+
+	it("clears the draft for a successfully consumed unchanged edit", async () => {
+		const text = '<pi_edit id="0" role="assistant">same</pi_edit>';
+		const context = createContext(() => ({ edited: 0, added: 0, versioned: 0, swiped: 0, unchanged: 1 }));
+
+		await prototype.handleApplyMessageEdits.call(context, text);
+
+		expect(context.editor.setText).toHaveBeenCalledWith("");
+		expect(context.showStatus).toHaveBeenCalledWith("unchanged 1 message");
+		expect(context.showError).not.toHaveBeenCalled();
 	});
 
 	it("clears the draft after a successful edit", async () => {
