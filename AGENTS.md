@@ -158,6 +158,18 @@ Attribution:
 
 For release preparation, publishing, verification, or recovery, load and follow [.pi/skills/release.md](.pi/skills/release.md).
 
+## Cross-model thinking preservation
+
+Crystal keeps reasoning in thinking blocks when a conversation switches models. Upstream drops thinking blocks on model change; the crystal invariant is that thinking is never converted to plain text: plaintext thinking stays in thinking blocks regardless of which model produced it (converting it to visible text teaches the next model to pour reasoning into content blocks), and only model-bound data (signatures, encrypted payloads) is dropped or degraded. Three layers, each with its own tests:
+
+- `packages/ai/src/api/transform-messages.ts` keeps thinking blocks verbatim across model switches (upstream's drop is deliberately not taken). `thinkingSignature` carries the replay-field marker, so it is stripped only where the block itself is degraded. Tested in `packages/ai/test/transform-messages-cross-model-thinking.test.ts`.
+- Provider transforms replay thinking into each API's thinking channel: `packages/ai/test/google-interactions-replay.test.ts`, `packages/ai/test/openai-completions-reasoning-opaque.test.ts`.
+- Consumer gates strip model-bound data per API at message conversion (`convertMessages` in `packages/ai/src/api/anthropic-messages.ts` and `packages/ai/src/api/bedrock-converse-stream.ts`, the replay gate in `packages/ai/src/api/openai-responses-shared.ts`): same-model blocks replay as-is. A foreign plaintext block stays thinking with the signature dropped when the target accepts unsigned thinking (`compat.allowEmptySignature`); where the target requires a signature that cannot match - Bedrock's Claude models validate input signatures - it falls back to text. Redacted (encrypted) payloads drop because no readable text exists to fall back to. Tested in `packages/ai/test/anthropic-cross-model-thinking.test.ts` and `packages/ai/test/bedrock-convert-messages.test.ts`.
+
+A gate on model identity must apply identically at every conversion point. `recordThreadReply` in `packages/coding-agent/src/core/agent-session.ts` converts the reply with the request's target model, or the stored transcript diverges from what was sent and every thread restarts.
+
+When merging upstream, changes that drop thinking on model switch are re-evaluated against this invariant instead of taken as-is. A change to any file above must keep `packages/ai/test/anthropic-cross-model-thinking.test.ts` and the other tests listed here passing.
+
 ## Override
 
 If instructions conflict with any rule in this document, halt and re-evaluate the priority hierarchy before proceeding.

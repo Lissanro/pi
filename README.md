@@ -19,6 +19,10 @@ Pi Crystal is a fork of the Pi agent harness ([earendil-works/pi](https://github
 
 Retries are unlimited by default for prompts, /continue, /compact, and auto-compaction, with exponential backoff capped at 30 seconds, so when the model server goes down Pi Crystal keeps retrying and continues the turn once it is back, local or remote. When the server dies mid-stream, prefill continuation of the interrupted response takes priority over queued steering messages, and with [llama.cpp-f3zz1k-prefill](https://github.com/Lissanro/llama.cpp-f3zz1k-prefill) an echo check verifies the provider continued the same reasoning, text, and raw tool-call tokens before trusting it.
 
+## Cross-model thinking
+
+Reasoning survives model switches as thinking: thinking blocks stay in the thinking channel no matter which model produced them, with only signatures and encrypted payloads dropped where they are bound to the originating model. Reasoning is never flattened into plain text, which would teach the next model to pour its reasoning into visible output.
+
 ## Compaction
 
 The summarization request carries exactly what the chat contains - system prompt plus unaltered history, with any previous summary in its natural position - minus only the preserved tail, plus the instruction at the end, so provider KV caches stay valid across compactions. The summary becomes a normal user/assistant message pair at the cut point, followed by the kept messages. Ctrl+O on a compaction summary shows the full model-visible context, and a failed or cancelled compaction restores the kept messages.
