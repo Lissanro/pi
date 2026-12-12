@@ -182,111 +182,69 @@ describe("builtin providers", () => {
 	it.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")(
 		"enables mid-conversation system messages only for verified models",
 		() => {
-		const models = builtinModels();
-		const supported = [
-			["moonshotai", "kimi-k2.6"],
-			["moonshotai", "kimi-k2.7-code"],
-			["moonshotai", "kimi-k2.7-code-highspeed"],
-			["moonshotai", "kimi-k3"],
-			["moonshotai-cn", "kimi-k2.6"],
-			["moonshotai-cn", "kimi-k2.7-code"],
-			["moonshotai-cn", "kimi-k2.7-code-highspeed"],
-			["moonshotai-cn", "kimi-k3"],
-			["fireworks", "accounts/fireworks/models/kimi-k3"],
-			["fireworks", "accounts/fireworks/routers/kimi-k3-fast"],
-			["openai", "gpt-5.4"],
-			["openai", "gpt-5.5"],
-			["openai", "gpt-6-astra"],
-			["openai-codex", "gpt-5.6-sol"],
-			["anthropic", "claude-opus-5"],
-			["opencode", "gpt-5.4"],
-			["opencode", "gpt-5.6-terra"],
-			["opencode-go", "gpt-5.6-luna"],
-			["opencode", "claude-opus-4-8"],
-			["opencode", "claude-opus-5"],
-			["opencode", "kimi-k3"],
-			["opencode-go", "kimi-k3"],
-			["github-copilot", "gpt-6.1-terra"],
-			["github-copilot", "claude-opus-5.5"],
-			["github-copilot", "claude-opus-4.8"],
-			// #12316
-			["github-copilot", "gpt-5.3-codex"],
-			["github-copilot", "mai-code-2-flash"],
-			// #12658
-			["deepseek", "deepseek-flash"],
-			["openrouter", "openai/gpt-5.6-terra"],
-		] as const;
-		const unsupported = [
-			["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash"],
-			["openai", "gpt-4.1"],
-			["openai", "gpt-5.2"],
-			["anthropic", "claude-sonnet-4-6"],
-			["google", "gemini-2.5-pro"],
-			["opencode", "gpt-5.2"],
-			["opencode", "claude-sonnet-4-6"],
-			["github-copilot", "claude-sonnet-4.6"],
-			["github-copilot", "grok-4.7"],
-			// #12658
-			["deepseek", "deepseek-v4-pro"],
-			["openrouter", "anthropic/claude-opus-5"],
-			["openrouter", "moonshotai/kimi-k3"],
-			["openrouter", "openai/gpt-5.6-terra:batch"],
-		] as const;
-		for (const [provider, modelId] of supported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-				true,
-			);
-		}
-		for (const [provider, modelId] of unsupported) {
-			expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
-				"compat.supportsMidConvoSystemMessages",
-			);
-		}
-	});
-
-	it("routes proxied tool changes through verified transports only", () => {
-		const models = builtinModels();
-		for (const [provider, modelId] of [
-			["opencode", "gpt-5.6-terra"],
-			["github-copilot", "gpt-6.1-terra"],
-		] as const) {
-			// Proxies pass `additional_tools` through to OpenAI but are not verified for tool search.
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
-				supportsAdditionalTools: true,
-			});
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-				"supportsToolSearch",
-			);
-		}
-		// OpenCode rejects `tool_addition`/`tool_removal` blocks; Copilot passes them through (#12316).
-		expect(models.getModel("opencode", "claude-opus-5")?.compat).not.toHaveProperty("supportsMidConvoToolChanges");
-		for (const [provider, modelId] of [
-			["anthropic", "claude-opus-5"],
-			["github-copilot", "claude-opus-5.5"],
-		] as const) {
-			expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).toMatchObject({
-				supportsMidConvoToolChanges: true,
-			});
-		}
-		// Kimi-style tool-bearing system messages survive Moonshot and OpenCode.
-		for (const provider of ["moonshotai", "moonshotai-cn", "opencode", "opencode-go"] as const) {
-			expect(models.getModel(provider, "kimi-k3")?.compat, provider).toMatchObject({
-				supportsMidConvoToolAdditions: true,
-			});
-		}
-		for (const provider of ["moonshotai", "moonshotai-cn"] as const) {
-			for (const modelId of ["kimi-k2.6", "kimi-k2.7-code", "kimi-k2.7-code-highspeed"] as const) {
-				expect(models.getModel(provider, modelId)?.compat, `${provider}/${modelId}`).not.toHaveProperty(
-					"supportsMidConvoToolAdditions",
+			const models = builtinModels();
+			const supported = [
+				["moonshotai", "kimi-k2.6"],
+				["moonshotai", "kimi-k2.7-code"],
+				["moonshotai", "kimi-k2.7-code-highspeed"],
+				["moonshotai", "kimi-k3"],
+				["moonshotai-cn", "kimi-k2.6"],
+				["moonshotai-cn", "kimi-k2.7-code"],
+				["moonshotai-cn", "kimi-k2.7-code-highspeed"],
+				["moonshotai-cn", "kimi-k3"],
+				["fireworks", "accounts/fireworks/models/kimi-k3"],
+				["fireworks", "accounts/fireworks/routers/kimi-k3-fast"],
+				["openai", "gpt-5.4"],
+				["openai", "gpt-5.5"],
+				["openai", "gpt-6-astra"],
+				["openai-codex", "gpt-5.6-sol"],
+				["anthropic", "claude-opus-5"],
+				["opencode", "gpt-5.4"],
+				["opencode", "gpt-5.6-terra"],
+				["opencode-go", "gpt-5.6-luna"],
+				["opencode", "claude-opus-4-8"],
+				["opencode", "claude-opus-5"],
+				["opencode", "kimi-k3"],
+				["opencode-go", "kimi-k3"],
+				["github-copilot", "gpt-6.1-terra"],
+				["github-copilot", "claude-opus-5.5"],
+				["github-copilot", "claude-opus-4.8"],
+				// #12316
+				["github-copilot", "gpt-5.3-codex"],
+				["github-copilot", "mai-code-2-flash"],
+				// #12658
+				["deepseek", "deepseek-flash"],
+				["openrouter", "openai/gpt-5.6-terra"],
+			] as const;
+			const unsupported = [
+				["fireworks", "accounts/fireworks/models/deepseek-v4p1-flash"],
+				["openai", "gpt-4.1"],
+				["openai", "gpt-5.2"],
+				["anthropic", "claude-sonnet-4-6"],
+				["google", "gemini-2.5-pro"],
+				["opencode", "gpt-5.2"],
+				["opencode", "claude-sonnet-4-6"],
+				["github-copilot", "claude-sonnet-4.6"],
+				["github-copilot", "grok-4.7"],
+				// #12658
+				["deepseek", "deepseek-v4-pro"],
+				["openrouter", "anthropic/claude-opus-5"],
+				["openrouter", "moonshotai/kimi-k3"],
+				["openrouter", "openai/gpt-5.6-terra:batch"],
+			] as const;
+			for (const [provider, modelId] of supported) {
+				expect(models.getModel(provider, modelId), `${provider}/${modelId}`).toHaveProperty(
+					"compat.supportsMidConvoSystemMessages",
+					true,
 				);
 			}
-		}
-		expect(models.getModel("openrouter", "openai/gpt-5.6-terra")?.compat).not.toHaveProperty(
-			"supportsMidConvoToolAdditions",
-		);
-	},
-);
+			for (const [provider, modelId] of unsupported) {
+				expect(models.getModel(provider, modelId), `${provider}/${modelId}`).not.toHaveProperty(
+					"compat.supportsMidConvoSystemMessages",
+				);
+			}
+		},
+	);
 
 	it.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")(
 		"routes proxied tool changes through verified transports only",
