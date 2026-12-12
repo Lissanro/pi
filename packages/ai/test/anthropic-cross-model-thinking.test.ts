@@ -16,6 +16,11 @@ const model: Model<"anthropic-messages"> = {
 	maxTokens: 100,
 };
 
+const compatModel: Model<"anthropic-messages"> = {
+	...model,
+	compat: { allowEmptySignature: true },
+};
+
 const usage = {
 	input: 0,
 	output: 0,
@@ -57,7 +62,10 @@ function messages(previous: AssistantMessage): Message[] {
 	];
 }
 
-async function sentBlocks(history: Message[]): Promise<Array<{ type: string; [key: string]: unknown }>> {
+async function sentBlocks(
+	model: Model<"anthropic-messages">,
+	history: Message[],
+): Promise<Array<{ type: string; [key: string]: unknown }>> {
 	let body = "";
 	const fetch: FetchFunction = async (_url, init) => {
 		body = String(init?.body);
@@ -75,6 +83,7 @@ async function sentBlocks(history: Message[]): Promise<Array<{ type: string; [ke
 describe("anthropic thinking replay across models", () => {
 	it("replays the same model's signed thinking as thinking", async () => {
 		const blocks = await sentBlocks(
+			model,
 			messages(
 				assistant({ model: "claude-test", provider: "anthropic" }, [
 					{ type: "thinking", thinking: "Read the file first.", thinkingSignature: "sig-of-this-model" },
@@ -88,8 +97,41 @@ describe("anthropic thinking replay across models", () => {
 		]);
 	});
 
-	it("falls another model's signed thinking back to text instead of sending the foreign signature", async () => {
+	it("keeps another model's signed thinking as thinking with the signature dropped when the target accepts unsigned thinking", async () => {
 		const blocks = await sentBlocks(
+			compatModel,
+			messages(
+				assistant({ model: "claude-other", provider: "anthropic" }, [
+					{ type: "thinking", thinking: "Read the file first.", thinkingSignature: "sig-of-another-model" },
+					{ type: "toolCall", id: "call_1", name: "read_file", arguments: { path: "a.py" } },
+				]),
+			),
+		);
+		expect(blocks).toEqual([
+			{ type: "thinking", thinking: "Read the file first.", signature: "" },
+			{ type: "tool_use", id: "call_1", name: "read_file", input: { path: "a.py" } },
+		]);
+	});
+
+	it("keeps another model's unsigned thinking as thinking when the target accepts unsigned thinking", async () => {
+		const blocks = await sentBlocks(
+			compatModel,
+			messages(
+				assistant({ model: "claude-other", provider: "anthropic" }, [
+					{ type: "thinking", thinking: "Read the file first." },
+					{ type: "toolCall", id: "call_1", name: "read_file", arguments: { path: "a.py" } },
+				]),
+			),
+		);
+		expect(blocks).toEqual([
+			{ type: "thinking", thinking: "Read the file first.", signature: "" },
+			{ type: "tool_use", id: "call_1", name: "read_file", input: { path: "a.py" } },
+		]);
+	});
+
+	it("falls another model's signed thinking back to text only when the target requires signatures it cannot match", async () => {
+		const blocks = await sentBlocks(
+			model,
 			messages(
 				assistant({ model: "claude-other", provider: "anthropic" }, [
 					{ type: "thinking", thinking: "Read the file first.", thinkingSignature: "sig-of-another-model" },
@@ -105,6 +147,7 @@ describe("anthropic thinking replay across models", () => {
 
 	it("drops another model's redacted thinking: the payload is bound to its model", async () => {
 		const blocks = await sentBlocks(
+			model,
 			messages(
 				assistant({ model: "claude-other", provider: "anthropic" }, [
 					{ type: "thinking", thinking: "", thinkingSignature: "cmVkYWN0ZWQtcGF5bG9hZA==", redacted: true },
@@ -117,6 +160,7 @@ describe("anthropic thinking replay across models", () => {
 
 	it("keeps the same model's redacted thinking for multi-turn continuity", async () => {
 		const blocks = await sentBlocks(
+			model,
 			messages(
 				assistant({ model: "claude-test", provider: "anthropic" }, [
 					{ type: "thinking", thinking: "", thinkingSignature: "cmVkYWN0ZWQtcGF5bG9hZA==", redacted: true },

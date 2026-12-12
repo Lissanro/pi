@@ -565,4 +565,17 @@ describe("Bedrock reasoning replay", () => {
 			]);
 		}
 	});
+
+	it("falls cross-model thinking back to text when the target requires signatures it cannot match", async () => {
+		const history = toolTurn(baseModel);
+		(history[1] as { model: string }).model = "us.anthropic.claude-opus-4-6-v1:0";
+		(history[1]!.content[0] as { thinkingSignature?: string }).thinkingSignature = "sig-of-another-model";
+
+		const payload = await capturePayload({ messages: history }, baseModel);
+
+		expect(assistantContent(payload)).toEqual([
+			{ text: "I should read it." },
+			{ toolUse: { toolUseId: "tool-1", name: "read", input: { path: "a.txt" } } },
+		]);
+	});
 });

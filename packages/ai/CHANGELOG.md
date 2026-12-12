@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic and Bedrock fall a foreign signed block back to plain text and drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
+- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
 
 ## [1.9.1] - 2026-12-10
 

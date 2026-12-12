@@ -1119,8 +1119,9 @@ function convertMessages(
 								// Signatures arrive after thinking deltas. If a partial or externally
 								// persisted message lacks a signature, Bedrock rejects the replayed
 								// reasoning block. Fall back to plain text, matching Anthropic.
-								// A signature is only valid for the model that produced it; the API
-								// rejects a foreign one, so readable thinking falls back to plain text.
+								// A signature is only valid for the model that produced it; Bedrock's
+								// Claude models validate signatures on input, so a foreign plaintext
+								// block cannot replay as reasoning here and falls back to plain text.
 								const sameModel = m.provider === model.provider && m.model === model.id;
 								if (!c.thinkingSignature || c.thinkingSignature.trim().length === 0 || !sameModel) {
 									contentBlocks.push({ text: thinking });

@@ -1615,16 +1615,14 @@ function convertMessages(
 					const thinkingSignature = block.thinkingSignature;
 					const hasThinkingSignature = !!thinkingSignature && thinkingSignature.trim().length > 0;
 					if (block.thinking.trim().length === 0 && !hasThinkingSignature) continue;
-					// If thinking signature is missing/empty (e.g., from aborted stream),
-					// convert to plain text for Anthropic. Some compatible providers emit
-					// and accept empty signatures, so let marked models preserve the block.
+					// Plaintext thinking survives model switches as thinking: the signature is
+					// dropped for another model (it only validates for the model that produced
+					// it), and targets marked allowEmptySignature keep the block in their
+					// thinking channel. Only a target that requires a signature which cannot
+					// match falls back to plain text, so the reasoning is not lost entirely.
 					if (!hasThinkingSignature) {
-						// An empty signature can only round-trip when the thinking was produced
-						// by the exact target model; a block inherited from another model
-						// carries no usable signature, so fall back to plain text.
-						const sameModel = msg.provider === targetModel.provider && msg.model === targetModel.id;
 						blocks.push(
-							allowEmptySignature && sameModel
+							allowEmptySignature
 								? {
 										type: "thinking",
 										thinking: sanitizeSurrogates(block.thinking),
@@ -1636,15 +1634,18 @@ function convertMessages(
 									},
 						);
 					} else {
-						// A signature is only valid for the model that produced it; the API rejects
-						// a foreign signature, so readable thinking falls back to plain text like
-						// the empty-signature case above.
 						const sameModel = msg.provider === targetModel.provider && msg.model === targetModel.id;
 						if (sameModel) {
 							blocks.push({
 								type: "thinking",
 								thinking: sanitizeSurrogates(block.thinking),
 								signature: thinkingSignature,
+							});
+						} else if (allowEmptySignature) {
+							blocks.push({
+								type: "thinking",
+								thinking: sanitizeSurrogates(block.thinking),
+								signature: "",
 							});
 						} else {
 							blocks.push({
