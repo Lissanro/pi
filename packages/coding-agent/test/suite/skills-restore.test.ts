@@ -68,7 +68,7 @@ async function createSession(
 	resourceLoader: ResourceLoader,
 	restoreSystemPrompt?: boolean,
 ): Promise<AgentSession> {
-	const model = getModel("anthropic", "claude-sonnet-4-5")!;
+	const model = getModel("anthropic", "claude-sonnet-5-5")!;
 	const authStorage = AuthStorage.inMemory();
 	await authStorage.modify(model.provider, async () => ({ type: "api_key", key: "faux-key" }));
 	const modelRegistry = await createInMemoryModelRegistry(authStorage);
