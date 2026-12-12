@@ -1096,10 +1096,16 @@ function convertMessages(
 							if (model.compat?.supportsReasoningReplay === false) continue;
 							// Encrypted reasoning is opaque: replay the stored payload as the
 							// `redactedContent` member instead of lowering it to reasoning text.
+							// The payload is bound to the model that produced it; another model
+							// cannot use it and there is no readable text to fall back to, so a
+							// cross-model block is dropped.
 							if (c.redacted) {
-								const redactedContent = decodeRedactedContent(c.thinkingSignature);
-								if (redactedContent?.length) {
-									contentBlocks.push({ reasoningContent: { redactedContent } });
+								const sameModel = m.provider === model.provider && m.model === model.id;
+								if (sameModel) {
+									const redactedContent = decodeRedactedContent(c.thinkingSignature);
+									if (redactedContent?.length) {
+										contentBlocks.push({ reasoningContent: { redactedContent } });
+									}
 								}
 								continue;
 							}
@@ -1113,7 +1119,10 @@ function convertMessages(
 								// Signatures arrive after thinking deltas. If a partial or externally
 								// persisted message lacks a signature, Bedrock rejects the replayed
 								// reasoning block. Fall back to plain text, matching Anthropic.
-								if (!c.thinkingSignature || c.thinkingSignature.trim().length === 0) {
+								// A signature is only valid for the model that produced it; the API
+								// rejects a foreign one, so readable thinking falls back to plain text.
+								const sameModel = m.provider === model.provider && m.model === model.id;
+								if (!c.thinkingSignature || c.thinkingSignature.trim().length === 0 || !sameModel) {
 									contentBlocks.push({ text: thinking });
 								} else {
 									contentBlocks.push({

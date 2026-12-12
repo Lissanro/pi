@@ -367,7 +367,12 @@ function renderResponsesTranscript<TApi extends Api>(
 
 			for (const block of msg.content) {
 				if (block.type === "thinking") {
-					if (block.thinkingSignature) {
+					// The stored reasoning item carries the producing model's encrypted
+					// reasoning state, and a foreign thinkingSignature is another API's
+					// format (a field marker or a crypto signature), not a reasoning item.
+					// Only the producing model's item replays; readable thinking still
+					// reaches other models through the text blocks around it.
+					if (isSameModel && block.thinkingSignature) {
 						const reasoningItem = JSON.parse(block.thinkingSignature) as ResponseReasoningItem;
 						output.push(reasoningItem);
 					}

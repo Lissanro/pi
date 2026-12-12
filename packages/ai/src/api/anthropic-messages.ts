@@ -461,6 +461,10 @@ function recordThreadReply(
 		isOAuth,
 		undefined,
 		allowEmptySignature,
+		// The next request converts the prefix with this model as the target: the reply
+		// must convert identically here (same thinking signature handling), or the
+		// recorded prefix hash diverges and the thread falls back to a new thread.
+		{ provider: model.provider, id: model.id },
 	).messages.filter((message) => message.role === "assistant");
 	const prefix = [...params.messages, ...reply];
 	setThreadState(thread.sessionId, {
@@ -1594,12 +1598,18 @@ function convertMessages(
 						text: sanitizeSurrogates(block.text),
 					});
 				} else if (block.type === "thinking") {
-					// Redacted thinking: pass the opaque payload back as redacted_thinking
+					// Redacted thinking: pass the opaque payload back as redacted_thinking.
+					// The encrypted payload is bound to the model that produced it: another
+					// model cannot use it and the API rejects a foreign payload, and redaction
+					// leaves no readable text to fall back to, so a cross-model block is dropped.
 					if (block.redacted) {
-						blocks.push({
-							type: "redacted_thinking",
-							data: block.thinkingSignature!,
-						});
+						const sameModel = msg.provider === targetModel.provider && msg.model === targetModel.id;
+						if (sameModel) {
+							blocks.push({
+								type: "redacted_thinking",
+								data: block.thinkingSignature!,
+							});
+						}
 						continue;
 					}
 					const thinkingSignature = block.thinkingSignature;
@@ -1626,11 +1636,22 @@ function convertMessages(
 									},
 						);
 					} else {
-						blocks.push({
-							type: "thinking",
-							thinking: sanitizeSurrogates(block.thinking),
-							signature: thinkingSignature,
-						});
+						// A signature is only valid for the model that produced it; the API rejects
+						// a foreign signature, so readable thinking falls back to plain text like
+						// the empty-signature case above.
+						const sameModel = msg.provider === targetModel.provider && msg.model === targetModel.id;
+						if (sameModel) {
+							blocks.push({
+								type: "thinking",
+								thinking: sanitizeSurrogates(block.thinking),
+								signature: thinkingSignature,
+							});
+						} else {
+							blocks.push({
+								type: "text",
+								text: sanitizeSurrogates(block.thinking),
+							});
+						}
 					}
 				} else if (block.type === "toolCall") {
 					blocks.push({
