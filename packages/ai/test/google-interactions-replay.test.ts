@@ -69,7 +69,11 @@ describe("google-interactions history replay", () => {
 		const steps = await sentSteps(
 			messages(assistant({ api: "anthropic-messages", provider: "anthropic", model: "claude-opus-5-5" })),
 		);
-		expect(steps.slice(1, 3)).toEqual([
+		// The foreign signature is stripped (only the producing model's signature is valid),
+		// the thinking text still replays as an unsigned summary, and the function call gets
+		// Google's skip sentinel because no signed thought precedes it.
+		expect(steps.slice(1, 4)).toEqual([
+			{ type: "thought", summary: [{ type: "text", text: "Read the file first." }] },
 			{ type: "thought", signature: "skip_thought_signature_validator" },
 			{ type: "function_call", id: "call_1", name: "read_file", arguments: { path: "a.py" } },
 		]);

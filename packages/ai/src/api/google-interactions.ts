@@ -258,14 +258,20 @@ function convertMessages(model: Model<"google-interactions">, context: Transcrip
 					: message.content.map(convertContent);
 			if (content.length > 0) steps.push({ type: "user_input", content });
 		} else if (message.role === "assistant") {
-			// transformMessages already dropped thinking and tool-call signatures from other models.
+			// transformMessages keeps thinking blocks across model switches (the text and its
+			// replay-field marker survive). A signature is only valid for the model that
+			// produced it, so a cross-model thought replays as an unsigned summary and the
+			// skip sentinel below covers the function calls Gemini would otherwise reject.
+			const sameModel =
+				message.provider === model.provider && message.api === model.api && message.model === model.id;
 			let signed = false;
 			for (const block of message.content) {
 				if (block.type === "thinking") {
-					signed ||= Boolean(block.thinkingSignature);
+					const signature = sameModel ? block.thinkingSignature : undefined;
+					signed ||= Boolean(signature);
 					steps.push({
 						type: "thought",
-						...(block.thinkingSignature && { signature: block.thinkingSignature }),
+						...(signature && { signature }),
 						...(block.thinking.trim() && {
 							summary: [{ type: "text", text: sanitizeSurrogates(block.thinking) }],
 						}),

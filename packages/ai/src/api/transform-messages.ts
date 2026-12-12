@@ -123,6 +123,12 @@ export function transformMessages<TApi extends Api>(
 
 			const transformedContent = assistantMsg.content.flatMap((block) => {
 				if (block.type === "thinking") {
+					// Thinking blocks survive model switches verbatim, thinkingSignature
+					// included: it carries the replay field marker ("reasoning_content", the
+					// JSON envelope naming the reasoning field), not only per-model tokens.
+					// Model-bound tokens are stripped where they are consumed (openai
+					// convertMessages) or where the target API rejects them (Google's
+					// thought-step replay).
 					// Keep thinking blocks with signatures (needed for replay) even if the
 					// thinking text is empty (OpenAI encrypted reasoning).
 					if (block.thinkingSignature) return block;
