@@ -143,10 +143,14 @@ export async function startOAuthCallbackServer<T>(
 		},
 		close: async () => {
 			finish({ error: new Error("OAuth callback server closed") });
-			// Release the callback port fully before resolving: close() is
-			// asynchronous, and a subsequent login on the same fixed port must
-			// not race the lingering listener (EADDRINUSE).
+			server.close();
+			// close() only stops accepting new connections. A browser may keep a connection open that has not
+			// sent a request (a preconnect or a spare keep-alive socket), and Node does not count it as idle.
+			// It stays attached to this server, so the callback of a later login on the same port can arrive
+			// here and fail with "State mismatch.". The callback page has been sent by now, so drop them all.
 			server.closeAllConnections();
+			// Release the callback port fully before resolving: close() is asynchronous, and a subsequent
+			// login on the same fixed port must not race the lingering listener (EADDRINUSE).
 			await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
 		},
 	};

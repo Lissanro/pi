@@ -16,7 +16,7 @@ import { SettingsManager } from "../src/core/settings-manager.ts";
 // (PI_DISABLE_CLOUD_PROVIDERS=1) hides them from the registry.
 
 function nativeAnthropicProvider(baseUrl: string): Provider {
-	const model = { ...getModel("anthropic", "claude-sonnet-4-5")!, baseUrl };
+	const model = { ...getModel("anthropic", "claude-sonnet-4-6")!, baseUrl };
 	return {
 		id: "anthropic",
 		name: "Native Anthropic",
@@ -73,7 +73,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession dy
 		const { session } = await createAgentSession({
 			cwd: tempDir,
 			agentDir,
-			model: getModel("anthropic", "claude-sonnet-4-5")!,
+			model: getModel("anthropic", "claude-sonnet-4-6")!,
 			settingsManager,
 			sessionManager,
 			modelRuntime,

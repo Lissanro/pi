@@ -22,7 +22,6 @@ import { Batch, type BatchError, Source } from "../../state/internal.ts";
 import type { ChordStore, Store } from "../../store/store.ts";
 import type { Watchable } from "../../watch.ts";
 import type { BaseInputs } from "../plugins/base-inputs.ts";
-import type { BuiltFacet } from "../plugins/build.ts";
 import type { Plugins, RolloutHost, RolloutStep } from "../plugins/plugins.ts";
 import type { PluginScript } from "../plugins/runtime.ts";
 import { buildWorkerBase, type WorkerBase } from "./base.ts";
@@ -34,8 +33,8 @@ import {
 	uncrossed,
 	uncrossedReport,
 } from "./control.ts";
-import { clearStaleLock } from "./lock.ts";
 import { type Exit, WorkerProcess } from "./process.ts";
+import { runsAll, type StartSet, sameStart, startSetOf } from "./runs.ts";
 
 /** What `createWorkers` takes. `kind`, `entry`, `execArgv` and `env` are bootstrap; the functions are called per use. */
 export type WorkersOptions<P extends Principal, K extends KindShape> = {
@@ -263,8 +262,6 @@ type Child = {
 	ended: Ended | undefined;
 	/** The grace timer of a stop or of a lost link. */
 	grace: ReturnType<typeof setTimeout> | undefined;
-	/** The lock its start message named; cleared after its exit when it was killed holding it. */
-	lock: string | undefined;
 };
 
 /**
@@ -287,17 +284,15 @@ type Starting = {
 
 /**
  * What a child runs: `reading` from its fork until its start read its set (the read may hold an older set than a
- * rollout's in flight); then `starting`, its start message's set as a decision reads it: each script's digest by plugin
- * and each failed build (by identity), never the builds' sources (D144: a rollout decides a starting worker from it,
- * never waiting for `ready`); from `ready` on `said`, what it last said (`ready`, `reloaded`, `reload_failed`).
+ * rollout's in flight); then `starting`, its start message's set as a decision reads it: each script's digest and
+ * plugin directory by plugin and each failed build (by identity), never the builds' sources (D144: a rollout decides a
+ * starting worker from it, never waiting for `ready`); from `ready` on `said`, what it last said (`ready`, `reloaded`,
+ * `reload_failed`).
  */
 type ChildRuns =
 	| { readonly kind: "reading" }
-	| { readonly kind: "starting"; readonly digests: Runs; readonly failed: ReadonlySet<FailedBuild> }
+	| { readonly kind: "starting"; readonly start: StartSet }
 	| { readonly kind: "said"; readonly runs: Runs };
-
-/** A plugin's build that failed (no digest: compared by identity). */
-type FailedBuild = Extract<BuiltFacet, { readonly kind: "failed" }>;
 
 /** A forked child's runs until its start read its set. */
 const READING: ChildRuns = { kind: "reading" };
@@ -488,7 +483,7 @@ class WorkersComponent implements Workers<HostKind> {
 		if (!this.#closing.signal.aborted) this.#closing.abort(closed());
 		clearInterval(this.#idleTimer);
 		this.#idleTimer = undefined;
-		// Each stop, then what its exit queued (the clear of a killed child's lock file).
+		// Each stop, then what its address queued behind it.
 		const stops = [...this.#addresses.values()].map((routed) =>
 			this.#enqueue(routed, () => this.#stop(routed)).then(() => routed.queue),
 		);
@@ -579,7 +574,7 @@ class WorkersComponent implements Workers<HostKind> {
 		if (this.#closing.signal.aborted) throw closed();
 		if (base.kind === "failed") throw this.#fail(routed, { error: base.error, public: START_FAILED }, undefined);
 		// The start's own work from here, under one signal: the close or the start timer ends whichever wait it is in (the
-		// app's start hook, the set's read, the lock's clear, `started`), and the start fails with the timer's error.
+		// app's start hook, the set's read, `started`), and the start fails with the timer's error.
 		const expired = new AbortController();
 		const timer = setTimeout(
 			() => expired.abort(new Error(`worker ${address.key}: did not start within ${START_TIMEOUT / 1000} s`)),
@@ -618,8 +613,8 @@ class WorkersComponent implements Workers<HostKind> {
 	}
 
 	/**
-	 * The forked `child`'s start: its set (the recovering rollout's, else the newest), the lock's clear, the start
-	 * message, then `started`. Every app hook in here throws privately (`worker_failed`); holders and `state` get the
+	 * The forked `child`'s start: its set (the recovering rollout's, else the newest), the start message, then
+	 * `started`. Every app hook in here throws privately (`worker_failed`); holders and `state` get the
 	 * fixed public message (Astra's recheck R3: `principal` threw through to a guest).
 	 */
 	async #connect(
@@ -634,14 +629,8 @@ class WorkersComponent implements Workers<HostKind> {
 		const context = withAbortSignal(signal, routing);
 		try {
 			const scripts = starting.scripts ?? (await this.#options.plugins.scripts(this.#options.kind, context));
-			child.runs = startingOf(scripts);
+			child.runs = { kind: "starting", start: startSetOf(scripts) };
 			const lock = this.#options.lock(address);
-			// A worker killed without its exit hooks (SIGKILL), maybe by an earlier server, left its socket file, which fails
-			// its successors closed. The component is the one clearer of its addresses' locks, in the address's queue: one
-			// clear at a time (decision "Stale lock files are cleared by the starter"). A live holder (an old worker still
-			// exiting) is kept and waited for.
-			await clearStaleLock(lock, context);
-			child.lock = lock;
 			child.process.send({ kind: "start", address, start: data, scripts, lock });
 			await awaitWithContext(child.started.promise, withAbortSignal(signal, BACKGROUND_CONTEXT));
 			return {
@@ -704,7 +693,6 @@ class WorkersComponent implements Workers<HostKind> {
 			reloaded: undefined,
 			ended: undefined,
 			grace: undefined,
-			lock: undefined,
 		};
 		// Nobody may wait for them.
 		child.started.promise.catch(() => {});
@@ -795,12 +783,6 @@ class WorkersComponent implements Workers<HostKind> {
 		child.started.reject(uncrossed(shown));
 		child.ready.reject(uncrossed(shown));
 		this.#ended(child);
-		const lock = child.lock;
-		// A child a signal ended (SIGKILL) ran no exit hooks: its socket file would stay until the address's next start.
-		// Cleared in the queue, like a start's clear; a failure here is the next start's to report (it clears again).
-		if (lock !== undefined && exit.signal !== null) {
-			void this.#enqueue(routed, () => clearStaleLock(lock, BACKGROUND_CONTEXT)).catch(() => {});
-		}
 		// `settled` never rejects.
 		void (this.#store?.settled() ?? Promise.resolve()).then(() => {
 			this.#left(routed, child, exit, failure);
@@ -1046,12 +1028,12 @@ class WorkersComponent implements Workers<HostKind> {
 
 	/**
 	 * At its turn: nothing when the child runs `scripts` already, else ships them and settles on `reloaded`, its link's
-	 * loss or its exit. A recovered start is waited for until it started (its child then decides), a child that has
-	 * not recorded its start's set until `started` (the read may hold an older set), both within the start timer (D151).
+	 * loss or its exit. A recovered start is waited for until it started (its child then decides), a child that has not
+	 * recorded its start's set until `started` (the read may hold an older set), both within the start timer (D151).
 	 * Decided from what the child runs (`ChildRuns`): from `ready` on what it said, so a set it runs only in part (a
 	 * plugin that failed at a reload, or at its start) ships again, and a failed build ships every time; before `ready`
-	 * its start message's set (digests, failed builds), never waiting for `ready` (D144), so an unchanged set ships
-	 * nothing, a failed build of it too.
+	 * its start message's set (digests with their directories, failed builds), never waiting for `ready` (D144), so an
+	 * unchanged set ships nothing, a failed build of it too.
 	 */
 	async #decide(host: string, target: Target, scripts: readonly PluginScript[]): Promise<RolloutHost | undefined> {
 		let child: Child;
@@ -1147,49 +1129,13 @@ function publicExit({ code, signal }: Exit, child: Child): CrossedError {
 	return { message: `worker exited (${signal ?? `code ${code}`})`, code: "unavailable" };
 }
 
-/** What a child started with `scripts` runs as a decision reads it: the scripts' digests, the failed builds. */
-function startingOf(scripts: readonly PluginScript[]): ChildRuns {
-	const digests = new Map<string, string>();
-	const failed = new Set<FailedBuild>();
-	for (const { plugin, built } of scripts) {
-		if (built.kind === "script") digests.set(plugin.name, built.digest);
-		else failed.add(built);
-	}
-	return { kind: "starting", digests, failed };
-}
-
 /**
  * Whether a child that runs `runs` runs exactly `scripts`; a child still reading its set runs nothing (unreachable from
  * `#decide`, which waits for its `started` first).
  */
 function runsSet(runs: ChildRuns, scripts: readonly PluginScript[]): boolean {
 	if (runs.kind === "said") return runsAll(runs.runs, scripts);
-	return runs.kind === "starting" && sameStart(runs.digests, runs.failed, scripts);
-}
-
-/**
- * Whether a start message's set (its scripts' `digests`, its `failed` builds) is `scripts`: the same plugins, each
- * script at its digest, each failed build the same build (an unchanged plugin keeps its build in the plugins
- * component's set; a new failing build is a change).
- */
-function sameStart(digests: Runs, failed: ReadonlySet<FailedBuild>, scripts: readonly PluginScript[]): boolean {
-	return (
-		digests.size + failed.size === scripts.length &&
-		scripts.every(({ plugin, built }) =>
-			built.kind === "script" ? digests.get(plugin.name) === built.digest : failed.has(built),
-		)
-	);
-}
-
-/**
- * Whether a worker that says it runs `runs` runs exactly `scripts`: the same plugins, each at its script's digest. A
- * plugin whose build failed is never run: its set ships every time (a fixed build ships at once).
- */
-function runsAll(runs: Runs, scripts: readonly PluginScript[]): boolean {
-	return (
-		runs.size === scripts.length &&
-		scripts.every(({ plugin, built }) => built.kind === "script" && runs.get(plugin.name) === built.digest)
-	);
+	return runs.kind === "starting" && sameStart(runs.start, scripts);
 }
 
 /**

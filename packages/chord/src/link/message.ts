@@ -20,7 +20,7 @@ const origin = int({ min: 1 });
 
 /**
  * A name as an index into the hold's bound version: a member into the granted members' names of its kind, a granted
- * name into the version's grantable members and flags, each list sorted.
+ * name into the version's ticks and the members they give (D149), each list sorted.
  */
 const index = int({ min: 0 });
 
@@ -116,6 +116,9 @@ const MESSAGE = union([
 		// The followed members its consumer follows (ERNDL-1242), as indexes into the version's sorted state members
 		// (grantable ones included), and the number its consumer gave that set (`follow`); absent: none, number 0.
 		follows: opt(followSet),
+		// A relay holding again a downstream hold that had its first `bound` (decision "Answers go past the window"):
+		// its binding is a rebinding, a push under the window, not an answer.
+		rebind: opt(lit(true)),
 	}),
 	// The followed members a hold's consumer follows now (ERNDL-1242), the whole set as `hold.follows` names it, and its
 	// number `n` (one more than the hold's previous set): sent a microtask after it changed, when it differs from the

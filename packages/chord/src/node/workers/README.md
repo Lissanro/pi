@@ -4,9 +4,10 @@ The workers component (slice 10 §3, §4, design §23, decision "Slice 10's poin
 of one host kind, started on demand by the route it owns, stopped when idle, never restarted by itself; forked from the
 kind's worker base, bundled once by `build` (a start waits for it); its plugins are built by the server and shipped.
 `workerMain` is the worker's side. Node-only. Exported as `@earendil-works/chord/workers`; the worker's side alone
-(`workerMain`, `processLock`, the crossing of errors and reports: `crossed`, `uncrossed`, `crossedReport`,
-`uncrossedReport`, for an app's own runner) as `@earendil-works/chord/workers/child`, which loads no esbuild: a worker
-entry imports that.
+(`workerMain`, `processLock`, and for an app's own runner the crossing of errors and reports, `crossed`, `uncrossed`,
+`crossedReport`, `uncrossedReport`, and the comparison of what a worker runs with a rollout's set, `startSetOf`,
+`sameStart`, `runsAll`) as `@earendil-works/chord/workers/child`, which loads no esbuild: a worker entry imports that.
+A runner's process link that tells who closed it is the root's `TellingLink`.
 
 ## For apps (`index.ts`)
 
@@ -74,12 +75,12 @@ workerMain(async ({ address, start, parent, plugins, onClose }, ctx) => {
   may still import a lazy chunk). A build that ends after `close` writes nothing: the kit releases the data
   directory's lock after the component's close, so a later start's component may own `baseDir` by then. With
   `compileCache` every fork gets `NODE_COMPILE_CACHE` (unless `env` sets it): Node keeps the compiled code of the bundle and the packages it loads between forks and, with
-  a `baseDir` that stays the same, between starts (about 18 ms of the first fork's start in example 53). A built
-  base's `inputs` maps the files it was built from to the hashes of the bytes esbuild read (the module-location loader
-  is the one reader of the source files it handles): the kit marks `base` while one differs.
-  `nodeBaseInputs(entry, conditions)` records the same for a Node entry's static graph without writing or running
-  anything, best effort (the kit's record of the server's own code): literal imports, lazy ones included; an import
-  that does not resolve is left out; resolved as Node does (no `tsconfig.json` `paths`); other esbuild failures reject.
+  a `baseDir` that stays the same, between starts (about 18 ms of the first fork's start in example 53). A built base's
+  `inputs` maps the files it was built from to the hashes of the bytes esbuild read (the module-location loader is the
+  one reader of the source files it handles): the kit's `base` names each one that differs, and an apply answers them as
+  "restart needed" (no worker is restarted by an apply: a restart of the server applies it).
+  The same record for a Node entry's static graph (the kit's record of the server's own code) is `nodeBaseInputs` in
+  `chord/surfaces`, scanned in the surfaces' base child.
 - **Per address:** a child's events (`started`, `ready`, `idle`, `fatal`, its exit, its link closed by this side) are
   recorded on that child as they happen (a late event of an old child changes nothing); starts and stops run one after
   another. A start waits until the previous child's exit was published and rejects with a crash recorded meanwhile; a stop records its
@@ -149,37 +150,37 @@ workerMain(async ({ address, start, parent, plugins, onClose }, ctx) => {
   to every worker that does not run it, one reload outstanding per child: `{ kind: "reloaded", host, report }`,
   `{ kind: "stopped", host }` (stopped cleanly meanwhile) or `{ kind: "failed", host, error }` (a crash, a failed
   reload, the link lost). Each address's steps take turns in the order they arrived (a turn is reserved on arrival,
-  whatever the start's phase). Whether a worker runs the set is decided at its turn from what it runs (`runs`, sent
-  with `ready`, `reloaded` and `reload_failed`; before `ready`, its start message's builds, so no rollout waits for a
-  starting worker's `ready`; ERNDL-1296, D144, D164): the same plugins at the same digests ship nothing and are not
-  listed; after `ready` a set it runs only in part (a plugin that failed at a reload or its start, or whose build
-  failed) ships again; before it an unchanged start set ships nothing, a failed build in it too. A worker whose start
-  has not recorded its set yet, and a start another step recovered, are decided once they started, within the 60 s
-  start timer; any other start before its fork reads the newest set itself. A failure whose start still unwinds is
-  recovered once that start settled; a new hold's resolve of a failed address throws its failure synchronously (D176). The step's
-  context bounds only its wait (an abort lists the waiting ones with the abort's error; a late reply still frees the
-  child's slot).
+  whatever the start's phase). Whether a worker runs the set is decided at its turn from what it runs (`runs`, sent with
+  `ready`, `reloaded` and `reload_failed`; before `ready`, its start message's builds, so no rollout waits for a
+  starting worker's `ready`; ERNDL-1296): the same plugins at the same digests from the same plugin directories (the
+  same script from another root binds another `pluginFile`: it ships; ERNDL-1548) ship nothing and are not listed; after
+  `ready` a set it runs only in part (a plugin that failed at a reload or its start, or whose build failed) ships again;
+  before it an unchanged start set ships nothing, a failed build in it too. A worker whose start has not recorded its
+  set yet, and a start another step recovered, are decided once they started, within the 60 s start timer; any other
+  start before its fork reads the newest set itself. A failure whose start still unwinds is recovered once that start
+  settled; a new hold's resolve of a failed address throws its failure synchronously. The step's context bounds only its
+  wait (an abort lists the waiting ones with the abort's error; a late reply still frees the child's slot).
 - **The child** (`workerMain`): reads the start message, takes the lock, makes its parent link (`started` on the app's
   `connect`), gives the app `plugins` (`WorkerPlugins.load(host, { kind, core })` over the shipped scripts, with the
   child's own `hostPackages`), applies `reload` messages once the app's function returned (none while shutting down),
   and sends what its runtime runs (`PluginRuntime.runs`) with `ready`, `reloaded` and `reload_failed`.
   `shutdown`, the parent's disconnect, `SIGTERM` and `SIGINT` abort its context and run the closers registered so far,
   also during startup. An uncaught error or a throwing function sends `fatal` with `redact(error)` and exits 1.
-- `processLock(name, ctx)`: the lock (an abstract socket on Linux, a named pipe on Windows, a socket file elsewhere).
-  A taker fails closed on a socket file nobody accepts on; the component clears one (a worker killed by a signal left
-  it) before each start and after a child's exit by a signal, in the address's queue (decision "Stale lock files are
-  cleared by the starter").
+- `processLock(name, ctx)`: the lock (an abstract socket on Linux, a named pipe on Windows, a flock on a directory on
+  macOS and the BSDs), freed by the kernel when its holder exits. `processLockState(name, ctx)` reads it without
+  taking it.
 
 ## Examples
 
 `test/examples/`: `41-workers` (a worker started on the first hold, stopped when idle), `42-worker-crash` (a crash
 stays failed, Retry brings it back), `43-rollout` (an edit rolled out to the server and its workers),
 `76-worker-reports` (a worker that reports and exits: the report never lands after the exit; what is kept across runs
-is tagged with the incarnation).
+is tagged with the incarnation), `80-process-locks` (a lock's state; a killed holder's lock free at once).
 
 ## Inside the directory
 
 `base.ts` (the worker base: the entry bundled once), `child.ts` (the worker's side as its own entry point),
 `control.ts` (control messages and errors as they cross),
-`lock.ts` (process locks), `process.ts` (one forked worker as the server sees it), `workers.ts` (the component: the
-route, per-address records, idle stops, the rollout step, the state), `main.ts` (`workerMain`).
+`lock.ts` (process locks), `process.ts` (one forked worker as the server sees it), `runs.ts` (what a worker runs
+compared with a rollout's set), `workers.ts` (the component: the route, per-address records, idle stops, the rollout
+step, the state), `main.ts` (`workerMain`).

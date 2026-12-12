@@ -71,7 +71,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession co
 	});
 
 	async function createSession() {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		let abortSignal: AbortSignal | undefined;
 
 		// Use a stream function that responds to abort
@@ -182,7 +182,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession co
 	});
 
 	it("should queue extension-origin steering messages while streaming", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		let abortSignal: AbortSignal | undefined;
 		let sawSteeringMessage = false;
 		let lastInputSource: string | undefined;
@@ -293,7 +293,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession co
 
 	it("should allow prompt() after previous completes", async () => {
 		// Create session with a stream that completes immediately
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			getApiKey: () => "test-key",
 			initialState: {
@@ -337,7 +337,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession co
 	});
 
 	it("should wait for queued agent events before emitting tool_call", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const tool = {
 			name: "dummy",
 			description: "Dummy tool",
@@ -484,7 +484,7 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("AgentSession co
 	});
 
 	it("should persist message_end events in order with slow extension handlers", async () => {
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const tool = {
 			name: "dummy",
 			description: "Dummy tool",

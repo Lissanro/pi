@@ -215,6 +215,8 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 				maxTokens: registeredModel.maxTokens,
 				baseUrl: registeredModel.baseUrl,
 				compat: options.compat,
+				rank: registeredModel.rank,
+				label: registeredModel.label,
 			})),
 		});
 	}

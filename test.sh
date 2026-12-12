@@ -151,13 +151,17 @@ unset BSCSCAN_API_KEY
 
 echo "Running tests without API keys in isolated home: $test_root/home"
 
+# Arguments replace the command run in the isolated environment
+# (CI runs one suite: scripts/test-suite.sh <suite>).
+[[ $# -gt 0 ]] || set -- npm test
+
 # Run the suite, capturing every package's vitest summary so we can aggregate a
-# final total. The pipe exit status is taken from npm test (via PIPESTATUS),
+# final total. The pipe exit status is taken from the test command (via PIPESTATUS),
 # not from tee or the aggregator.
 summary_file="$test_root/summary.log"
 set -o pipefail
 set +e
-env -i "${test_env[@]}" npm test 2>&1 | tee "$summary_file"
+env -i "${test_env[@]}" "$@" 2>&1 | tee "$summary_file"
 run_status=${PIPESTATUS[0]}
 set -e
 

@@ -3,8 +3,9 @@ import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context, withCancel, withTelemetry } from "../../src/context/index.ts";
 import {
 	arr,
-	grantable,
+	evolve,
 	hostKind,
+	type IntegerSchema,
 	int,
 	local,
 	method,
@@ -15,7 +16,7 @@ import {
 } from "../../src/contracts/index.ts";
 import { currentVersion } from "../../src/contracts/internal.ts";
 import { ChordError, PluginError } from "../../src/data/index.ts";
-import { defineState } from "../../src/documents/index.ts";
+import { defineDocument } from "../../src/documents/index.ts";
 import {
 	allow,
 	createHost,
@@ -42,7 +43,6 @@ import {
 	expectCollected,
 	failures,
 	fakeTimers,
-	flagLabel,
 	forEachCodec,
 	framesOf,
 	grantOf,
@@ -51,7 +51,7 @@ import {
 	MATCH_PLAYER,
 	Match,
 	metered,
-	NOTES_EDITOR,
+	NOTES_GRANTED,
 	Notes,
 	PlacedNotes,
 	partValue,
@@ -66,6 +66,7 @@ import {
 	statesOf,
 	type TestPrincipal,
 	testCodec,
+	tickLabel,
 	transported,
 	valuesOf,
 	waitLive,
@@ -73,7 +74,7 @@ import {
 } from "../support.ts";
 
 /** A counter document of the remote types defined in tests. */
-const Counter = defineState("counter", { schema: obj({ n: int() }), version: 1, initial: () => ({ n: 0 }) });
+const Counter = defineDocument("counter", { schema: obj({ n: int() }), version: 1, initial: () => ({ n: 0 }) });
 
 forEachCodec(() => {
 	describe("a hold over the parent link", () => {
@@ -95,10 +96,10 @@ forEachCodec(() => {
 			});
 		});
 
-		it("gone: the reference ends, its pending calls reject with the error", async () => {
+		it("gone: the reference ends keeping its last values (read or not), its pending calls reject with the error", async () => {
 			const { client, peer } = await rawProvider();
 			const got = client.get(Notes, { session: "S1" }, context);
-			const hold = await bindNext(peer);
+			const hold = await bindNext(peer, [{ text: "a" }]);
 			const notes = await got;
 			const watch = await notes.notes.watch(context);
 			const call = notes.wait(context);
@@ -110,7 +111,9 @@ forEachCodec(() => {
 			});
 			expect(await rejection(call)).toEqual({ code: "released", reason: "ended", message: "app.notes(S1): ended" });
 			expect(await watch.closed).toEqual({ kind: "ended" });
-			expect(() => notes.count.value).toThrow("app.notes(S1): ended");
+			// Watched and unread alike: what the replicas had when the hold went.
+			expect([notes.notes.value, notes.count.value]).toEqual([[{ text: "a" }], 1]);
+			expect(notes.state.value).toMatchObject({ kind: "ended", error: { message: "app.notes(S1): ended" } });
 		});
 
 		it("two references from one host with one key share one hold; another key is another hold", async () => {
@@ -209,7 +212,7 @@ forEachCodec(() => {
 					version: 1,
 					params: {},
 					hostAddress: () => Server(),
-					state: Object.fromEntries(names.map((name) => [name, int()])) as Record<string, ReturnType<typeof int>>,
+					state: Object.fromEntries(names.map((name) => [name, int()])) as Record<string, IntegerSchema>,
 				});
 				const { client, peer } = await rawProvider();
 				try {
@@ -245,7 +248,7 @@ forEachCodec(() => {
 			}
 			// A scan per member made it 10 times as much per member (18.6 against 1.9 µs).
 			expect(costs[1]! / costs[0]!).toBeLessThan(3.25);
-		}, 60_000);
+		});
 	});
 
 	describe("granted sets", () => {
@@ -256,21 +259,18 @@ forEachCodec(() => {
 			const b = client.hold(Notes, { session: "S2" }, context);
 			await bindNext(peer);
 			await transported();
-			expect(grantOf(a)).toEqual([...NOTES_EDITOR].sort());
+			expect(grantOf(a)).toEqual(NOTES_GRANTED);
 			expect(b.granted).toBe(a.granted);
 			// Another grant has its own set; the first one's is found again while `b` keeps it.
 			const c = client.hold(Notes, { session: "S3" }, context);
 			const { hold } = await peer.next("hold");
 			const members = [
-				{ member: wireNames(Notes, [NOTES_EDITOR[0]!]).state.notes!, value: jsonPart([]) },
-				{ member: wireNames(Notes, [NOTES_EDITOR[0]!]).state.count!, value: jsonPart(0) },
+				{ member: wireNames(Notes).state.notes!, value: jsonPart([]) },
+				{ member: wireNames(Notes).state.count!, value: jsonPart(0) },
 			];
-			peer.send({
-				kind: "bound",
-				holds: [{ hold, granted: wireNames(Notes, [NOTES_EDITOR[0]!]).granted, members, failed: [] }],
-			});
+			peer.send({ kind: "bound", holds: [{ hold, granted: wireNames(Notes).granted, members, failed: [] }] });
 			await transported();
-			expect(grantOf(c)).toEqual([NOTES_EDITOR[0]]);
+			expect(grantOf(c)).toEqual([]);
 			expect(c.granted).not.toBe(a.granted);
 			a.release();
 			const d = client.hold(Notes, { session: "S4" }, context);
@@ -286,17 +286,18 @@ forEachCodec(() => {
 				params: { id: str() },
 				hostAddress: () => Server(),
 				state: { n: int() },
-				methods: { go: grantable(method()) },
+				methods: { go: method() },
+				ticks: { goer: { gives: ["go"] } },
 			});
 			const { client, peer } = await rawProvider();
 			const set = await (async () => {
 				const ref = client.hold(Granted, { id: "a" }, context);
 				const { hold } = await peer.next("hold");
-				const names = wireNames(Granted, ["go"]);
+				const names = wireNames(Granted, ["goer"]);
 				const members = [{ member: names.state.n!, value: jsonPart(1) }];
 				peer.send({ kind: "bound", holds: [{ hold, granted: names.granted, members, failed: [] }] });
 				await transported();
-				expect(grantOf(ref)).toEqual(["go"]);
+				expect(grantOf(ref)).toEqual(["go", "goer"]);
 				const set = new WeakRef(ref.granted);
 				ref.release();
 				await transported();
@@ -322,7 +323,7 @@ forEachCodec(() => {
 						params: {},
 						hostAddress: () => Server(),
 						state: { n: int() },
-						flags: { home: flagLabel("home") },
+						ticks: { home: { label: tickLabel("home") } },
 					});
 					const version = new WeakRef(currentVersion(Homed));
 					const { client, peer } = await rawProvider();
@@ -373,12 +374,12 @@ forEachCodec(() => {
 						params: {},
 						hostAddress: () => Server(),
 						state: { n: int() },
-						flags: {
-							kept0: flagLabel("kept0"),
-							kept1: flagLabel("kept1"),
-							kept2: flagLabel("kept2"),
-							kept3: flagLabel("kept3"),
-							kept4: flagLabel("kept4"),
+						ticks: {
+							kept0: { label: tickLabel("kept0") },
+							kept1: { label: tickLabel("kept1") },
+							kept2: { label: tickLabel("kept2") },
+							kept3: { label: tickLabel("kept3") },
+							kept4: { label: tickLabel("kept4") },
 						},
 					});
 					const { client, peer } = await rawProvider();
@@ -416,12 +417,12 @@ forEachCodec(() => {
 				params: { id: str() },
 				hostAddress: () => Server(),
 				state: { n: int() },
-				flags: {
-					f0: flagLabel("f0"),
-					f1: flagLabel("f1"),
-					f2: flagLabel("f2"),
-					f3: flagLabel("f3"),
-					f4: flagLabel("f4"),
+				ticks: {
+					f0: { label: tickLabel("f0") },
+					f1: { label: tickLabel("f1") },
+					f2: { label: tickLabel("f2") },
+					f3: { label: tickLabel("f3") },
+					f4: { label: tickLabel("f4") },
 				},
 			});
 			const { client, peer } = await rawProvider();
@@ -531,7 +532,7 @@ forEachCodec(() => {
 
 	describe("GC of a released remote reference", () => {
 		it("a released reference retained by the test keeps no hold, replica or object", async () => {
-			const { server, client } = await linked((h) => void serveNotes(h));
+			const { server, client, errors } = await linked((h) => void serveNotes(h));
 			const { notes, refs } = await (async () => {
 				const made = remoteObjects.length;
 				const notes = await client.get(Notes, { session: "S1" }, context);
@@ -541,6 +542,8 @@ forEachCodec(() => {
 				await transported();
 				return { notes, refs };
 			})();
+			// What the hosts reported: an error's unformatted stack would keep what threw it.
+			expect(errors).toEqual({ server: [], client: [] });
 			await expectCollected(...refs);
 			expect([notes, server, client]).toBeDefined();
 		});
@@ -553,9 +556,9 @@ forEachCodec(() => {
 				state: { half: int() },
 				methods: { set: method(int()) },
 			});
-			const { server, client } = await linked((h) =>
+			const { server, client, errors } = await linked((h) =>
 				h.serve(Halves, (_, _principal, self) => {
-					const doc = self.state(Counter);
+					const doc = self.document(Counter);
 					return {
 						half: self.derive([doc], ([{ n }]) => {
 							// A fresh error: its stack's frames would keep what threw it.
@@ -586,8 +589,64 @@ forEachCodec(() => {
 				return refs;
 			})();
 			expect(kept).toHaveLength(1);
+			expect(errors.client).toEqual([]);
 			await expectCollected(...refs);
 			expect([server, client]).toBeDefined();
+		});
+	});
+
+	describe("the last state of a reference that went away (ERNDL-1536)", () => {
+		// Astra, round 1: the reference's sources read again after the hold's end had ended the replica.
+		it("a live derive over a remote dependency keeps its input at that dependency's last release", async () => {
+			const { server, client } = await linked((h) => void serveNotes(h));
+			const Reader = local("test.reader", { version: 1, params: {}, members: { plus: int() } });
+			let dependency!: Reference<typeof Notes>;
+			const facet = defineFacet<TestPrincipal>((h) =>
+				h.serve(Reader, (_, self) => {
+					dependency = self.get(Notes, { session: "S1" });
+					return { plus: self.derive([dependency.count], ([n]) => n + 1) };
+				}),
+			);
+			await client.reload([{ name: "@test/reader", facet }], context);
+			const reader = await client.get(Reader, {}, context);
+			expect(reader.plus.value).toBe(1);
+			dependency.release();
+			expect([dependency.count.value, reader.state.value.kind, reader.plus.value]).toEqual([0, "live", 1]);
+			await client.close(context);
+			await server.close(context);
+		});
+
+		it("released, a member failed at the end keeps its own error, the others their values", async () => {
+			const { client, peer } = await rawProvider();
+			const got = client.get(Notes, { session: "S1" }, context);
+			const hold = await bindNext(peer, [{ text: "a" }]);
+			const notes = await got;
+			const failed = [{ member: EDITOR.state.count!, error: wireError(new PluginError("derive", "count threw")) }];
+			peer.send({ kind: "state", holds: [{ hold, members: [], failed, retired: [], fresh: [] }] });
+			await delivered();
+			notes.release();
+			expect(notes.notes.value).toEqual([{ text: "a" }]);
+			expect(() => notes.count.value).toThrow("count threw");
+		});
+
+		it("denied, then released: the last state stays, a retained one keeps no remote object or source (GC)", async () => {
+			const { client, peer } = await rawProvider();
+			const { notes, refs } = await (async () => {
+				const made = remoteObjects.length;
+				const got = client.get(Notes, { session: "S1" }, context);
+				const hold = await bindNext(peer, [{ text: "a" }]);
+				const notes = await got;
+				const source = new WeakRef(resolveWatchable(notes.notes)!);
+				const error = { kind: "chord", error: { code: "forbidden", message: "no access" } } as const;
+				peer.send({ kind: "failed", hold, cause: { kind: "denied", error } });
+				await delivered();
+				expect([notes.count.value, grantOf(notes)]).toEqual([1, NOTES_GRANTED]);
+				notes.release();
+				return { notes, refs: [source, ...remoteObjects.slice(made)] };
+			})();
+			await expectCollected(...refs);
+			expect([notes.notes.value, notes.count.value, grantOf(notes)]).toEqual([[{ text: "a" }], 1, NOTES_GRANTED]);
+			await client.close(context);
 		});
 	});
 
@@ -699,13 +758,14 @@ forEachCodec(() => {
 	});
 });
 
-/** A remote type with `y` for everyone; `x` and a method one grant (`A`), `z` another (`B`). */
+/** A remote type with `y` for everyone; `x` and a method one tick gives (`A`), `z` another (`B`). */
 const Shifting = remote("app.shifting", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
-	state: { x: grantable(int()), y: int(), z: grantable(int()) },
-	methods: { m: grantable(method()) },
+	state: { x: int(), y: int(), z: int() },
+	methods: { m: method() },
+	ticks: { a: { gives: ["x", "m"] }, b: { gives: ["z"] } },
 });
 
 /** A client whose `View` derives `x`+`y` of a `Shifting` reference, connected to a raw provider; `View` is bound. */
@@ -729,7 +789,7 @@ async function shifting() {
 		}),
 	);
 	const loading = client.load([{ name: "@test/view", facet }], context);
-	const A = wireNames(Shifting, ["x", "m"]);
+	const A = wireNames(Shifting, ["a"]);
 	const { hold } = await peer.next("hold");
 	const members = [
 		{ member: A.state.x!, value: "1" },
@@ -798,7 +858,7 @@ forEachCodec(() => {
 			await transported();
 			const next = await rawParent(client);
 			const { hold } = await next.next("hold");
-			const A = wireNames(Shifting, ["x", "m"]);
+			const A = wireNames(Shifting, ["a"]);
 			const members = [
 				{ member: A.state.x!, value: "10" },
 				{ member: A.state.y!, value: "20" },
@@ -822,21 +882,21 @@ forEachCodec(() => {
 			const parked = rejection(a.m(context));
 			const next = await rawParent(client);
 			const { hold } = await next.next("hold");
-			const B = wireNames(Shifting, ["z"]);
+			const B = wireNames(Shifting, ["b"]);
 			const members = [
 				{ member: B.state.y!, value: "20" },
 				{ member: B.state.z!, value: "30" },
 			];
 			next.send({ kind: "bound", holds: [{ hold, granted: B.granted, members, failed: [] }] });
 			await transported();
-			expect([...ref.granted]).toEqual(["z"]);
+			expect([...ref.granted]).toEqual(["b", "z"]);
 			expect([ref.x, ref.m]).toEqual([undefined, undefined]);
 			const vanished = { kind: "failed", error: expect.objectContaining({ code: "forbidden" }) };
 			expect(x).toEqual([vanished]);
 			expect(sum).toEqual([vanished]);
 			expect(y).toEqual([[20, [["r", 20]]]]);
 			// The grant changed in the same batch: the derive recomputed with the new one.
-			expect(labels.map(([label]) => label)).toEqual(["z:20"]);
+			expect(labels.map(([label]) => label)).toEqual(["b,z:20"]);
 			expect(ref.z?.value).toBe(30);
 			expect(() => a.x.value).toThrow('app.shifting has not granted "x"');
 			expect(await parked).toEqual({ code: "forbidden", message: 'app.shifting has not granted "m"' });
@@ -845,7 +905,7 @@ forEachCodec(() => {
 			await transported();
 			const third = await rawParent(client);
 			const again = (await third.next("hold")).hold;
-			const A = wireNames(Shifting, ["x", "m"]);
+			const A = wireNames(Shifting, ["a"]);
 			const back = [
 				{ member: A.state.x!, value: "5" },
 				{ member: A.state.y!, value: "6" },
@@ -1213,16 +1273,17 @@ function taken(peer: RawPeer, kind: "hold" | "release" | "call" | "abort" | "ret
 	return count;
 }
 
-/** A remote panel: `x` for everyone; `y` and `poke` granted to a wide panel, not to a narrow one. */
+/** A remote panel: `x` for everyone; `y` and `poke` given by the tick `wide`, granted to a wide panel only. */
 const Panel = remote("app.panel", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
-	state: { x: int(), y: grantable(int()) },
-	methods: { poke: grantable(method(str(), int())) },
+	state: { x: int(), y: int() },
+	methods: { poke: method(str(), int()) },
+	ticks: { wide: { gives: ["y", "poke"] } },
 });
 
-const WIDE = wireNames(Panel, ["y", "poke"]);
+const WIDE = wireNames(Panel, ["wide"]);
 
 const NARROW = wireNames(Panel);
 
@@ -1956,7 +2017,6 @@ describe('references sharing one wire hold (decision "References share one wire 
 				const states = await Promise.all(refs.map(async (ref) => statesOf(await ref.state.watch(context))));
 				const watches = await Promise.all(refs.map((ref) => ref.score.watch(context)));
 				const heard: string[] = [];
-				// Taken while granted: an ended reference's members throw when read.
 				const paddles = refs.map((ref) => ref.paddle!);
 				for (const [index, member] of paddles.entries()) {
 					await member.on(({ value }) => void heard.push(`${index}:${value.y}`), context);
@@ -1989,6 +2049,11 @@ describe('references sharing one wire hold (decision "References share one wire 
 				// The host's close closes its links first: running calls see the link drop.
 				const called = terminal === "the host's close" ? "unavailable" : code;
 				expect((await Promise.all(calls)).map((error) => (error as ChordError).code)).toEqual([called, called]);
+				// Their last state stays readable: the replica's value, the last grant and its given member (the same one).
+				expect(refs.map((ref) => [ref.score.value, ref.paddle === paddles[refs.indexOf(ref)]])).toEqual([
+					[0, true],
+					[0, true],
+				]);
 				// Their subscriptions ended: a new one is refused, and nothing more reaches the old listeners.
 				expect(await rejection(paddles[0]!.on(() => {}, context))).toMatchObject({ code });
 				if (!peer.closed) paddle(peer, hold, 2);
@@ -2427,7 +2492,7 @@ describe("a flag-only regrant (ERNDL-1131)", () => {
 		members: { names: arr(str()), set: method(arr(str())) },
 	});
 
-	const GrantsDoc = defineState("grants", {
+	const GrantsDoc = defineDocument("grants", {
 		schema: obj({ names: arr(str()) }),
 		version: 1,
 		initial: () => ({ names: ["bash", "read"] }),
@@ -2439,13 +2504,13 @@ describe("a flag-only regrant (ERNDL-1131)", () => {
 		params: { session: str() },
 		hostAddress: ({ session }) => Session({ id: session }),
 		state: { label: str() },
-		flags: { bash: flagLabel("bash"), read: flagLabel("read") },
+		ticks: { bash: { label: tickLabel("bash") }, read: { label: tickLabel("read") } },
 	});
 
 	/** Serves `Grants` and `Tools`, admitted with the flags `Grants` names. */
 	function serveTools(h: FacetHost<TestPrincipal>): void {
 		h.serve(Grants, (_, self) => {
-			const doc = self.state(GrantsDoc);
+			const doc = self.document(GrantsDoc);
 			return {
 				names: self.derive([doc], ([d]) => d.names),
 				set: async (names, ctx) => {
@@ -2519,6 +2584,54 @@ describe("a flag-only regrant (ERNDL-1131)", () => {
 			for (let hop = 0; hop < 3; hop++) await transported();
 		};
 		await regrant(tools, await worker.get(Grants, {}, context), settle);
+	});
+});
+
+// Found by the review of round 1 (Opus S2): only the randomized model covered an older consumer's ticks over a link.
+describe("an older consumer's ticks over a link (D153 Q1)", () => {
+	const DocsV1 = remote("test.docs", {
+		version: 1,
+		params: {},
+		hostAddress: () => Server(),
+		state: { list: arr(str()) },
+		methods: { add: method(str()), edit: method(str()), remove: method(str()), purge: method() },
+		ticks: { read: { gives: ["list", "purge"] }, write: { gives: ["add", "edit", "remove"] }, export: {}, old: {} },
+	});
+	// Renamed, split and removed ticks, and `purge` moved from `read` to a new tick (still given, D153 Q2).
+	const DocsV2 = evolve(DocsV1, (e) =>
+		e
+			.renameTick("export", "download")
+			.splitTick("write", { compose: { gives: ["add", "edit"] }, prune: { gives: ["remove"] } })
+			.removeTick("old")
+			.changeTick("read", { gives: ["list"] })
+			.addTick("admin", { gives: ["purge"] }),
+	);
+
+	it("are the same-host older consumer's, and withhold a member moved under a tick not granted, and that tick", async () => {
+		const { server, client } = await linked((h) =>
+			h.serve(
+				DocsV2,
+				() => ({
+					list: () => constant(["a"]),
+					add: async () => null,
+					edit: async () => null,
+					remove: async () => null,
+					purge: async () => null,
+				}),
+				{ admit: () => constant(allow({ granted: ["read", "compose", "prune", "download"] })), accepts: { 1: {} } },
+			),
+		);
+		const local = await server.get(DocsV1, {}, context);
+		const held = client.hold(DocsV1, {}, context);
+		await waitLive(held);
+		// `read` gave `purge` at v1, which `admin` gives now: not granted, so v1's `read` is not either (ERNDL-1358).
+		const older = ["add", "edit", "export", "list", "remove", "write"];
+		expect([[...local.granted].sort(), [...held.granted].sort()]).toEqual([older, older]);
+		expect([local.purge, held.purge]).toEqual([undefined, undefined]);
+		local.release();
+		held.release();
+		await client.close(context);
+		await server.close(context);
 	});
 });
 

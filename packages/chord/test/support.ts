@@ -16,7 +16,6 @@ import {
 	type EventSource,
 	event,
 	evolve,
-	grantable,
 	hostKind,
 	int,
 	local,
@@ -28,11 +27,18 @@ import {
 	remote,
 	str,
 } from "../src/contracts/index.ts";
-import { currentVersion, grantedMembers, grantIndexes, memberOrder } from "../src/contracts/internal.ts";
+import {
+	contractData,
+	currentVersion,
+	grantedMembers,
+	grantIndexes,
+	memberOrder,
+	type TickData,
+} from "../src/contracts/internal.ts";
 import { ChordError, isChordError, type MessageData, PluginError, type Principal } from "../src/data/index.ts";
 import { PROTOCOL_VERSION } from "../src/data/internal.ts";
 import type { Op } from "../src/delta/index.ts";
-import { defineState } from "../src/documents/index.ts";
+import { defineDocument } from "../src/documents/index.ts";
 import type { Attempt } from "../src/host/attempt.ts";
 import {
 	allow,
@@ -80,7 +86,7 @@ import { evolveTable } from "../src/store/table-evolve.ts";
 import { TableHandle, type TableOwner } from "../src/store/table-handle.ts";
 import { prepareTables } from "../src/store/table-migration.ts";
 import type { NativeWatchHandle, Watchable, WatchCall, WatchHandle } from "../src/watch.ts";
-import { compileCounting } from "./sqlite/helpers.ts";
+import { compileCounting, listCounting, visitCounting } from "./sqlite/helpers.ts";
 
 /** Counts of the `chord.data.*` counters. */
 export type Counts = { walks: number; validations: number; compilations: number };
@@ -100,13 +106,31 @@ export async function counted(work: (context: Context) => void): Promise<Counts>
 setFlagsFromString("--expose-gc");
 const gc = runInNewContext("gc") as () => void;
 
-/** Expects every referent to be collected once nothing else holds it. */
+/**
+ * Expects every referent to be collected once nothing else holds it: within 10 rounds of an immediate and a full
+ * collection. A miss fails; before it fails, collecting goes on (200 rounds more, a few seconds) only to say which
+ * failure it is: collected later (pending work the case did not wait for) or still retained (a real retainer).
+ */
 export async function expectCollected(...refs: WeakRef<object>[]): Promise<void> {
-	for (let round = 0; round < 10 && refs.some((ref) => ref.deref() !== undefined); round++) {
+	const collected = await collectedWithin(refs, 10);
+	if (collected.every(Boolean)) return;
+	const later = await collectedWithin(refs, 200);
+	const which = later.every(Boolean)
+		? "collected later: pending async work the case did not wait for"
+		: "still retained: a real retainer";
+	// A failure with the reason; the verdict never turns a miss into a pass.
+	expect(collected, `not collected within 10 rounds, ${which} (collected later: ${JSON.stringify(later)})`).toEqual(
+		refs.map(() => true),
+	);
+}
+
+/** Which of `refs` are collected after up to `rounds` rounds of an immediate and a full collection. */
+async function collectedWithin(refs: readonly WeakRef<object>[], rounds: number): Promise<boolean[]> {
+	for (let round = 0; round < rounds && refs.some((ref) => ref.deref() !== undefined); round++) {
 		await new Promise((resolve) => setImmediate(resolve));
 		gc();
 	}
-	expect(refs.map((ref) => ref.deref() === undefined)).toEqual(refs.map(() => true));
+	return refs.map((ref) => ref.deref() === undefined);
 }
 
 /** The heap in use once pending work ran and garbage was collected, repeatedly. */
@@ -293,6 +317,25 @@ export async function compileCountingStore(options?: {
 }): Promise<{ readonly store: ChordStore; compiles(): number }> {
 	const { db, compiles } = compileCounting();
 	return { store: await openStore(sqliteBackend(db), BACKGROUND_CONTEXT, options), compiles };
+}
+
+/**
+ * A store on a `:memory:` facade counting the list values its reads bind (`sqlite/helpers.ts`' `listCounting`): a read
+ * naming n values binds n at every page.
+ */
+export async function listCountingStore(): Promise<{ readonly store: ChordStore; listed(): number }> {
+	const { db, listed } = listCounting();
+	return { store: await openStore(sqliteBackend(db), BACKGROUND_CONTEXT), listed };
+}
+
+/**
+ * A store on a `:memory:` facade counting the rows its reads' own-table loops reach (`sqlite/helpers.ts`'
+ * `visitCounting`): a page that seeks to its cursor reaches its rows, one that tests the cursor row by row every row
+ * before it again.
+ */
+export async function visitCountingStore(): Promise<{ readonly store: ChordStore; visits(): number }> {
+	const { db, visits } = visitCounting();
+	return { store: await openStore(sqliteBackend(db), BACKGROUND_CONTEXT), visits };
 }
 
 /** A statement of the Node facade's transactions a test can make fail. */
@@ -530,6 +573,16 @@ export class RawPeer {
 	}
 }
 
+/**
+ * Takes `bound` messages from `peer` until `count` holds are bound (the holds of an origin that bind in one turn share
+ * one): their ids, in the order they arrived.
+ */
+export async function boundHolds(peer: RawPeer, count: number): Promise<number[]> {
+	const ids: number[] = [];
+	while (ids.length < count) for (const { hold } of (await peer.next("bound")).holds) ids.push(hold);
+	return ids;
+}
+
 /** A part's value as its owner reads it: opened (inflated when deflated) without limits, and parsed. */
 export function partValue(part: Part): unknown {
 	const unlimited = { part: Number.POSITIVE_INFINITY, decoded: Number.POSITIVE_INFINITY };
@@ -559,15 +612,52 @@ export function forEachCodec(suite: () => void): void {
 }
 
 /**
- * The wire's indexes of a remote contract's binding granted `granted` (2b, slice 15 §1.4): the granted names', and its
- * state members', methods' and event members' by name.
+ * The granted set of `ticks` on `Type`'s current version (D149): the ticks with the ticks they give and the members
+ * those give, as an admission makes it.
  */
-export function wireNames(Type: Contract, granted: readonly string[] = []) {
+export function grantedOf(Type: Contract, ticks: readonly string[]): ReadonlySet<string> {
+	const granted = new Set<string>();
+	for (const tick of ticks) {
+		const { closure, members } = tickOf(Type, tick);
+		for (const name of [...closure, ...members]) granted.add(name);
+	}
+	return granted;
+}
+
+/**
+ * Counts the reads of each version's `version` field in `Type`'s history from now on (a cost guard: a lookup by version
+ * reads the base's, never walks the history).
+ */
+export function countVersionReads(Type: Contract): { reads: number } {
+	const counted = { reads: 0 };
+	for (const data of contractData(Type).versions) {
+		const { version } = data;
+		Object.defineProperty(data, "version", {
+			get: () => {
+				counted.reads++;
+				return version;
+			},
+		});
+	}
+	return counted;
+}
+
+/** Tick `name` of `Type`'s current version, as Chord holds it. */
+export function tickOf(Type: Contract, name: string): TickData {
+	return currentVersion(Type).ticks.find((tick) => tick.name === name)!;
+}
+
+/**
+ * The wire's indexes of a remote contract's binding granted the ticks `ticks` (2b, slice 15 §1.4, D149): the granted
+ * names', and its state members', methods' and event members' by name.
+ */
+export function wireNames(Type: Contract, ticks: readonly string[] = []) {
 	const version = currentVersion(Type);
-	const names = memberOrder(grantedMembers(version, new Set(granted)));
+	const granted = grantedOf(Type, ticks);
+	const names = memberOrder(grantedMembers(version, granted));
 	const indexes = (list: readonly string[]) => Object.fromEntries(list.map((name, index) => [name, index]));
 	return {
-		granted: grantIndexes(version, new Set(granted)),
+		granted: grantIndexes(Type, version.version, granted),
 		state: indexes(names.state),
 		methods: indexes(names.methods),
 		events: indexes(names.events),
@@ -619,8 +709,8 @@ export async function rawLinked(
 	return { server, peer: new RawPeer(b, { hello: options.hello, ack: options.ack }), errors };
 }
 
-/** A flag's label as a test declares it: the message `key` of the namespace `test`. */
-export function flagLabel<const K extends string>(key: K): MessageData<"test", K> {
+/** A tick's label as a test declares it: the message `key` of the namespace `test`. */
+export function tickLabel<const K extends string>(key: K): MessageData<"test", K> {
 	return { namespace: "test", key, params: [] };
 }
 
@@ -629,19 +719,29 @@ export async function transported(): Promise<void> {
 	for (let hop = 0; hop < 6; hop++) await flushed();
 }
 
-/** `Notes`' members: owners are granted `add`, `fail` and `echo` (`serveNotes`), guests read and wait. */
+/**
+ * `Notes`' members and ticks: owners are granted the tick `editor`, which gives `add`, `fail` and `echo` (`serveNotes`);
+ * guests read and wait.
+ */
 const NOTES_MEMBERS = {
 	state: { notes: arr(obj({ text: str() })), count: int() },
 	methods: {
-		add: grantable(method(obj({ text: str() }), int())),
-		fail: grantable(method(obj({ how: str() }))),
+		add: method(obj({ text: str() }), int()),
+		fail: method(obj({ how: str() })),
 		wait: method(),
-		echo: grantable(method(obj({ data: bytes() }), bytes())),
+		echo: method(obj({ data: bytes() }), bytes()),
 	},
-};
+	ticks: { editor: { gives: ["add", "fail", "echo"] } },
+} as const;
 
-/** What `serveNotes` grants an owner. */
-export const NOTES_EDITOR: ("add" | "echo" | "fail")[] = ["add", "echo", "fail"];
+/** What `serveNotes` grants an owner: the tick `editor`. */
+export const NOTES_EDITOR: "editor"[] = ["editor"];
+
+/** The members `NOTES_EDITOR` gives. */
+export const NOTES_EDITS: ("add" | "echo" | "fail")[] = ["add", "echo", "fail"];
+
+/** An owner's `granted` on `Notes`, sorted: the tick and the members it gives. */
+export const NOTES_GRANTED = ["add", "echo", "editor", "fail"];
 
 /** The names a reference was granted, sorted (slice 15 §1.4). */
 export function grantOf(ref: { readonly granted: ReadonlySet<string> }): string[] {
@@ -682,7 +782,7 @@ export const PlacedNotes = remote("app.placed-notes", {
 	...NOTES_MEMBERS,
 });
 
-const NotesDoc = defineState("notes", {
+const NotesDoc = defineDocument("notes", {
 	schema: obj({ list: arr(obj({ text: str() })) }),
 	version: 1,
 	initial: () => ({ list: [] }),
@@ -709,7 +809,7 @@ export function serveNotes(
 ): NotesProbe {
 	const probe: NotesProbe = { waits: [], factories: [] };
 	host.serve(NoteStore, (_, self) => {
-		const doc = self.state(NotesDoc);
+		const doc = self.document(NotesDoc);
 		return {
 			list: self.derive([doc], ([d]) => d.list),
 			add: async ({ text }, ctx) => {
@@ -764,12 +864,16 @@ export const Match = remote("app.match", {
 	params: { id: int() },
 	hostAddress: () => Server(),
 	state: { score: int() },
-	events: { paddle: grantable(Sample), ball: grantable(Sample) },
-	methods: { bump: grantable(method()) },
+	events: { paddle: Sample, ball: Sample },
+	methods: { bump: method() },
+	ticks: { player: { gives: ["ball", "bump", "paddle"] } },
 });
 
-/** What `serveMatch` grants a player. */
-export const MATCH_PLAYER: ("ball" | "bump" | "paddle")[] = ["ball", "bump", "paddle"];
+/** What `serveMatch` grants a player: the tick `player`. */
+export const MATCH_PLAYER: "player"[] = ["player"];
+
+/** The members `MATCH_PLAYER` gives. */
+export const MATCH_PLAYS: ("ball" | "bump" | "paddle")[] = ["ball", "bump", "paddle"];
 
 /** `Match` with the paddle's values carrying a sample time: an older consumer gets them mapped. */
 export const MatchV2 = evolve(Match, (e) => e.event("paddle", obj({ y: num(), t: num() })));
@@ -800,7 +904,7 @@ export function serveMatch(h: FacetHost<TestPrincipal>, probe: MatchProbe): void
 }
 
 /** Event tickers on one host (decision "Events: fire-and-forget members"). */
-const TickerCounter = defineState("ticker-counter", {
+const TickerCounter = defineDocument("ticker-counter", {
 	schema: obj({ n: int() }),
 	version: 1,
 	initial: () => ({ n: 0 }),
@@ -839,7 +943,7 @@ export type TickerProbe = {
 export function serveTickers(h: FacetHost, probe: TickerProbe): void {
 	h.serve(Ticker, (_, self) => {
 		const ticks = self.events<Sample>();
-		const counter = self.state(TickerCounter);
+		const counter = self.document(TickerCounter);
 		probe.sources.push(ticks);
 		probe.selves.push(self);
 		return {
@@ -1276,7 +1380,8 @@ export const Desk = remote("test.desk", {
 	params: {},
 	hostAddress: () => Server(),
 	state: { text: str() },
-	methods: { write: grantable(method(str())) },
+	methods: { write: method(str()) },
+	ticks: { writer: { gives: ["write"] } },
 });
 
 /** The mode `Desk`'s admission reads. */
@@ -1316,7 +1421,11 @@ export async function desk(): Promise<{
 			{
 				admit: (_params, _principal, self) =>
 					self.derive([self.get(DeskMode, {}).mode], ([mode]) =>
-						mode === "reader" ? allow({}) : mode === "editor" ? allow({ granted: ["write"] }) : deny("no access"),
+						mode === "reader"
+							? allow({})
+							: mode === "editor"
+								? allow({ granted: ["writer"] })
+								: deny("no access"),
 					),
 			},
 		);

@@ -5,28 +5,31 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import { type Context, BACKGROUND_CONTEXT as context, withCancel, withTelemetry } from "../../src/context/index.ts";
 import {
 	arr,
-	type GrantableName,
-	grantable,
 	int,
 	local,
 	method,
+	type NamedQuery,
+	type OrderedRows,
 	obj,
 	opt,
 	queries,
 	remote,
 	str,
+	type TickName,
 	whileFollowed,
 } from "../../src/contracts/index.ts";
 import { broken, ChordError, isChordError } from "../../src/data/index.ts";
-import { defineState, type SingletonHandle } from "../../src/documents/index.ts";
+import { defineDocument, type SingletonHandle } from "../../src/documents/index.ts";
 import {
 	allow,
 	createHost,
 	defineFacet,
 	type HostError,
+	type ListHandle,
 	type Reference,
 	type Self,
 	type StoreSelf,
+	type WholeList,
 } from "../../src/host/index.ts";
 import { OwnQuery } from "../../src/host/named-query.ts";
 import { ChordObject } from "../../src/host/object.ts";
@@ -47,7 +50,6 @@ import {
 	failLive,
 	failures,
 	fakeTimers,
-	flagLabel,
 	flushed,
 	instancesOf,
 	loaded,
@@ -57,6 +59,7 @@ import {
 	Server,
 	type TestPrincipal,
 	tableOwner,
+	tickLabel,
 	transported,
 	waitLive,
 } from "../support.ts";
@@ -70,12 +73,12 @@ import {
 
 const objects = instancesOf(ChordObject, "attempt");
 
-const List = defineState("list", { schema: obj({ items: arr(str()) }), version: 1, initial: () => ({ items: [] }) });
+const List = defineDocument("list", { schema: obj({ items: arr(str()) }), version: 1, initial: () => ({ items: [] }) });
 const Page = local("app.page", { version: 1, params: { id: int() }, members: { label: str(), slow: method() } });
 
 describe("failure kinds", () => {
 	const Broken = local("app.broken", { version: 1, params: { id: int() }, members: { label: str() } });
-	const Bad = defineState("bad", { schema: obj({ n: int() }), version: 1, initial: () => ({ n: "x" }) as never });
+	const Bad = defineDocument("bad", { schema: obj({ n: int() }), version: 1, initial: () => ({ n: "x" }) as never });
 
 	it.each<[string, (self: Self) => unknown, string]>([
 		[
@@ -103,7 +106,7 @@ describe("failure kinds", () => {
 		],
 		[
 			"an initial() that fails its schema",
-			(self) => ({ label: self.derive([self.state(Bad)], () => "") }),
+			(self) => ({ label: self.derive([self.document(Bad)], () => "") }),
 			"app.broken(1): bad: initial() does not match the schema",
 		],
 		[
@@ -229,7 +232,7 @@ describe("failure kinds", () => {
 	});
 
 	it("a keyed document's initial() failing its schema fails that transaction, not the object", async () => {
-		const Keys = defineState("keys", {
+		const Keys = defineDocument("keys", {
 			schema: obj({ n: int() }),
 			version: 1,
 			initial: () => ({ n: "x" }) as never,
@@ -237,7 +240,7 @@ describe("failure kinds", () => {
 		});
 		const { host, errors } = await loaded((h) =>
 			h.serve(Page, (_, self) => {
-				const keys = self.state(Keys);
+				const keys = self.document(Keys);
 				return {
 					label: constant("live"),
 					slow: async (ctx) => {
@@ -278,7 +281,7 @@ describe("ending", () => {
 		const finished = Promise.withResolvers<{ aborted?: boolean; error?: unknown }>();
 		const { host } = await loaded((h) =>
 			h.serve(Page, (_, self) => {
-				const list = self.state(List);
+				const list = self.document(List);
 				return {
 					label: constant(""),
 					slow: async (ctx) => {
@@ -382,7 +385,7 @@ describe("ending", () => {
 		const seen = Promise.withResolvers<unknown[]>();
 		const { host } = await loaded((h) =>
 			h.serve(Page, (_, self) => {
-				const handle = self.state(List);
+				const handle = self.document(List);
 				list = handle;
 				self.open(
 					async () => null,
@@ -464,7 +467,7 @@ describe("declarations", () => {
 			}),
 		);
 		await host.get(Page, { id: 1 }, context);
-		expect(() => later!.state(List)).toThrow("app.page(1): self.state is valid only in the factory");
+		expect(() => later!.document(List)).toThrow("app.page(1): self.document is valid only in the factory");
 		expect(() => later!.derive([], () => 1)).toThrow("self.derive is valid only in the factory");
 		expect(() => later!.get(Page, { id: 2 })).toThrow("self.get is valid only in the factory");
 		expect(() =>
@@ -505,15 +508,34 @@ describe("declarations", () => {
 		await host.close(context);
 	});
 
+	it("type a whole list's handle without more, a paged one's with it (ERNDL-1411)", () => {
+		type Row = { readonly id: string };
+		const whole = (self: Self, rows: OrderedRows<Row>, named: NamedQuery<Row, { group: string }>) =>
+			[self.list("rows", rows), self.list("named", [[named, { group: "a" }]])] as const;
+		const paged = (self: Self, rows: OrderedRows<Row>) => self.list("rows", rows, { first: 3 });
+		expectTypeOf<ReturnType<typeof whole>>().toEqualTypeOf<readonly [WholeList<Row>, WholeList<Row>]>();
+		expectTypeOf<ReturnType<typeof paged>>().toEqualTypeOf<ListHandle<Row>>();
+		expectTypeOf<WholeList<Row>>().not.toHaveProperty("more");
+	});
+
+	// Round 1 (Astra): TypeScript reflects the last overload; the whole forms listed last made `Parameters` and
+	// `ReturnType` of `Self["list"]` give the whole form and broke helpers typed by them.
+	it("keep the paged forms last: helpers typed by Self['list'] see the options and more", () => {
+		expectTypeOf<Parameters<Self["list"]>[2]>().toEqualTypeOf<{ readonly first: number }>();
+		expectTypeOf<ReturnType<Self["list"]>>().toEqualTypeOf<ListHandle<unknown>>();
+	});
+
 	it("refuse a document definition declared twice", async () => {
 		const Twice = local("app.twice", { version: 1, params: { n: int() }, members: {} });
 		const { host } = await loaded((h) =>
 			h.serve(Twice, (_, self) => {
-				[self.state(List), self.state(List)];
+				[self.document(List), self.document(List)];
 				return {};
 			}),
 		);
-		await expect(host.get(Twice, { n: 2 }, context)).rejects.toThrow('app.twice(2): state "list" is declared twice');
+		await expect(host.get(Twice, { n: 2 }, context)).rejects.toThrow(
+			'app.twice(2): document "list" is declared twice',
+		);
 	});
 });
 
@@ -608,20 +630,25 @@ describe("the call path's cost", () => {
 	});
 });
 
-describe("grantable members (slice 15 §1.3)", () => {
+describe("given members (slice 15 §1.3, D149)", () => {
 	const Two = remote("app.two", {
 		version: 1,
 		params: {},
 		hostAddress: () => Server(),
-		state: { n: int(), secret: grantable(int()) },
-		events: { pinged: grantable(int()) },
-		methods: { bump: grantable(method()), read: method() },
-		flags: { export: flagLabel("export") },
+		state: { n: int(), secret: int() },
+		events: { pinged: int() },
+		methods: { bump: method(), read: method() },
+		ticks: {
+			seeSecret: { gives: ["secret"] },
+			hear: { gives: ["pinged"] },
+			bumper: { gives: ["bump"] },
+			export: { label: tickLabel("export") },
+		},
 	});
 	const owner = { kind: "owner" } as const;
 
 	/** A host acting as `owner` whose factory for `Two` returns `implementation`; its admission grants `granted`. */
-	async function two(implementation: () => unknown, granted: GrantableName<typeof Two>[]) {
+	async function two(implementation: () => unknown, granted: TickName<typeof Two>[]) {
 		const errors: HostError[] = [];
 		const host = createHost<typeof owner>({
 			address: Server(),
@@ -667,7 +694,7 @@ describe("grantable members (slice 15 §1.3)", () => {
 		expect([...ref.granted]).toEqual(["export"]);
 	});
 
-	it("a granted member is built and there; the factory gets the names as a set", async () => {
+	it("a granted member is built and there; the factory gets the ticks and the members they give as a set", async () => {
 		let seen: ReadonlySet<string> | undefined;
 		const built: string[] = [];
 		const errors: HostError[] = [];
@@ -680,12 +707,12 @@ describe("grantable members (slice 15 §1.3)", () => {
 					const pinged = self.events<number>();
 					return { ...counting(built)(), pinged: () => pinged };
 				},
-				{ admit: () => constant(allow({ granted: ["secret", "pinged", "bump"] })) },
+				{ admit: () => constant(allow({ granted: ["seeSecret", "hear", "bumper"] })) },
 			),
 		);
 		await host.load([{ name: "@test/app", facet }], context);
 		const ref = await host.get(Two, {}, context);
-		expect([...seen!]).toEqual(["bump", "pinged", "secret"]);
+		expect([...seen!]).toEqual(["bumper", "hear", "seeSecret", "bump", "pinged", "secret"]);
 		expect(built).toEqual(["secret"]);
 		expect(ref.secret?.value).toBe(2);
 		expect(await ref.bump?.(context)).toBe(null);
@@ -701,7 +728,7 @@ describe("grantable members (slice 15 §1.3)", () => {
 		const host = createHost<typeof owner>({ address: Server(), principal: owner, onError: () => {} });
 		const facet = defineFacet<typeof owner>((h) => {
 			h.serve(Grants, (_params, self) => {
-				const names = self.writable<string[]>(["bump"]);
+				const names = self.writable<string[]>(["bumper"]);
 				return {
 					names: self.derive([names], ([value]) => value),
 					set: async (next) => {
@@ -713,7 +740,7 @@ describe("grantable members (slice 15 §1.3)", () => {
 			h.serve(Two, counting([]), {
 				admit: (_params, _principal, self) =>
 					self.derive([self.get(Grants, {}).names], ([names]) =>
-						allow({ granted: names as GrantableName<typeof Two>[] }),
+						allow({ granted: names as TickName<typeof Two>[] }),
 					),
 			});
 		});
@@ -742,7 +769,7 @@ describe("grantable members (slice 15 §1.3)", () => {
 			"secret: a grantable member is a function (a builder of its state or events)",
 		],
 	])("%s fails the activation broken", async (_, implementation, message) => {
-		const { host, errors } = await two(implementation, ["secret"]);
+		const { host, errors } = await two(implementation, ["seeSecret"]);
 		expect(await rejection(host.get(Two, {}, context))).toEqual({
 			code: "unavailable",
 			message: `app.two: ${message}`,
@@ -750,13 +777,13 @@ describe("grantable members (slice 15 §1.3)", () => {
 		expect(failures(errors)).toEqual(["app.two: broken"]);
 	});
 
-	it("granted names the contract lacks, or a plain member, break the attempt naming them", async () => {
-		for (const name of ["missing", "read"]) {
+	it("granted names that are no tick break the attempt naming them: unknown, a plain member, a given member", async () => {
+		for (const name of ["missing", "read", "bump"]) {
 			const { host, errors } = await two(counting([]), [name as "export"]);
 			const failed = await rejection(host.get(Two, {}, context));
 			expect(failed).toMatchObject({ code: "unavailable" });
 			expect(String((failed as { message: string }).message)).toContain(
-				`app.two: its admission granted "${name}": no grantable member or flag of its contract`,
+				`app.two: its admission granted "${name}": no tick of its contract`,
 			);
 			expect(failures(errors)).toEqual(["app.two: broken"]);
 		}
@@ -1264,7 +1291,8 @@ describe("the turns of an activation", () => {
 		params: { id: str() },
 		hostAddress: () => Server(),
 		state: { name: str() },
-		methods: { add: grantable(method(str(), str())) },
+		methods: { add: method(str(), str()) },
+		ticks: { adder: { gives: ["add"] } },
 	});
 
 	/** The turns until what `start` returns resolves. */
@@ -1285,10 +1313,10 @@ describe("the turns of an activation", () => {
 		const h = createHost({ address: Server(), principal: { kind: "server" }, onError: () => {} });
 		const facet = defineFacet((host) => {
 			host.serve(Plain, ({ id }) => ({ name: constant(id) }));
-			host.serve(Roles, () => ({ names: constant("add") }));
+			host.serve(Roles, () => ({ names: constant("adder") }));
 			host.serve(Admitted, ({ id }) => ({ name: constant(id), add: async (text: string) => text }), {
 				admit: (_params, _principal, self) =>
-					self.derive([self.get(Roles, {}).names], ([name]) => allow({ granted: [name as "add"] })),
+					self.derive([self.get(Roles, {}).names], ([name]) => allow({ granted: [name as "adder"] })),
 			});
 		});
 		await h.load([{ name: "@test/turns", facet }], context);
