@@ -1,5 +1,5 @@
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/compat";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function visibleTexts(harness: Harness): string[] {
@@ -209,6 +209,35 @@ describe("AgentSession swipe", () => {
 		expect(group.versions).toHaveLength(2);
 		expect(group.currentIndex).toBe(0);
 		expect(group.versions[0].timestamp).toBe(v1Timestamp);
+	});
+
+	it("edits a version in place without moving it when sibling versions share its timestamp", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		// Every entry the test creates shares one timestamp: version order then rides on
+		// creation order, and an in-place replacement's clone (appended to the file after
+		// the regenerated sibling) must rank at the position of the entry it replaced.
+		vi.setSystemTime(1750000000000);
+		try {
+			harness.setResponses([fauxAssistantMessage("answer v1"), fauxAssistantMessage("answer v2")]);
+			await harness.session.prompt("question");
+			await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
+			expect(harness.session.getSwipeGroup()!.versions).toHaveLength(2);
+
+			const v1Timestamp = harness.session.getSwipeGroup()!.versions[0].timestamp;
+			const result = harness.session.applyMessageEdits(
+				`<pi_swipe timestamp="${v1Timestamp}" role="assistant"><pi_content>edited v1</pi_content></pi_swipe>`,
+			);
+			expect(result.swiped).toBe(1);
+			expect(visibleTexts(harness)).toEqual(["question", "edited v1"]);
+			const group = harness.session.getSwipeGroup()!;
+			expect(group.versions).toHaveLength(2);
+			expect(group.currentIndex).toBe(0);
+			expect(group.versions[0].timestamp).toBe(v1Timestamp);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("rejects a stale pi_swipe timestamp", async () => {

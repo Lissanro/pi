@@ -2304,6 +2304,46 @@ export class AgentSession {
 	 * entry right before the latest response); a version's subtree holds the
 	 * rest of that branch (tool results, later turns, any later conversation).
 	 */
+	/**
+	 * Comparator over swipe version roots: timestamp order, with in-place replacement
+	 * clones ranked at the file position of the entry they replaced. A clone keeps the
+	 * original's timestamp, so when a sibling was created in the same millisecond the
+	 * clone's own file position (after that sibling) would otherwise reorder it behind
+	 * versions that descend from earlier ones, and editing a version in place would
+	 * appear to move it in the group.
+	 */
+	private _versionOrder(): (a: SessionMessageEntry, b: SessionMessageEntry) => number {
+		const entries = this.sessionManager.getEntries();
+		const sourceOf = new Map<string, number>();
+		const indexById = new Map<string, number>();
+		entries.forEach((entry, index) => {
+			if (entry.type !== "message") return;
+			indexById.set(entry.id, index);
+			if (entry.supersededBy !== undefined && !sourceOf.has(entry.supersededBy)) {
+				sourceOf.set(entry.supersededBy, index);
+			}
+		});
+		const rank = (entry: SessionMessageEntry): number => {
+			let currentIndex = indexById.get(entry.id);
+			if (currentIndex === undefined) return entries.length;
+			let current = entry;
+			// Replacement chains strictly precede their successors in the file, so this terminates.
+			for (;;) {
+				const sourceIndex = sourceOf.get(current.id);
+				if (sourceIndex === undefined || sourceIndex >= currentIndex) break;
+				const source = entries[sourceIndex];
+				if (source === undefined || source.type !== "message") break;
+				current = source;
+				currentIndex = sourceIndex;
+			}
+			return currentIndex;
+		};
+		return (a, b) => {
+			const byTimestamp = a.timestamp.localeCompare(b.timestamp);
+			return byTimestamp !== 0 ? byTimestamp : rank(a) - rank(b);
+		};
+	}
+
 	getSwipeGroup(): SwipeGroup | undefined {
 		const entries = this.sessionManager.buildContextEntries();
 		// Find the swipe unit at the visible tail: skip trailing harness
@@ -2348,7 +2388,7 @@ export class AgentSession {
 			if (entry.message.role !== role) continue;
 			versions.push(entry);
 		}
-		versions.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+		versions.sort(this._versionOrder());
 		const currentIndex = versions.findIndex((entry) => entry.id === unit.id);
 		if (currentIndex < 0) return undefined;
 		return { anchorEntryId, versions, currentIndex, role };
@@ -2537,7 +2577,7 @@ export class AgentSession {
 			if (entry.deletedAt !== undefined || entry.supersededBy !== undefined) continue;
 			remaining.push(entry);
 		}
-		remaining.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+		remaining.sort(this._versionOrder());
 		return remaining;
 	}
 
@@ -2595,7 +2635,7 @@ export class AgentSession {
 					if (entry.deletedAt !== undefined || entry.supersededBy !== undefined) continue;
 					versions.push(entry);
 				}
-				versions.sort((a, b) => a.timestamp.localeCompare(b.timestamp));
+				versions.sort(this._versionOrder());
 				const leafInside = this._leafWithinIds(new Set(versions.map((entry) => entry.id)));
 				const candidates = selected.filter(
 					(entry) => entry.parentId === anchorEntryId && entry.message.role === role,
