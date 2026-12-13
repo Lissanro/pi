@@ -19,6 +19,7 @@ import {
 	thingsMessages as things,
 	translationsFacet,
 } from "@earendil-works/p4/v1";
+import { messages as auth } from "@earendil-works/p4/v1/auth";
 import { messages as backup } from "@earendil-works/p4/v1/backup";
 import { messages as coding } from "@earendil-works/p4/v1/coding";
 import { messages as control } from "@earendil-works/p4/v1/control";
@@ -30,6 +31,7 @@ import { messages as loginImport } from "@earendil-works/p4/v1/login-import";
 import { messages as mcp } from "@earendil-works/p4/v1/mcp";
 import { messages as mentions } from "@earendil-works/p4/v1/mentions";
 import { messages as notes } from "@earendil-works/p4/v1/notes";
+import { messages as ports } from "@earendil-works/p4/v1/ports";
 import { messages as preferences } from "@earendil-works/p4/v1/preferences";
 import { messages as prompt } from "@earendil-works/p4/v1/prompt";
 import { messages as providers } from "@earendil-works/p4/v1/providers";
@@ -50,6 +52,7 @@ import german from "../web.ts";
 
 /** The built-in plugins' catalogs, by file under `plugins/`. */
 const pluginSources: Record<string, Messages<string, Catalog>> = {
+	"auth/messages.ts": auth,
 	"backup/messages.ts": backup,
 	"chrome/messages.ts": chrome,
 	"coding/messages.ts": coding,
@@ -63,6 +66,7 @@ const pluginSources: Record<string, Messages<string, Catalog>> = {
 	"mcp/messages.ts": mcp,
 	"mentions/messages.ts": mentions,
 	"notes/messages.ts": notes,
+	"ports/messages.ts": ports,
 	"preferences/messages.ts": preferences,
 	"prompt/messages.ts": prompt,
 	"providers/messages.ts": providers,

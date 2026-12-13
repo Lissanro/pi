@@ -16,10 +16,13 @@ import {
 	type Workspace,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { useHeld, useLocate, useThingHold, useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
+import { locatedThing, useHeld, useLocate, useThingHold, useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
 import { useMemo } from "react";
 
-/** The reference's methods Share holders call (setRole, unsetRole, setPrivate, invite, revokeInvite, makeGroup). */
+/**
+ * The reference's methods Share holders call (setRole, unsetRole, setPrivate, invite, revokeInvite, makeGroup,
+ * removeGroup).
+ */
 export type ShareTicks = WithTicks<typeof Workspace, ["share"]>;
 
 /**
@@ -31,9 +34,7 @@ export function useShareTicks(workspace: WorkspaceId, thing: ThingId | undefined
 	const here = withTicks(held.kind === "ready" ? held.ref : undefined, "share");
 	const located = useLocate(thing === undefined ? undefined : { workspace, thing });
 	if (here === undefined || thing === undefined) return here;
-	if (located.kind !== "ready" || located.placement === "people" || located.placement === "workspace")
-		return undefined;
-	return located.row.shares ? here : undefined;
+	return locatedThing(located)?.shares === true ? here : undefined;
 }
 
 /** The plugin roles "More roles" offers, for people's rows and for a session's agents' rows. */

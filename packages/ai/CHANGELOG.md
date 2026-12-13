@@ -6,6 +6,17 @@
 
 - Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
 
+## [1.10.0] - 2026-12-11
+
+### Added
+
+- Added the `claudeCodeToolNames` option (`anthropicProvider({ claudeCodeToolNames: false })`, `anthropicMessagesApi(settings)`, or per request on `AnthropicOptions`) to send tools under their own names with an Anthropic OAuth token instead of Claude Code's (`read` instead of `Read`). Default: renamed, as before ([#13015](https://github.com/earendil-works/pi/pull/13015) by [@davidbrai](https://github.com/davidbrai))
+- Added GPT-6.3 Astra (`gpt-6.3-astra`) to the OpenAI and OpenAI Codex providers with official pricing ($8 input, $0.40 cached input, $10 cache writes, $40 output; long-context tier above 272k), tool search, additional tools, and mid-conversation effort changes. It rejects reasoning effort `none` and `minimal`, so `off` is unavailable
+
+### Fixed
+
+- Fixed Qwen Token Plan models with a thinking toggle (qwen3.8, DeepSeek V4, Kimi K3.1) clamping thinking level `off` to `low`, and capped thinking on toggle-only qwen3.6/qwen3.7 models with `thinking_budget` ([#12996](https://github.com/earendil-works/pi/issues/12996), [#13023](https://github.com/earendil-works/pi/pull/13023) by [@petrroll](https://github.com/petrroll))
+
 ## [1.9.1] - 2026-12-10
 
 ## [1.9.0] - 2026-12-09

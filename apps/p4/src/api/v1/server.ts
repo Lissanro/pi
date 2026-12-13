@@ -5,8 +5,8 @@
 // workers holds (`SessionAccess`), the base's plugin state (applies, plugin rows, failures; read only), the token
 // helpers sign-ins use, `isJsonValue`; and the things layer's server side (target §3-§15: `thingServer`,
 // `workspaceServer` and their hooks, `Things`, `People`, `OneThing`, `ThingRecords` and `ThingCleanups`,
-// `PersonsRemoved`, `makeThing`, `callerOf`, `givesTo`, `abortWhenLost`, the owner check `OwnerAccess` and
-// `admitOwner`). Built-in plugins' server contracts are `@earendil-works/p4/v1/server/<plugin>`.
+// `PersonsRemoved`, `makeThing`, `thingIdFor`, `callerOf`, `givesTo`, `abortWhenLost`, the owner check `OwnerAccess`
+// and `admitOwner`). Built-in plugins' server contracts are `@earendil-works/p4/v1/server/<plugin>`.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -25,9 +25,16 @@ import type { HttpRequest, ListenAddress } from "@earendil-works/chord/http";
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { PluginScript, RolloutHost, RolloutResult } from "@earendil-works/chord/plugins";
 import type { P4Principal } from "../../app.ts";
-import type { FolderPath, SessionId, SignInId } from "./ids.ts";
 import type { Session } from "./index.ts";
-import type { ApplyRecord, BaseComparison, HostFailures, PluginMarks, PluginRow, ProblemRow } from "./plugin-state.ts";
+import type { FolderPath, SessionId, SignInId } from "./shared/ids.ts";
+import type {
+	ApplyRecord,
+	BaseComparison,
+	HostFailures,
+	PluginMarks,
+	PluginRow,
+	ProblemRow,
+} from "./shared/plugin-state.ts";
 // `/v1` evaluates first: the things layer's files this module exports import it and call its `plugin()` at their top
 // level, so a module whose first import is this one finds `/v1` loaded.
 import "./index.ts";
@@ -193,12 +200,12 @@ export {
 	thingServer,
 	workspaceServer,
 } from "../../things/thing-server.ts";
-export { makeThing, makeWorkspace, setRowFacts } from "../../things/things-object.ts";
+export { makeThing, makeWorkspace, setRowFacts, thingIdFor } from "../../things/things-object.ts";
 // `/v1`'s, here too: a server facet checks its own trust boundaries with it, as every host does.
-export { checkValue } from "./check-value.ts";
-export * from "./control.ts";
-export { loadProvider } from "./providers.ts";
-export { SessionAccess } from "./session-access.ts";
+export { checkValue } from "./shared/check-value.ts";
+export * from "./shared/control.ts";
+export { loadProvider } from "./shared/providers.ts";
+export { SessionAccess } from "./shared/session-access.ts";
 
 /** The server's process values, for plugins: what only the base has. */
 export type ServerRuntime = {
@@ -261,6 +268,11 @@ export type ServerRuntime = {
 	 * report fence, target §9).
 	 */
 	currentWorker(session: SessionId): string | undefined;
+	/**
+	 * Follows whether session `session` has a current worker (`currentWorker`): a reader of a worker's objects holds
+	 * them only while it is `true`, so reading never starts a worker (the sessions plugin's `SessionWorker`).
+	 */
+	followWorker(session: SessionId): FollowAttach<boolean>;
 	/**
 	 * The runner the route starts workers with now: the one runner with the wraps composed over it
 	 * (`WorkerRunnerWraps`; `undefined` while no runner is contributed). A plugin removing a session's worker data or

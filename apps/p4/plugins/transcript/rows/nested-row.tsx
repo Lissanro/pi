@@ -4,6 +4,7 @@
 
 import { Text } from "@earendil-works/elanor-react";
 import { useMessageText, useRegistry } from "@earendil-works/p4/v1/web";
+import { useMemo } from "react";
 import { callStatus, cardWords, liveNested, toolCallOf } from "../cards.ts";
 import { type NestedCall, ToolCards } from "../contract.web.ts";
 import type { CallRef } from "../rows.ts";
@@ -13,8 +14,13 @@ import styles from "./rows.module.css";
 /** Settled script `call`'s call `toolCall`. */
 export function NestedRow({ call, toolCall }: { readonly call: CallRef; readonly toolCall: string }) {
 	const { session } = useTranscript();
-	const script = toolCallOf(call, undefined, undefined, callStatus(call, undefined, false), session);
-	const nested = script.calls?.find((each) => each.toolCall === toolCall);
+	const nested = useMemo(
+		() =>
+			toolCallOf(call, undefined, undefined, callStatus(call, undefined, false), session).calls?.find(
+				(each) => each.toolCall === toolCall,
+			),
+		[call, session, toolCall],
+	);
 	return nested === undefined ? null : <NestedCard call={nested} />;
 }
 
@@ -22,7 +28,9 @@ export function NestedRow({ call, toolCall }: { readonly call: CallRef; readonly
 export function LiveNestedRow({ parent, toolCall }: { readonly parent: string; readonly toolCall: string }) {
 	const { session } = useTranscript();
 	const slot = useLiveSlice(`nested:${parent}`)?.find((each) => each.callId === toolCall);
-	return slot === undefined ? null : <NestedCard call={liveNested(slot, { session })} />;
+	// One nested call per slot: the live store keeps an unchanged slot's object.
+	const nested = useMemo(() => (slot === undefined ? undefined : liveNested(slot, { session })), [slot, session]);
+	return nested === undefined ? null : <NestedCard call={nested} />;
 }
 
 /** The call's card: its tool's `CallDetail`, else its words. */

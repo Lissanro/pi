@@ -14,7 +14,7 @@ import { BUILT_IN_MODEL_PROVIDERS } from "@earendil-works/p4/v1/providers";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
-import { FauxModelProvider } from "../../src/api/v1/faux-model-provider/contract.ts";
+import { FauxModelProvider } from "../../src/api/v1/testing/faux-model-provider/contract.ts";
 import { recordedTicksOf } from "../../src/things/kind-forms.ts";
 import { type RungTable, rungTableOf, type TableTick, ticksAt } from "../../src/things/rung-table.ts";
 import { ADMIN_REACH, type Reach } from "../../src/things/rungs.ts";
@@ -201,11 +201,12 @@ const MATRIX: readonly {
 		kind: AgentKind,
 		people: [
 			["read"],
-			["read", "send", "stop"],
-			["configure", "read", "send", "stop"],
-			["configure", "read", "send", "stop"],
+			["archive", "read", "send", "stop"],
+			["archive", "configure", "read", "send", "stop"],
+			["archive", "configure", "read", "send", "stop"],
 		],
-		agents: [["read"], ["read"], ["configure", "read"], ["configure", "read"]],
+		// Archive is for all from Participant: the session's own agents archive their subagents through their Editor role.
+		agents: [["read"], ["archive", "read"], ["archive", "configure", "read"], ["archive", "configure", "read"]],
 	},
 	{
 		kind: SessionDefaultsKind,

@@ -158,7 +158,7 @@ fixture: pin it at two sizes when the rule is "constant".
   `chord.backpressure.wait`. A slow consumer stalls only its own origin. The waves test does
   not count these stalls.
 - **Renders.** React's Profiler reports nothing in the page's production build: count commits through the DevTools
-  hook (`COUNT_RENDERS`, `plugins/transcript/test/page-tools.ts`, installed before the page loads), and pin
+  hook (`COUNT_RENDERS`, `test/transcript-page.ts`, installed before the page loads), and pin
   renders per row against the frames drawn:
 
 ```ts
@@ -167,6 +167,10 @@ fixture: pin it at two sizes when the rule is "constant".
 				assert.deepEqual(others, [], `no committed row rendered: ${JSON.stringify(renders)}`);
 				assert.ok(renders[streamed]! <= drawn + 2, `${renders[streamed]} renders in ${drawn} frames`);
 ```
+
+  On page stand-ins the same hook counts in milliseconds: `rendered(name)` answers each render of a component since the
+  last read, by key (`plugins/notes/test/notes-view.test.tsx`: an add renders only its row); a count that needs the
+  production build or frames stays in the browser.
 
 ## Rules
 
@@ -225,7 +229,7 @@ results.time("worker: start to its first object", starts.slice(1), { cold: start
 ```
 
 **Heap read with the in-memory recorder.** It keeps every span and measurement, so the heap grows with every operation:
-a false leak. Memory and timing passes use no recorder (`kindServer(plugin, Kind, ctx, [], "none")`).
+a false leak. Memory and timing passes use no recorder (`kindServerOn(plugin, Kind, ctx, [], "none")`, `test/things/kind-server.ts`).
 
 **Memory read right after the work, or from source.** The reading comes before the memory reducer ran, or counts the
 unbundled sources: use `settled`, and a release for the budget.
@@ -249,8 +253,6 @@ after a start, whichever comes first: time them in the order a Pi meets them.
 
 ## Don't copy
 
-- `plugins/notes/test/notes-view.test.ts` (its `vm` module loader): renders counted in a `vm` with a stubbed page API,
-  not on the page.
 - `plugins/coding/test/rail-data.test.ts`: a second copy of the DevTools render counter; use `COUNT_RENDERS`.
 
 ## Where to read next

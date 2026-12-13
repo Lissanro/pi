@@ -147,9 +147,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode's card shows the script's result",
 		file: "plugins/transcript/script-detail.tsx",
-		find: "<CallResult call={call} />",
-		replace: "",
-		tests: ["plugins/transcript/test/codemode-card.test.ts"],
+		find: '{output === null ? null : <CodeSection label={t("output")} code={output} />}',
+		replace: "null",
+		tests: ["plugins/transcript/test/script-detail.test.ts"],
+		fails: "the script's output shows below its source",
 	},
 	{
 		rule: "header items in plugin order",
@@ -198,12 +199,13 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/transcript/script-detail.tsx",
 		find: '(nested) => nested.status === "error"',
 		replace: "() => false",
-		tests: ["plugins/transcript/test/codemode-card.test.ts"],
+		tests: ["plugins/transcript/test/script-detail.test.ts"],
+		fails: "the calls' count names the failed one",
 	},
 	{
 		rule: "a focused thing with no view shows its Settings face in the app",
 		file: `${C}/coding-app.tsx`,
-		find: '<Settings target={target} titled={target.kind === "thing" ? "host" : undefined} />',
+		find: '<Settings manage={CODING_MANAGE} target={target} titled={target.kind === "thing" ? "host" : undefined} />',
 		replace: "null",
 		tests: APP,
 	},
@@ -398,15 +400,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a level's rows are kept while its held level is",
 		file: `${C}/rail-model.ts`,
-		find: "if (kept !== undefined && kept.showThings === showThings && kept.thingName === inputs.thingName) return kept.level;",
+		find: "\tif (\n\t\tkept !== undefined &&\n\t\tkept.showThings === showThings &&\n\t\tkept.thingName === inputs.thingName &&\n\t\tkept.grouping === inputs.grouping\n\t)\n\t\treturn kept.level;\n",
 		replace: "",
 		tests: MODEL,
 	},
 	{
 		rule: "4b things here and from above apart, the hidden ones apart",
 		file: `${C}/rail-model.ts`,
-		find: "above: rows.filter((row) => row.from !== null && !row.hidden).map(rowOf),",
-		replace: "above: rows.filter((row) => row.from !== null).map(rowOf),",
+		find: "const above = rows.filter((row) => row.from !== null && !row.hidden).map(rowOf);",
+		replace: "const above = rows.filter((row) => row.from !== null).map(rowOf);",
 		tests: MODEL,
 	},
 	{

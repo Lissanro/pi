@@ -20,12 +20,12 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { BROWSER_SKIP, DESKTOP, ids, type OpenedPage, PHONE, SHOTS, thingsStore } from "@earendil-works/p4/v1/testing";
+import { at, floodHeld, pathTo, recordFrames, sentHolds } from "../../../test/page-tools.ts";
 import { TagKind } from "../../../test/plugins/chrome-kinds/contract.ts";
 import { WITHOUT_APPS } from "../../../test/support.ts";
-import { recordFrames, sentHolds } from "./page-world.ts";
-import { at, paging, pathTo, personOf } from "./test-app-page.ts";
+import { paging, personOf } from "../../../test/test-app-page.ts";
 
 /** Waits until the shown app's `data-` attribute `name` is `value`. */
 function app(page: OpenedPage, name: string, value: string): Promise<void> {
@@ -122,9 +122,9 @@ describe("the page host", { skip: BROWSER_SKIP }, () => {
 			// A Participant of A, with her own None row on the secret notes: neither let in nor managing them.
 			const anna = personOf(tree, "anna");
 			await writes.role(anna, "participant", { workspace: tree.A });
-			const secret = await writes.thing("Secret notes", { workspace: tree.A });
+			const secret = await writes.thing("Secret notes", { kind: NotesKind.name, workspace: tree.A });
 			await writes.role(anna, "none", { workspace: tree.A, thing: ids.thing(secret) });
-			const mine = await writes.thing("Open notes", { workspace: tree.A });
+			const mine = await writes.thing("Open notes", { kind: NotesKind.name, workspace: tree.A });
 			// From the document's start: whether the notes view ever drew anything (its empty state, the thing's name).
 			await page.browser.call("Page.addScriptToEvaluateOnNewDocument", {
 				source: `window.drawn = false;
@@ -148,7 +148,7 @@ describe("the page host", { skip: BROWSER_SKIP }, () => {
 		await paging(
 			"anna",
 			async (page, { pi, A, C }, writes) => {
-				const notes = await writes.thing("Accessible notes", { workspace: ids.workspace(A) });
+				const notes = await writes.thing("Accessible notes", { kind: NotesKind.name, workspace: ids.workspace(A) });
 				await recordFrames(page);
 				const cases = [
 					{ wrong: pathTo([pi, C]), contract: "pi.things.workspace", id: C },
@@ -166,7 +166,7 @@ describe("the page host", { skip: BROWSER_SKIP }, () => {
 						(frame) => frame.contract === contract && frame.params.includes(id),
 					);
 					assert.ok(hold !== undefined, `${contract} held beside Locate`);
-					await page.browser.evaluate(`void window.dispatchEvent(new Event("held-flood.run"))`);
+					await floodHeld(page);
 					await page.browser.wait(`document.documentElement.dataset.heldFlood === "1"`);
 					// Its release frame: kind 2, then the hold's id (a varint).
 					await page.browser.wait(
@@ -368,7 +368,10 @@ describe("home", { skip: BROWSER_SKIP }, () => {
 					async (page) => {
 						await page.server.host.root(
 							async (ctx) =>
-								(await ctx.get(ThingsStore, {})).setDefaultApp({ app: ids.view("p4-test-home.launcher") }, ctx),
+								(await thingsStore(page.server.host, ctx)).setDefaultApp(
+									{ app: ids.view("p4-test-home.launcher") },
+									ctx,
+								),
 							context,
 						);
 						await page.open("/");
@@ -383,7 +386,8 @@ describe("home", { skip: BROWSER_SKIP }, () => {
 						await app(page, "root", "");
 						// A default no app has is skipped: the first app by plugin name draws.
 						await page.server.host.root(
-							async (ctx) => (await ctx.get(ThingsStore, {})).setDefaultApp({ app: ids.view("gone.app") }, ctx),
+							async (ctx) =>
+								(await thingsStore(page.server.host, ctx)).setDefaultApp({ app: ids.view("gone.app") }, ctx),
 							context,
 						);
 						await page.open("/");

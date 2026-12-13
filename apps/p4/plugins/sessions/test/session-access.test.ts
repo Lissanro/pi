@@ -22,10 +22,10 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { callerKey, SessionAccess } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, Place, within } from "@earendil-works/p4/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
-import { TestArea } from "../../../test/things/kinds.ts";
-import { collected, within } from "../../../test/until.ts";
+import { BOARD } from "../../../test/things/kinds.ts";
+import { collected } from "../../../test/until.ts";
 import { SessionDefaultsKind, SessionWorkspace } from "../contract.ts";
 import {
 	onWorkspace as holding,
@@ -38,7 +38,9 @@ import {
 let s: SessionsServer;
 
 beforeEach(async () => {
-	s = await sessionsServer(context);
+	// The board kind beside: a session keeps something for an Editor to make once its defaults thing (one per place)
+	// lives there, so Kim's hold of S keeps its `make` (and its admission) through her own make.
+	s = await sessionsServer(context, [BOARD]);
 });
 
 afterEach(() => s.close());
@@ -95,7 +97,7 @@ describe("the answer", () => {
 	it("is null for a workspace, an archived session and a private session's outsider", async () => {
 		const ann = await s.n.person("Ann");
 		const area = await s.n.things.makeWorkspace(
-			{ kind: TestArea.name, workspace: s.n.pi, name: "Area", input: {}, by: BY },
+			{ kind: Place.name, workspace: s.n.pi, name: "Area", input: {}, by: BY },
 			context,
 		);
 		// Asked about a workspace that is no session.
@@ -121,7 +123,7 @@ describe("ERNDL-1503's own case: a group's Editor row on a project", () => {
 	it("gives Kim, in the group, every Editor tick in a session another made below: the agent's and the place's", async () => {
 		const things = s.n.things;
 		const p = await things.makeWorkspace(
-			{ kind: TestArea.name, workspace: s.n.pi, name: "P", input: {}, by: BY },
+			{ kind: Place.name, workspace: s.n.pi, name: "P", input: {}, by: BY },
 			context,
 		);
 		const person = await things.createPerson({ name: "Kim", madeBy: BY }, context);
@@ -212,6 +214,39 @@ describe("ERNDL-1503's own case: a group's Editor row on a project", () => {
 			assert.deepEqual(answer.value, { agentThing: agent, ticks: ["archive", "configure", "read", "send", "stop"] }),
 		);
 		await onWorkspace(kim, session, async (ref) => assert.ok(workspaceMethods(ref).includes("setRole")));
+	});
+});
+
+describe("a make that takes the maker's last Make", () => {
+	it("answers with its thing; the next call meets the workspace without Make", async () => {
+		// Nothing beside: a session offers its Editors only Session defaults, one per place.
+		const t = await sessionsServer(context);
+		try {
+			const session = await t.session("S");
+			const kim = await t.n.person("Kim", session);
+			await holding(
+				t,
+				kim,
+				session,
+				async (ref, ctx) => {
+					assert.ok(workspaceMethods(ref).includes("makeThing"));
+					// Her make commits and takes her Make: the call answers with its thing all the same.
+					const { thing } = await ref.makeThing!(
+						{ kind: SessionDefaultsKind.name, name: "Kim's", input: NO_PRESET },
+						ctx,
+					);
+					assert.ok(thing);
+					await until(
+						ref.state,
+						(state) => state.kind === "live" && ref.makeThing === undefined,
+						within("no Make", ctx),
+					);
+				},
+				context,
+			);
+		} finally {
+			await t.close();
+		}
 	});
 });
 

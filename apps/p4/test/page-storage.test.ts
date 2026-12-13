@@ -5,7 +5,8 @@
 // entry follows the head's read of the token (shown signed out when the head read none, loaded again when the token
 // went since); a page started without a token deletes nothing; the token a page starts with is kept in this tab's
 // session storage (what its Sign out ends), and a page started without one keeps none there; every render of its one
-// root is inside Base UI's `CSPProvider` with `disableStyleElements` (the CSP blocks Base UI's inline style). In a
+// root is inside Base UI's `CSPProvider` with `disableStyleElements` (the CSP blocks Base UI's inline style), around the
+// Markdown engines' provider. In a
 // browser, at both widths, light and dark: a page opened without a token shows itself signed out, its scripts served
 // signed out, nothing deleted from storage; a signed-in page whose sign-in is revoked loses its link, its token answers
 // 401, and it forgets the token and loads again signed out; of two tabs, the old one's refused token is forgotten only
@@ -27,8 +28,9 @@ import {
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { BROWSER_SKIP, ids, type OpenedPage, openPage, SHOTS } from "@earendil-works/p4/v1/testing";
 import { transform } from "esbuild";
-import { LOOKS, type Look } from "../plugins/things/test/page-world.ts";
 import { SIGNED_IN_PATH } from "../src/app.ts";
+
+import { LOOKS, type Look } from "./page-tools.ts";
 
 /**
  * The page's entry run in a sandbox with `stored` as the origin's storage and `tab` as the tab's, after a head that read
@@ -60,11 +62,13 @@ async function page(
 				draw = options.render;
 			},
 		},
-		"@earendil-works/p4/v1": { defineFacet: () => ({}) },
 		"@earendil-works/p4/v1/web": { HostProvider: "HostProvider" },
-		"../api/v1/route.ts": { startPageHistory: () => {} },
-		"../api/v1/follow-links.ts": { followLinks: () => {} },
+		"../api/v1/web/route.ts": { startPageHistory: () => {} },
 		"@earendil-works/elanor-react": { CSPProvider: "CSPProvider" },
+		"@earendil-works/elanor-markdown/react": { MarkdownEnginesProvider: "MarkdownEnginesProvider" },
+		"./engines.ts": { markdownEngines: () => ({}) },
+		"./page-facet.ts": { pageFacet: () => ({}) },
+		"./web-modules.ts": { WEB_MODULES: {} },
 		"./signed-out.tsx": { SignedOut: "SignedOut" },
 		"./too-old.tsx": { TooOld: "TooOld" },
 		"react/jsx-runtime": { jsx: element, jsxs: element },
@@ -75,12 +79,17 @@ async function page(
 				return {
 					render: (shown: {
 						type: unknown;
-						props: { disableStyleElements?: boolean; children?: { type: unknown } };
+						props: {
+							disableStyleElements?: boolean;
+							children?: { type: unknown; props: { children?: { type: unknown } } };
+						};
 					}) =>
 						void rendered.push(
-							shown.type === "CSPProvider" && shown.props.disableStyleElements === true
-								? shown.props.children?.type
-								: `not in the CSP provider: ${String(shown.type)}`,
+							shown.type !== "CSPProvider" || shown.props.disableStyleElements !== true
+								? `not in the CSP provider: ${String(shown.type)}`
+								: shown.props.children?.type !== "MarkdownEnginesProvider"
+									? `not in the engines' provider: ${String(shown.props.children?.type)}`
+									: shown.props.children.props.children?.type,
 						),
 				};
 			},

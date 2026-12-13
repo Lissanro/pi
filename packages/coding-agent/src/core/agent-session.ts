@@ -1909,6 +1909,16 @@ export class AgentSession {
 		return { id, name, provider };
 	}
 
+	/**
+	 * The live base prompt options, set to name the model the next request goes to. A model switch does not rebuild
+	 * them, so `before_agent_start` and `getSystemPromptOptions()` would otherwise show the model of the last rebuild,
+	 * and a prompt an extension builds from them would send it.
+	 */
+	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
+		this._baseSystemPromptOptions.model = this._promptModel();
+		return this._baseSystemPromptOptions;
+	}
+
 	/** Current retry attempt (0 if not retrying) */
 	get retryAttempt(): number {
 		return this._retryAttempt;
@@ -3881,7 +3891,7 @@ export class AgentSession {
 		}
 
 		const selectedToolsBefore = this._baseSystemPromptOptions.selectedTools;
-		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._baseSystemPromptOptions);
+		const result = await this._extensionRunner.emitBeforeAgentStart(trigger, this._currentBaseSystemPromptOptions());
 		// Handlers may edit event.systemPromptOptions.selectedTools or call setActiveTools(),
 		// which updates the live loadout instead. An explicit edit wins; otherwise the live
 		// loadout is authoritative, so a setActiveTools() call is not undone here.
@@ -5884,7 +5894,7 @@ export class AgentSession {
 					})();
 				},
 				getSystemPrompt: () => this.systemPrompt,
-				getSystemPromptOptions: () => this._baseSystemPromptOptions,
+				getSystemPromptOptions: () => this._currentBaseSystemPromptOptions(),
 				executeTool: (callerId, name, args, options) => this._executeNestedToolCall(callerId, name, args, options),
 				getCallableTools: () => this._getCallableTools(),
 			},

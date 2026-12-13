@@ -24,6 +24,8 @@ export const page = thingsPlugin.messages(
 			opensWithAbove: (app: string) => `Inherited: ${app}`,
 			settings: "Settings",
 			settingsOf: (name: string) => `Settings of ${name}`,
+			// The Settings face's way up: the Settings of the place it is seen from, or of a place's parent.
+			settingsUp: (place: string) => `${place} Settings`,
 			archive: "Archive",
 			setHere: "set here",
 			fromNamed: (name: string) => `from ${name}`,
@@ -242,6 +244,8 @@ export const page = thingsPlugin.messages(
 			removeFromGroup: (group: string) => `Remove from ${group}`,
 			removeMemberNote: (name: string, group: string) =>
 				`Removes ${name} from ${group}; they keep whatever they have elsewhere.`,
+			// A member's sheet with nothing to do: their page isn't located from the place the group is seen from.
+			memberNoPage: "Their page opens from a place you share with them.",
 			usedIn: "Used in",
 			roleInPlace: (place: string) => `Role in ${place}`,
 			noRole: "No role",
@@ -294,6 +298,9 @@ export const page = thingsPlugin.messages(
 			membersHidden: "You can't see who is in this group.",
 			addMember: "Add member",
 			removeMember: "Remove",
+			// The group page's Delete question.
+			deleteGroupText: (name: string, members: number) =>
+				`${members === 0 ? `Nobody is in ${name}.` : members === 1 ? `Its member leaves ${name} and stays in this Pi.` : `Its ${members} members leave ${name} and stay in this Pi.`} The roles and open invite links of ${name} go. This can't be undone.`,
 			account: "Account",
 			yourSignIns: "Your sign-ins",
 			managedByNamed: (name: string) => `Managed by ${name}`,

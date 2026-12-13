@@ -1,14 +1,26 @@
 // Where one target sits for a caller (`Locate`, target §14), computed on the server from the World's access rules over
-// its caches, by key: O(depth), O(groups × depth) for a person found through a group, nothing listed. `locate.ts`
-// holds the contract and its answer's shape; it is shared through `/v1` with the page, so the computation lives here,
-// beside the lists' rows it reuses (`list-rows.ts`: the things list's row of a thing, Share's row of a party, the rule
-// that hides a thing from all but a Hide holder). And where one thing lives for a caller let in on it there
-// (`ThingPlace`, `thing-place.ts`): its place by key, then their role on it there, O(depth).
+// its caches, by key: O(depth), O(groups × depth) for a person found through a group, nothing listed; a group with no
+// people row at its home is located there as itself (`groupAtHome`). `locate.ts` holds the contract and its answer's
+// shape; it is shared through `/v1` with the page, so the computation lives here, beside the lists' rows it reuses
+// (`list-rows.ts`: the things list's row of a thing, Share's row of a party, the rule that hides a thing from all but a
+// Hide holder). And where one thing lives for a caller let in on it there (`ThingPlace`, `thing-place.ts`): its place
+// by key, then their role on it there, O(depth).
 
-import type { GroupId, PersonId, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
+import type { GroupId, PersonId, Static, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
 import type { Who } from "./access-rules.ts";
+import type { GroupLine } from "./caches.ts";
 import { type Caller, type Party, partyKey } from "./contract.ts";
-import { EVERY_THING, hereOf, type ListReads, managedRow, memberThrough, shareEntry, thingRow } from "./list-rows.ts";
+import type { GroupInfo } from "./group.ts";
+import {
+	EVERY_THING,
+	groupAtHome,
+	hereAs,
+	type ListReads,
+	managedRow,
+	memberThrough,
+	shareEntry,
+	thingRow,
+} from "./list-rows.ts";
 import type { LocateAnswer, PathRow } from "./locate.ts";
 import { ticksAt } from "./rung-table.ts";
 import { NO_PARENT, opensWithOf } from "./tables.ts";
@@ -32,15 +44,21 @@ export type LocateSource = {
  * row (`people`; a person present only through a group with a role here: their row through it, for a reader who may
  * see that group's members, `memberThrough`), or the workspace's own path row. A thing whose asker isn't present in
  * its workspace but is let in on it by a row on it (an invite to the thing) is located at its home only, its path all
- * inert (`letInAtHome`). One `denied` for every case no list would show (not present, not let in, hidden from a
- * non-holder, gone, `under` not a workspace on the path the asker is present in). Beside it, the parties the answer
- * names besides its target: who set the deciding row of a person's or group's share row (of the group's they are
- * located through), whether their label shows now or not (their label's change asks it again).
+ * inert (`letInAtHome`); a group with no people row for the asker there is located at its home as itself, for its
+ * manager, its members and the owners (`groupAtHome`). One `denied` for every case no list would show (not present,
+ * not let in, hidden from a non-holder, gone, `under` not a workspace on the path the asker is present in). Beside it,
+ * the parties the answer names besides its target: who set the deciding row of a person's or group's share row (of the
+ * group's they are located through), whether their label shows now or not (their label's change asks it again).
  */
 export function locatedOf(r: ListReads, source: LocateSource): ComputedValue<LocateAnswer> {
-	const here = hereOf(r, source.workspace, source.asker);
-	if (here === undefined) return unnamed(source.thing === "" ? DENIED : letInAtHome(r, source));
-	const path = pathOf(r, source.workspace, here.who, source.under);
+	// The asker read once, for every route.
+	const who = r.rules.who(source.asker);
+	const here = hereAs(r, source.workspace, who);
+	if (here === undefined) {
+		if (source.thing !== "") return unnamed(letInAtHome(r, source, who));
+		return unnamed(source.group === "" ? DENIED : groupNotPresent(r, source, who));
+	}
+	const path = pathOf(r, source.workspace, who, source.under);
 	if (path === undefined) return unnamed(DENIED);
 	if (source.thing !== "") {
 		const row = managedRow(r, here, source.thing, EVERY_THING);
@@ -60,8 +78,12 @@ export function locatedOf(r: ListReads, source: LocateSource): ComputedValue<Loc
 				value: { kind: "ready", placement: "people", path, row: entry.row, through: null },
 				named: entry.named,
 			};
+		if (source.person === "") {
+			const row = groupAtHome(r, source.workspace, source.group, who);
+			return unnamed(row === undefined ? DENIED : { kind: "ready", placement: "group", path, row: infoOf(row) });
+		}
 		// A person present only through a group: located for a reader who may see that group's members.
-		const member = source.person === "" ? undefined : memberThrough(r, here, source.person);
+		const member = memberThrough(r, here, source.person);
 		if (member === undefined) return unnamed(DENIED);
 		const { row, through, named } = member;
 		return { value: { kind: "ready", placement: "people", path, row, through }, named };
@@ -107,13 +129,13 @@ function unnamed(value: LocateAnswer): ComputedValue<LocateAnswer> {
  * have a row on, target §8), each inert unless present there; else `denied`. No other thing, list or workspace opens
  * for them through it.
  */
-function letInAtHome(r: ListReads, source: LocateSource): LocateAnswer {
+function letInAtHome(r: ListReads, source: LocateSource, who: Who): LocateAnswer {
 	const { workspace, thing } = source;
 	const row = r.c.things.get({ thing });
 	if (row === undefined) return DENIED;
 	const answer = r.rules.answer(workspace, thing, source.asker);
 	if (answer === undefined) return DENIED;
-	const path = pathOf(r, workspace, r.rules.who(source.asker), source.under);
+	const path = pathOf(r, workspace, who, source.under);
 	if (path === undefined) return DENIED;
 	const depths = r.rules.depths(workspace);
 	return {
@@ -123,6 +145,27 @@ function letInAtHome(r: ListReads, source: LocateSource): LocateAnswer {
 		// Not present here: no Share here, so none on the thing.
 		row: thingRow(r, { workspace, depths }, { row, at: workspace, hidden: false }, false, answer.ticks),
 	};
+}
+
+/**
+ * Group `source.group` at `source.workspace` for an asker (`who`) not present there: located as itself (`group`, its
+ * info) at its home for its manager, a member or an owner (`groupAtHome`), every row of its path inert where they
+ * aren't present (a member present nowhere there); else `denied`. So every group's page opens for those, whether it
+ * has a role anywhere or not, and wherever they are.
+ */
+function groupNotPresent(r: ListReads, source: LocateSource, who: Who): LocateAnswer {
+	const { workspace } = source;
+	// Its line and every one above it live (an archived or cut workspace has no path).
+	if (r.rules.walkOf(workspace) === undefined) return DENIED;
+	const row = groupAtHome(r, workspace, source.group, who);
+	if (row === undefined) return DENIED;
+	const path = pathOf(r, workspace, who, source.under);
+	return path === undefined ? DENIED : { kind: "ready", placement: "group", path, row: infoOf(row) };
+}
+
+/** A group's info as `Group` has it, from its row. */
+function infoOf({ group, name, managedBy }: GroupLine): Static<typeof GroupInfo> {
+	return { group, name, managedBy };
 }
 
 /**

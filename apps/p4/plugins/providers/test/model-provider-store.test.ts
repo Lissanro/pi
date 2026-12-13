@@ -1,56 +1,81 @@
 // The model providers' store: refresh leases, persisted rotation, sign-in selecting a new secret, stale refresh
 // results, cooling, cancellation, interrupted token switches and their recovery on activation, sanitized failures
-// and the serialized credential bound.
+// and the serialized credential bound; a login following an environment variable: its key in Secrets as pi-ai's API
+// key and its variable as the row's source (`EnvLogins.variables` answering it), a new key replacing it at the same
+// token and logged by the variable's name only, the same key or another variable's changing nothing, a stored key
+// that can't be read (a restored Pi's) replaced by a new secret, a sign-in again with a typed key ending the
+// following; and rows version 1 wrote read as stored.
 
 import assert from "node:assert/strict";
-import { chmod, rename } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, mkdir, mkdtemp, rename } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
+	type Credential,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	method,
+	NO_TIME,
+	obj,
 	type Provider,
 	type Reference,
+	str,
 	until,
 	type WorkspaceId,
 	withCancel,
 } from "@earendil-works/p4/v1";
+import { flowOf, type LoginSource } from "@earendil-works/p4/v1/auth";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { OneThing, openNodeSqliteDatabase, ThingRecords } from "@earendil-works/p4/v1/server";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/auth";
 import { MAX_SECRET_VALUE_BYTES, Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { fauxProvider } from "@earendil-works/p4/v1/worker";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { RecordWrites } from "../../../src/things/thing-records.ts";
+import { RecordWrites, THINGS_STORE } from "../../../test/things/faults.ts";
+import { world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
-import { FileVaults, fileVaultKeyPath } from "../../secrets/file-vault.ts";
-import { flowOf, ModelProviderInput, ModelProviderV1, type ProviderId } from "../contract.ts";
+import { fileVaultKeyPath, gateKeyRead } from "../../../test/vault-key.ts";
+import { EnvLogins } from "../contract.server.ts";
+import { LoginSourceInfo, ModelProviderInput, ModelProviderV1, ProviderId, ProviderTypeId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
+import { RowsV1 } from "../model-provider-store.ts";
 import { ModelProviderStore } from "../own.server.ts";
 import { providersPlugin } from "../plugin.ts";
 import { own } from "./own-ids.ts";
-import { type Person, type ProvidersServer, providersServer, storedProvider } from "./server-world.ts";
+import {
+	holdProviderSignIn,
+	type Person,
+	type ProvidersServer,
+	providersServer,
+	providersServerIn,
+	storedProvider,
+} from "./server-world.ts";
 import { workerWorld } from "./worker-world.ts";
 
 /** The secrets plugin's records' owner on the things store: its name. */
 const SECRETS_OWNER = ids.plugin("pi.secrets");
 
-const Kind = providersPlugin.thing("test-oauth", {
-	implements: ModelProviderV1,
-	version: 1,
-	make: { atLeast: "editor", for: "people" },
-	ticks: {},
-	input: ModelProviderInput,
-});
+const Kind = providersPlugin
+	.thing("test-oauth", {
+		implements: ModelProviderV1,
+		version: 1,
+		make: { atLeast: "editor", for: "people" },
+		ticks: {},
+		input: ModelProviderInput,
+	})
+	.evolve((e) => e.addState("source", LoginSourceInfo));
 
 const EXPIRED = { type: "oauth", access: "old-access", refresh: "faux-refresh-old", expires: 1 } as const;
 const WINNER = "faux-new-sign-in";
+const WINNING_KEY = { type: "api_key", key: WINNER } as const;
 const DIAGNOSTIC = "faux-provider-private-diagnostic";
 
 /** The test provider's pi-ai id. */
 const TEST_OAUTH = own.providerType("test-oauth");
+const TEST_FLOW = flowOf(Kind);
 
 /** `provider` as the providers registry holds it, under the test's id. */
 const testType = (provider: Provider) => ({
@@ -118,7 +143,7 @@ let thing: ProviderId;
 beforeEach(async () => {
 	test = oauthProvider();
 	s = await providersServer(
-		[{ flow: flowOf(Kind), provider: test.provider }],
+		[{ flow: TEST_FLOW, provider: test.provider }],
 		[
 			{
 				name: "test-oauth-kind",
@@ -134,6 +159,15 @@ afterEach(async () => {
 	mock.restoreAll();
 	await s.close();
 });
+
+/** Holds a test sign-in for this provider kind, before the case chooses when to adopt it. */
+function holdSignIn(provider: ProviderId, credential: Credential, source?: LoginSource) {
+	return holdProviderSignIn(
+		s.host,
+		{ provider, providerType: TEST_OAUTH, flow: TEST_FLOW, credential, source },
+		context,
+	);
+}
 
 /** The refusal of a model provider that needs a sign-in again. */
 const signInAgain = (error: { readonly code?: unknown }) => error.code === "pi.providers.sign-in-again";
@@ -199,10 +233,7 @@ async function replaceThroughThing(person: Person, workspace: WorkspaceId, thing
 
 describe("refreshing", () => {
 	it("refreshes an expired credential once for two requests at once; both get the rotated one, which is stored", async () => {
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const before = tokenOf(thing);
 		const [one, two] = await Promise.all([
 			store.authorize({ provider: thing }, context),
@@ -252,6 +283,7 @@ describe("refreshing", () => {
 				method: "api_key",
 				status: "signedIn",
 				models: ["fresh"],
+				source: { kind: "stored" },
 			});
 			assert.ok(logged.every((line) => !line.includes(EXPIRED.refresh) && !line.includes(WINNER)));
 			const worker = await workerWorld(s.host, workspace, context);
@@ -269,28 +301,18 @@ describe("refreshing", () => {
 	});
 
 	it("does not refresh the new secret on a request that read the old one", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const again = await holdSignIn(thing, { ...EXPIRED, refresh: "faux-new-refresh" });
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const loadKey = FileVaults.prototype.loadKey;
-		const gate = t.mock.method(
-			FileVaults.prototype,
-			"loadKey",
-			async function (this: FileVaults, ...args: Parameters<typeof loadKey>) {
-				gate.mock.restore();
-				const key = await loadKey.call(this, ...args);
-				reached.resolve();
-				await release.promise;
-				return key;
-			},
-		);
+		gateKeyRead(t, async () => {
+			reached.resolve();
+			await release.promise;
+		});
 		const stale = assert.rejects(store.authorize({ provider: thing }, context), { code: "pi.providers.auth-failed" });
 		try {
 			await reached.promise;
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { ...EXPIRED, refresh: "faux-new-refresh" } },
-				context,
-			);
+			await store.replace(again, context);
 			const selected = tokenOf(thing);
 			release.resolve();
 			await stale;
@@ -304,7 +326,8 @@ describe("refreshing", () => {
 	});
 
 	it("does not settle an older rotation's metadata after a new sign-in", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const again = await holdSignIn(thing, WINNING_KEY);
 		const written = Promise.withResolvers<void>();
 		const deliver = Promise.withResolvers<void>();
 		const root = s.host.root.bind(s.host);
@@ -323,10 +346,7 @@ describe("refreshing", () => {
 		try {
 			await written.promise;
 			assert.ok(await stored(thing, (value) => new TextDecoder().decode(value).includes("access-1")));
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-				context,
-			);
+			await store.replace(again, context);
 			const winner = tokenOf(thing);
 			deliver.resolve();
 			await stale;
@@ -341,17 +361,14 @@ describe("refreshing", () => {
 	});
 
 	it("does not cool a new sign-in when the old refresh fails", async () => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
 		test.state.pause = pause;
 		test.state.fail = true;
 		const stale = assert.rejects(store.authorize({ provider: thing }, context), { code: "pi.providers.auth-failed" });
 		try {
 			assert.equal(await pause.started.promise, EXPIRED.refresh);
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-				context,
-			);
+			await store.replace(await holdSignIn(thing, WINNING_KEY), context);
 			pause.release.resolve();
 			await stale;
 			assert.equal((await rowOf(thing))?.status, "signedIn", "a stale failure cooled the new sign-in");
@@ -363,7 +380,7 @@ describe("refreshing", () => {
 	});
 
 	it("uses a stored rotation even if delivery of its write result fails", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const before = tokenOf(thing);
 		const root = s.host.root.bind(s.host);
 		const gate = t.mock.method(s.host, "root", async (...args: Parameters<typeof root>) => {
@@ -379,7 +396,7 @@ describe("refreshing", () => {
 	});
 
 	it("reuses a rotation committed before a crash and takes a new lease on the restarted host", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const before = tokenOf(thing);
 		const written = Promise.withResolvers<void>();
 		const deliver = Promise.withResolvers<void>();
@@ -419,10 +436,7 @@ describe("refreshing", () => {
 	it("refuses at once for two minutes after a failed refresh, logging no provider text; then one request tries again", async () => {
 		const logged: string[] = [];
 		mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		test.state.fail = true;
 		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
 		assert.equal((await rowOf(thing))?.status, "signInAgain");
@@ -439,10 +453,7 @@ describe("refreshing", () => {
 	it("keeps a rotated credential when its model cut fails without exposing provider diagnostics", async () => {
 		const logged: string[] = [];
 		mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		test.state.failModelCut = true;
 		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "access-1");
 		assert.deepEqual((await rowOf(thing))?.models, ["small"]);
@@ -454,10 +465,7 @@ describe("refreshing", () => {
 
 describe("a refresh whose caller went away", () => {
 	it("keeps the refresh token its provider rotated", async () => {
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
 		test.state.pause = pause;
 		const caller = withCancel(context);
@@ -483,15 +491,12 @@ describe("a refresh whose caller went away", () => {
 
 describe("a new credential", () => {
 	it("signs in again when the previous secret is missing but the vault works", async () => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const before = tokenOf(thing);
 		await (await s.host.get(Secrets, {}, context)).remove({ thing, token: before }, context);
 		await assert.rejects(store.authorize({ provider: thing }, context), { code: "pi.providers.auth-failed" });
 		assert.equal((await rowOf(thing))?.status, "signedIn");
-		await store.replace(
-			{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-			context,
-		);
+		await store.replace(await holdSignIn(thing, WINNING_KEY), context);
 		assert.notEqual(tokenOf(thing), before);
 		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
 		assert.deepEqual((await rowOf(thing))?.models, ["fresh"]);
@@ -499,7 +504,7 @@ describe("a new credential", () => {
 
 	for (const failure of ["missing ciphertext", "unreadable ciphertext", "invalid credential"] as const) {
 		it(`requires sign-in again for ${failure} and recovers with a new secret`, async () => {
-			await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+			await store.create(await holdSignIn(thing, EXPIRED), context);
 			const before = tokenOf(thing);
 			if (failure === "missing ciphertext") {
 				using db = new DatabaseSync(s.w.path);
@@ -520,10 +525,7 @@ describe("a new credential", () => {
 			await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
 			assert.equal((await rowOf(thing))?.status, "signInAgain");
 			assert.equal(test.state.refreshes, 0);
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-				context,
-			);
+			await store.replace(await holdSignIn(thing, WINNING_KEY), context);
 			assert.notEqual(tokenOf(thing), before);
 			assert.equal((await rowOf(thing))?.status, "signedIn");
 			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
@@ -533,7 +535,7 @@ describe("a new credential", () => {
 	}
 
 	it("does not ask for a new sign-in when the vault is unavailable or its access is refused", async () => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const vault = await s.host.get(OneThing, { kind: FileVaultKind.name }, context);
 		const path = fileVaultKeyPath(dirname(s.w.path), vault.thing.value);
 		for (const failure of ["missing", "access denied"] as const) {
@@ -553,20 +555,12 @@ describe("a new credential", () => {
 	});
 
 	it("releases the refresh lease when the selected credential becomes unreadable", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const token = tokenOf(thing);
-		const loadKey = FileVaults.prototype.loadKey;
-		const gate = t.mock.method(
-			FileVaults.prototype,
-			"loadKey",
-			async function (this: FileVaults, ...args: Parameters<typeof loadKey>) {
-				gate.mock.restore();
-				const key = await loadKey.apply(this, args);
-				// The first read has its authentic row; the read under the lease sees the damaged one.
-				corruptCredential(thing, token);
-				return key;
-			},
-		);
+		gateKeyRead(t, async () => {
+			// The first read has its authentic row; the read under the lease sees the damaged one.
+			corruptCredential(thing, token);
+		});
 		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
 		assert.equal(test.state.refreshes, 0);
 		assert.equal((await rowOf(thing))?.status, "signInAgain");
@@ -574,29 +568,19 @@ describe("a new credential", () => {
 	});
 
 	it("does not mark a newer sign-in failed when an older credential is unreadable", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const again = await holdSignIn(thing, WINNING_KEY);
 		corruptCredential(thing, tokenOf(thing));
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const loadKey = FileVaults.prototype.loadKey;
-		const gate = t.mock.method(
-			FileVaults.prototype,
-			"loadKey",
-			async function (this: FileVaults, ...args: Parameters<typeof loadKey>) {
-				gate.mock.restore();
-				const key = await loadKey.apply(this, args);
-				reached.resolve();
-				await release.promise;
-				return key;
-			},
-		);
+		gateKeyRead(t, async () => {
+			reached.resolve();
+			await release.promise;
+		});
 		const stale = assert.rejects(store.authorize({ provider: thing }, context), { code: "pi.providers.auth-failed" });
 		try {
 			await reached.promise;
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-				context,
-			);
+			await store.replace(again, context);
 			release.resolve();
 			await stale;
 			assert.equal((await rowOf(thing))?.status, "signedIn");
@@ -608,30 +592,19 @@ describe("a new credential", () => {
 	});
 
 	it("keeps credential and metadata together when two sign-ins finish in the opposite order", async (t) => {
-		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
+		const firstSignIn = await holdSignIn(thing, WINNING_KEY);
+		const secondSignIn = await holdSignIn(thing, { ...EXPIRED, expires: Date.now() + 3_600_000 });
 		const reached = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const loadKey = FileVaults.prototype.loadKey;
-		const gate = t.mock.method(
-			FileVaults.prototype,
-			"loadKey",
-			async function (this: FileVaults, ...args: Parameters<typeof loadKey>) {
-				gate.mock.restore();
-				reached.resolve();
-				await release.promise;
-				return loadKey.call(this, ...args);
-			},
-		);
-		const first = store.replace(
-			{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-			context,
-		);
+		gateKeyRead(t, async () => {
+			reached.resolve();
+			await release.promise;
+		});
+		const first = store.replace(firstSignIn, context);
 		try {
 			await reached.promise;
-			await store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { ...EXPIRED, expires: Date.now() + 3_600_000 } },
-				context,
-			);
+			await store.replace(secondSignIn, context);
 			const second = tokenOf(thing);
 			assert.deepEqual((await rowOf(thing))?.models, ["large"]);
 			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, EXPIRED.access);
@@ -655,6 +628,12 @@ describe("a new credential", () => {
 				const ann = await s.person("Ann");
 				const provider = await s.make(ann, s.pi, Kind);
 				const before = tokenOf(provider);
+				const flow = flowOf(Kind);
+				const credential = { ...EXPIRED, expires: Date.now() + 3_600_000, accountId: "faux-account" };
+				const attempt = await s.host.root(async (ctx) => {
+					const signIns = await ctx.get(CredentialSignIns, { person: ann.person });
+					return signIns.hold({ flow, credential }, ctx);
+				}, context);
 				const caller = withCancel(context);
 				const exec = DatabaseSync.prototype.exec;
 				const gate = t.mock.method(DatabaseSync.prototype, "exec", function (this: DatabaseSync, sql: string) {
@@ -666,14 +645,7 @@ describe("a new credential", () => {
 					caller.cancel(new Error("interrupted after commit"));
 				});
 				await assert.rejects(
-					store.replace(
-						{
-							provider,
-							providerType: TEST_OAUTH,
-							credential: { ...EXPIRED, expires: Date.now() + 3_600_000 },
-						},
-						caller.context,
-					),
+					store.replace({ provider, providerType: TEST_OAUTH, person: ann.person, flow, attempt }, caller.context),
 				);
 				assert.deepEqual(credentialCounts(provider), { committed: 2, pending: 0, encrypted: 2 });
 				if (interruption === "restart") {
@@ -690,6 +662,18 @@ describe("a new credential", () => {
 					selected ? EXPIRED.access : WINNER,
 				);
 				assert.deepEqual(credentialCounts(provider), ONE_CREDENTIAL, "activation retained an unused credential");
+				if (selected) {
+					const saved = await s.host.root(async (ctx) => {
+						const secrets = await ctx.get(Secrets, {});
+						return withSecret(
+							secrets,
+							{ thing: provider, token: tokenOf(provider) },
+							(value) => JSON.parse(new TextDecoder().decode(value)),
+							ctx,
+						);
+					}, context);
+					assert.deepEqual(saved, credential, "the handoff preserved the provider's extra OAuth fields");
+				}
 				await s.things.remove({ workspace: s.pi, thing: provider }, context);
 				await eventually(
 					() => ({
@@ -703,10 +687,9 @@ describe("a new credential", () => {
 	}
 
 	it("waits for a cancelled sign-in's queued promotion before admitting another sign-in", async (t) => {
-		await store.create(
-			{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-			context,
-		);
+		await store.create(await holdSignIn(thing, WINNING_KEY), context);
+		const firstSignIn = await holdSignIn(thing, { ...EXPIRED, expires: Date.now() + 3_600_000 });
+		const nextSignIn = await holdSignIn(thing, { type: "api_key", key: "faux-winner" });
 		const queued = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		let armed = false;
@@ -742,12 +725,7 @@ describe("a new credential", () => {
 			},
 		);
 		const caller = withCancel(context);
-		const refused = assert.rejects(
-			store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { ...EXPIRED, expires: Date.now() + 3_600_000 } },
-				caller.context,
-			),
-		);
+		const refused = assert.rejects(store.replace(firstSignIn, caller.context));
 		void refused.catch(() => {});
 		let reloading: Promise<void> | undefined;
 		let competing: Promise<unknown> | undefined;
@@ -784,15 +762,12 @@ describe("a new credential", () => {
 							(span) =>
 								span.name === "chord.method" &&
 								!span.settled &&
-								span.attributes.type === ThingsStore.name &&
+								span.attributes.type === THINGS_STORE &&
 								span.attributes.member === "pendingRecord",
 						),
 				Boolean,
 			);
-			competing = store.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: "faux-winner" } },
-				context,
-			);
+			competing = store.replace(nextSignIn, context);
 			void competing.catch(() => {});
 			release.resolve();
 			await reloading;
@@ -809,28 +784,17 @@ describe("a new credential", () => {
 	});
 
 	it("does not promote an old sign-in whose key delivery was pending at reload", async (t) => {
-		await store.create(
-			{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-			context,
-		);
+		await store.create(await holdSignIn(thing, WINNING_KEY), context);
+		const firstSignIn = await holdSignIn(thing, EXPIRED);
+		const nextSignIn = await holdSignIn(thing, { type: "api_key", key: "faux-winner" });
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
-		const loadKey = FileVaults.prototype.loadKey;
-		const gate = t.mock.method(
-			FileVaults.prototype,
-			"loadKey",
-			async function (this: FileVaults, ...args: Parameters<typeof loadKey>) {
-				gate.mock.restore();
-				const key = await loadKey.apply(this, args);
-				entered.resolve();
-				await release.promise;
-				return key;
-			},
-		);
+		gateKeyRead(t, async () => {
+			entered.resolve();
+			await release.promise;
+		});
 		const caller = withCancel(context);
-		const refused = assert.rejects(
-			store.replace({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, caller.context),
-		);
+		const refused = assert.rejects(store.replace(firstSignIn, caller.context));
 		void refused.catch(() => {});
 		try {
 			await entered.promise;
@@ -839,10 +803,7 @@ describe("a new credential", () => {
 			await refused;
 			await s.w.reload("pi.providers", context);
 			const next = await s.host.get(ModelProviderStore, {}, context);
-			await next.replace(
-				{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: "faux-winner" } },
-				context,
-			);
+			await next.replace(nextSignIn, context);
 			release.resolve();
 			await eventually(
 				() => credentialCounts(thing),
@@ -861,10 +822,7 @@ describe("a new credential", () => {
 		const secrets = await s.host.get(Secrets, {}, context);
 		const another = await s.thing();
 		await secrets.put({ thing: another, value: Uint8Array.of(1) }, context);
-		await store.create(
-			{ provider: thing, providerType: TEST_OAUTH, credential: { type: "api_key", key: WINNER } },
-			context,
-		);
+		await store.create(await holdSignIn(thing, WINNING_KEY), context);
 		for (let i = 0; i < 52; i++) await secrets.put({ thing, value: Uint8Array.of(2) }, context);
 		const vault = await s.host.get(OneThing, { kind: FileVaultKind.name }, context);
 		const path = fileVaultKeyPath(dirname(s.w.path), vault.thing.value);
@@ -881,44 +839,202 @@ describe("a new credential", () => {
 	});
 
 	it("accepts no workspace selector", async () => {
-		await assert.rejects(
-			store.create(
-				{ provider: thing, workspace: s.pi, providerType: TEST_OAUTH, credential: EXPIRED } as Parameters<
-					typeof store.create
-				>[0],
-				context,
-			),
-			/workspace: unknown field/,
-		);
+		const signIn = await holdSignIn(thing, EXPIRED);
+		const withWorkspace = { ...signIn, workspace: s.pi };
+		await assert.rejects(store.create(withWorkspace, context), /workspace: unknown field/);
 		assert.equal(await rowOf(thing), undefined);
 	});
 
 	it("cuts models to the account's when the credential is written", async () => {
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		assert.deepEqual((await rowOf(thing))?.models, ["small"]);
 	});
 
 	it("bounds serialized UTF-8 bytes and leaves the existing credential unchanged", async () => {
-		await store.create(
-			{ provider: thing, providerType: own.providerType("test-oauth"), credential: EXPIRED },
-			context,
-		);
+		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const original = tokenOf(thing);
-		await assert.rejects(
-			store.replace(
-				{
-					provider: thing,
-					providerType: TEST_OAUTH,
-					credential: { type: "api_key", key: "é".repeat(MAX_SECRET_VALUE_BYTES / 2) },
-				},
-				context,
-			),
-			{ code: "invalid", message: "providers: the credential is too large" },
-		);
+		const again = await holdSignIn(thing, { type: "api_key", key: "é".repeat(MAX_SECRET_VALUE_BYTES / 2) });
+		await assert.rejects(store.replace(again, context), {
+			code: "invalid",
+			message: "auth: the credential is too large",
+		});
 		assert.equal(tokenOf(thing), original);
 		assert.deepEqual((await rowOf(thing))?.models, ["small"]);
+	});
+});
+
+describe("a login following an environment variable", () => {
+	/** The lines the store logged. */
+	let logged: string[];
+	let env: Reference<typeof EnvLogins>;
+
+	beforeEach(async () => {
+		logged = [];
+		mock.method(console, "info", (line: string) => logged.push(line));
+		env = await s.host.get(EnvLogins, {}, context);
+	});
+
+	/** The key Secrets holds for `provider` now. */
+	const keyOf = (provider: ProviderId) =>
+		stored(provider, (value) => (JSON.parse(new TextDecoder().decode(value)) as { key?: string }).key);
+
+	/** Makes `provider` a login following `TEST_KEY`, holding `key`. */
+	const following = async (provider: ProviderId, key = "sk-env-1") =>
+		store.create(
+			await holdSignIn(provider, { type: "api_key", key }, { kind: "env", variable: "TEST_KEY" }),
+			context,
+		);
+
+	it("keeps pi-ai's API key and its variable as the row's source; the variables answer it", async () => {
+		await following(thing);
+		assert.deepEqual(await stored(thing, (value) => JSON.parse(new TextDecoder().decode(value))), {
+			type: "api_key",
+			key: "sk-env-1",
+		});
+		assert.deepEqual((await rowOf(thing))?.source, { kind: "env", variable: "TEST_KEY" });
+		assert.deepEqual(await env.variables({}, context), ["TEST_KEY"]);
+		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-1");
+	});
+
+	it("takes a variable's new key at the same token, logging the variable's name only", async () => {
+		await following(thing);
+		const token = tokenOf(thing);
+		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), true);
+		assert.equal(await keyOf(thing), "sk-env-2");
+		assert.equal(tokenOf(thing), token, "replaced at its token, as a rotation");
+		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-2");
+		assert.ok(logged.some((line) => line.endsWith("providers: TEST_KEY changed")));
+		assert.equal(logged.join("\n").includes("sk-env"), false, "no key logged");
+	});
+
+	it("changes nothing for the key it holds already, or another variable's", async () => {
+		await following(thing);
+		const token = tokenOf(thing);
+		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-1" }, context), false);
+		assert.equal(await env.keyChanged({ variable: "OTHER_KEY", key: "sk-other" }, context), false);
+		assert.equal(await keyOf(thing), "sk-env-1");
+		assert.equal(tokenOf(thing), token);
+		assert.deepEqual(logged, []);
+	});
+
+	it("follows no more once a sign-in again with a typed key replaces it", async () => {
+		await following(thing);
+		await store.replace(await holdSignIn(thing, { type: "api_key", key: "typed" }), context);
+		assert.deepEqual((await rowOf(thing))?.source, { kind: "stored" });
+		assert.deepEqual(await env.variables({}, context), []);
+		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), false);
+		assert.equal(await keyOf(thing), "typed", "the typed key stays");
+	});
+
+	for (const failure of ["missing ciphertext", "unreadable ciphertext"] as const) {
+		it(`takes the variable's key with a new secret when the stored one is a ${failure} (a restored Pi's)`, async () => {
+			await following(thing);
+			const before = tokenOf(thing);
+			if (failure === "missing ciphertext") {
+				using db = new DatabaseSync(s.w.path);
+				db.prepare(
+					'DELETE FROM "pi.secrets.encrypted-value-store:pi.secrets.encrypted-values" WHERE token = ?',
+				).run(before);
+			} else {
+				corruptCredential(thing, before);
+			}
+			await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
+			assert.equal((await rowOf(thing))?.status, "signInAgain");
+			assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-1" }, context), true);
+			assert.notEqual(tokenOf(thing), before, "a new secret");
+			assert.equal((await rowOf(thing))?.status, "signedIn", "working again");
+			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-1");
+			assert.deepEqual(credentialCounts(thing), ONE_CREDENTIAL);
+			assert.equal(logged.join("\n").includes("sk-env"), false, "no key logged");
+		});
+	}
+
+	it("keeps a sign-in again made while it replaced the key", async (t) => {
+		await following(thing);
+		const again = await holdSignIn(thing, { type: "api_key", key: "typed" });
+		const reached = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const root = s.host.root.bind(s.host);
+		// The variable's key is compared and about to be written at the row's token when the sign-in again lands.
+		const gate = t.mock.method(s.host, "root", async (...args: Parameters<typeof root>) => {
+			gate.mock.restore();
+			reached.resolve();
+			await release.promise;
+			return root(...args);
+		});
+		const changing = env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context);
+		try {
+			await reached.promise;
+			await store.replace(again, context);
+			const winner = tokenOf(thing);
+			release.resolve();
+			assert.equal(await changing, false, "the variable's key replaced nothing");
+			assert.equal(tokenOf(thing), winner);
+			assert.equal(await keyOf(thing), "typed", "the sign-in again's key stays");
+			assert.deepEqual((await rowOf(thing))?.source, { kind: "stored" });
+			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "typed");
+		} finally {
+			release.resolve();
+			await changing.catch(() => {});
+		}
+	});
+
+	it("answers each variable once, for every login following it", async () => {
+		const second = await s.thing();
+		await following(thing);
+		await following(second);
+		assert.deepEqual(await env.variables({}, context), ["TEST_KEY"]);
+		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), true);
+		assert.deepEqual([await keyOf(thing), await keyOf(second)], ["sk-env-2", "sk-env-2"]);
+	});
+});
+
+describe("an old store", () => {
+	/** Version 1's store: an object of the store's own name writing its table at version 1. */
+	const OldStore = providersPlugin.local("model-providers", {
+		version: 4,
+		params: {},
+		members: { put: method(obj({ provider: ProviderId, providerType: ProviderTypeId, token: str() })) },
+	});
+
+	it("reads the rows version 1 wrote with their credential's source as stored", async () => {
+		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
+		await mkdir(join(root, "data"), { recursive: true });
+		const old = await world(
+			context,
+			[
+				{
+					name: "pi.providers",
+					facet: defineFacet((host) =>
+						host.serve(OldStore, (_params, self) => {
+							const rows = self.table(RowsV1);
+							return {
+								put: (row, ctx) =>
+									self.tx((tx) => {
+										tx.put(rows, { ...row, method: "api_key", failedAt: NO_TIME, models: null, holder: "" });
+										return null;
+									}, ctx),
+							};
+						}),
+					),
+				},
+			],
+			{ at: join(root, "data", "store.sqlite") },
+		);
+		const provider = ids.thing("old", ModelProviderV1);
+		await (await old.host.get(OldStore, {}, context)).put(
+			{ provider, providerType: TEST_OAUTH, token: "t" },
+			context,
+		);
+		await old.stop(context);
+		const opened = await providersServerIn(root);
+		try {
+			const read = await opened.host.get(ModelProviderStore, {}, context);
+			const row = (await read.rows.one.page({ provider }, 1, context)).items[0];
+			assert.deepEqual(row?.source, { kind: "stored" });
+			assert.equal(row?.method, "api_key");
+		} finally {
+			await opened.close();
+		}
 	});
 });

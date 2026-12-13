@@ -35,17 +35,17 @@ import {
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
+import { ids, within } from "@earendil-works/p4/v1/testing";
+import { GroupAccess, ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
 import { partyKey, sourceKey } from "../../src/things/contract.ts";
 import { hereOf, shareList, shareRow } from "../../src/things/list-rows.ts";
 import { InviteLinks, ShareList, ThingRowOrder } from "../../src/things/lists.ts";
+import { locatedThing } from "../../src/things/locate.ts";
 import { locatedOf } from "../../src/things/located.ts";
 import type { InviteId } from "../../src/things/people.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import type { World as Engine } from "../../src/things/world.ts";
-import { within } from "../until.ts";
 import { Board, FIXED_FACET, Kit, Sealed, TestArea, TestCrew, TestRoom, Tools } from "./kinds.ts";
 import { type World, worldWithEngine } from "./world.ts";
 import { probe } from "./world-probe.ts";
@@ -1147,6 +1147,41 @@ describe("a computed list's upkeep", () => {
 		);
 	});
 
+	it("patches a renamed group into the share list showing it, by key: no list asked whole, no group view asked", async () => {
+		const team = await plain(pi, "Team");
+		const ann = await person("Ann", team, "admin");
+		const kids = await store.makeWorkspaceGroup({ workspace: team, name: "Kids" }, context);
+		const party: Party = { kind: "group", group: kids };
+		await role(team, party, "viewer");
+		const key = partyKey(party);
+		await holding<{ partyKey: PartyKey; name: string }>(
+			ann.principal,
+			ShareList,
+			{ workspace: team, thing: "" },
+			async (people) => {
+				// Ann's view of Kids (its manager): a rename asks it nothing.
+				const view = await w.host.get(GroupAccess, { group: kids, callerKey: callerKeyOf(ann.caller) }, context);
+				assert.equal(view.access.value, "change");
+				const lists = w.count(thingsPlugin.id("world-lists"));
+				const patches = w.count(thingsPlugin.id("world-patches"));
+				const groups = w.count(thingsPlugin.id("world-group-asks"));
+				await store.renameGroup({ group: kids, name: "Children" }, context);
+				// A group's name decides nobody's access: only its row is told, in the rename's commit.
+				assert.deepEqual(
+					[
+						people.rows().find((row) => row.partyKey === key)?.name,
+						w.count(thingsPlugin.id("world-lists")) - lists,
+						w.count(thingsPlugin.id("world-patches")) - patches,
+						w.count(thingsPlugin.id("world-group-asks")) - groups,
+					],
+					["Children", 0, 1, 0],
+					"a group's rename patches its row alone",
+				);
+				view.release();
+			},
+		);
+	});
+
 	it("names a session's agent as the caller comes to be present in that session, wherever the list is", async () => {
 		const team = await plain(pi, "Team");
 		const area = await plain(pi, "Area");
@@ -1399,9 +1434,8 @@ describe("a hidden thing's row", () => {
 						under: NOT_ASKED.under,
 					};
 					const answer = locatedOf(engine.listReads(), source).value;
-					return answer.kind === "ready" && answer.placement !== "people" && answer.placement !== "workspace"
-						? [answer.placement === "hidden", answer.row.letIn]
-						: undefined;
+					const row = locatedThing(answer);
+					return row === undefined ? undefined : [row.hidden, row.letIn];
 				};
 				const states = [shape()];
 				for (const shown of [false, true]) {

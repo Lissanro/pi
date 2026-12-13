@@ -3,10 +3,12 @@
 // Settings" after it while its Settings face shows (a thing's name then its title renamed in place, `ThingTitle`: the
 // face draws no head of its own), and ⚙ at the row's end when Settings is one of its choices: off, a
 // push to its Settings face; on (pressed), back to its view in place (the address replaced: Back goes where the
-// Settings face was opened from). A target whose only face is Settings shows it on and inert. No way up and no other
-// view: the app's rail and the address are the map. The row is the one title row (`TitleRow`), as an app's header.
+// Settings face was opened from). A target whose only face is Settings shows it on and inert. No way up here and no
+// other view: the app's rail and the address are the map (the Settings face has its own one step up, "‹ <place>
+// Settings"). The row is the one title row (`TitleRow`), as an app's header.
 
 import {
+	locatedThing,
 	navigate,
 	type PageShown,
 	redirect,
@@ -82,8 +84,7 @@ function useThingIcon(page: Extract<PageShown, { readonly kind: "target" }>) {
 	const iconOf = useKindIcon();
 	const { target } = page;
 	const located = useLocate(target.kind === "thing" ? target : undefined);
-	if (target.kind !== "thing" || located.kind !== "ready") return undefined;
-	return located.placement === "here" || located.placement === "above" || located.placement === "hidden"
-		? iconOf(located.row.kind)
-		: undefined;
+	if (target.kind !== "thing") return undefined;
+	const row = locatedThing(located);
+	return row === undefined ? undefined : iconOf(row.kind);
 }

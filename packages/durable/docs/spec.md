@@ -4181,7 +4181,8 @@ and its children are kept (section 5.4).
 
 A tool awaiting `executeTool()` with `wait: true` holds its invocation for as
 long as the nested call takes, also while that call is parked. Only a tool
-that parks on its handles lets the Session go idle:
+that parks on its handles lets the Session go idle, as code mode does for a
+script waiting on parked calls (section 7.6):
 
 ```ts
 type ResearchCheckpoint = { done: TaskId[] };
@@ -5008,7 +5009,19 @@ counts, so the section changes only with the declared tools. A tool may declare 
 namespace of its own (`ToolRegistration.namespace`), over its extension's: one
 extension then groups its tools in several namespaces (one per MCP server). Such a
 namespace is listed only while one of its tools is there, so it comes and goes with
-its tools: the section changes then, as it does when an extension comes or goes. Deferred tools are
+its tools: the section changes then, as it does when an extension comes or goes. An extension also
+declares namespaces without tools of its own (`Extension.namespaces`). A namespace marked `pending`
+(its tools may still arrive: an MCP server connecting) is listed as connecting and goes into the
+start data: the script's undeclared members under it call `<namespace>__<tool>` by name (the
+namespace matched and the tool part kept as written), as a nested call with `executeTool()`'s
+`namespace`. Such a call resolves among the namespace's tools (`<namespace>__*`): the exact name, else
+the one that differs only in case and punctuation; it runs, its hooks see it, and its checkpoints
+record it (`tool`) under the tool's name. Not resolving while the namespace is pending (the first
+declaration of its name decides), it parks (`sleeping`, phase `call`, until a memoized minute from its
+first park) instead of failing; every registry change wakes it to resolve again. It fails
+`tool_unavailable` once the namespace is no longer pending (naming the namespace's tools) or the minute
+is over (saying it is still connecting). A nested result says whether the tool
+declares `structuredOutputSchema` (`structured`), which decides what the script gets. Deferred tools are
 never declared there. Declarations fit an inline budget of 3000 estimated tokens:
 every namespace places its cheapest tool before any places a second, and what does
 not fit is said so and found with `searchTools()`. A namespace's `instructions`
@@ -5085,7 +5098,8 @@ attempt replays the script.
 
 A rerun (`execute()` after recovery) returns a stored `result` without a VM.
 Otherwise it ends the call with a stored error result, admitting no new nested
-call, when the module version differs or the deadline passed; it starts the VM
+call, when the module version differs or the deadline passed ("Script timed out: its
+deadline passed while it was not running."); it starts the VM
 from `start` and does the same when the fingerprint the VM reports differs, before
 delivering or reattaching anything. It then delivers the journal in order, each
 entry once the VM has issued its call; a tool's result comes from its nested
@@ -5109,6 +5123,94 @@ has its outcome. A script that ends before using every entry
 is otherwise fine: the live run ended there too. A count the replay acknowledges
 but the journal lacks is recorded with the first live commit. Nested calls admitted before the restart may
 resume on their own whatever the rerun decides; the call's cleanup aborts them.
+
+**Parking.** A script that waits on nothing but parked nested calls holds no
+invocation: the call parks (section 7.3), and a wake replays the script. Example:
+`await Promise.all([tools.deploy({ env: "a" }), tools.deploy({ env: "b" })])`
+where a `beforeTool` gate parks both calls until a person approves them: once
+both slots are `sleeping`, the code mode call stops its VM and parks with
+`{ kind: "wait", on: [taskA, taskB], policy: "any" }`, and `wake()` is inactive
+until an answer comes. The call parks when all of this holds at once:
+
+- the VM is idle having processed every result delivered to it and issued no call
+  since its last acknowledgment;
+- nothing is being journaled: no result waits for its journal commit, no
+  acknowledged count for its recording, and no commit is in flight;
+- every call the VM issued is launched, and every call still without a result is a
+  live nested call whose handle code mode holds (`executeTool(..., { key, wait:
+  false })`) and whose `pi.live` slot is `sleeping` or `waiting`. A global still
+  answering, a model call waiting for its slot, a call being admitted, and a
+  nested call whose slot is `pending`, `running`, or `done` (a `completing` call
+  included) keep the script running;
+- the call is not aborted, its run is not finished, and its replay is done.
+
+The rule reads the slot, not the task: a call parked at its gates keeps its slot
+`sleeping` while a wake, a registry publication, or open runs its gates again
+before intent (intent sets the slot `running`, section 8.2), so its task runs
+while its slot says `sleeping`. Parking then is safe: a call that ends wakes the
+parked code mode call, and one whose gates sleep again, on another key or the
+same, leaves it parked. A rule by task status would keep the script running
+through that pass, and a gate that sleeps again writes no slot change that could
+end it. The slot is read as the watch below last delivered it: a park on a call
+whose intent has landed since only costs one replay when the call ends.
+
+Code mode reads the slots from one watch of `pi.live`, armed once the script
+first waits only on nested calls and stopped when the attempt ends; each slot is
+found by its task ID (the slots' task IDs ascend, section 8.2). A commit whose
+operations set no nested slot `sleeping` or `waiting` (running output, details, a
+call that starts or ends) is dropped by its operations. The rule is checked when
+a call is admitted, after a journal commit, and after a commit that may have
+parked a call, synchronously once the watch is armed: the calls not yet seen
+parked are read in order up to the first that is not, so each call is read about
+once whatever order they park in, and once all were seen, all are read again
+before the park is decided. A sequential script of fast calls reads one slot per
+call and 200 parallel calls one in all; a script that never waits only on nested
+calls arms no watch, and one that never parks is never replayed.
+
+The first decision to park wins, at the point the whole rule holds: stopping the
+VM finishes the run, so from then on nothing is launched, journaled, or
+delivered, results that still arrive are dropped (the next attempt reads them by
+key), and no `result` is written. Parking aborts no nested call and not the
+call's own context; a Stop that arrives meanwhile still aborts the call. A
+nested call that wakes or ends after the decision only makes the wait end at
+once (section 5.5).
+
+A wake runs `execute()` again (section 8.4), which replays the script as a rerun
+does: the journal in its committed order, then the held calls checked against
+their keys. The held calls whose nested call is already terminal ended while no
+VM ran, so no VM has observed them. Which ended is read at one point: the keys'
+tasks first, then their records together in one transaction, so the batch is a
+state that existed. They are journaled and delivered
+first, in one batch, in the order their tasks ended (`endedAt`, then call ID for
+calls that ended at the same time); the others launch after them. So with
+`Promise.race(calls)`, of two calls answered while the script was parked the one
+answered first wins. The script then goes on and may park again, on the calls
+still outstanding and those it made since. Every park and wake costs one replay
+of the journal, never of a completed nested call's effect.
+
+A script with `timeout_ms` parks only with a timer beside its calls, since a park
+is a sleep or a wait, not both: its first park creates a `pi.codemode.deadline`
+task owned by the call, under the key `deadline`, sleeping until the start data's
+`deadline`, and every park adds it to `on`; the deadline is the original one,
+never moved by a park. When it fires, the call wakes, finds its deadline passed,
+and ends before starting a VM, with "Script timed out: its deadline passed while
+it was not running." as the script's own failure; nothing runs again, and its
+cleanup aborts the parked nested calls. As for any failed script, the result lists
+the calls already made ("they are not undone"), in its text and its `details`:
+they are read from their nested calls' keyed records at one point, in one
+transaction, a call without a result is `cancelled`, and their truncation notices
+and a note on generated images the script did not show come with them. Its text
+is cut to `max_output_tokens` like any result's, the full text in a file
+(`details.fullOutputPath`). The commit that stores the call's `result`, whatever ends it, first disarms the task
+with a private signal, so a finished call never waits for the timer as
+`completing`; the call finds the task by its key whatever is installed, so a
+reload without the deadline definition disarms it too (the task takes the signal
+when its definition is back). An abort or a failed or cut-off call reaches it by
+the cascade. The task comes with `createCodemodeExtension()`: with the code mode
+tool installed alone, a timed script does not park (an untimed one does), and
+one whose deadline task ended on its own before the deadline came, aborted or
+faulted, stops parking and keeps its VM's own deadline. A timed parked script
+keeps `wake().at` set until its deadline task ends.
 
 ## 8. Built-in tasks
 
@@ -5736,10 +5838,11 @@ type ToolTaskCheckpoint =
 type ToolTaskResult = { kind: "model"; entryId: EntryId; control?: ToolControl } | { kind: "nested" };
 ```
 
-`pi.tool` is version 4 and starts at `{ phase: "call" }`; `migrate` gives a
+`pi.tool` is version 5 and starts at `{ phase: "call" }`; `migrate` gives a
 version 1 input `kind: "model"` and keeps a version 2 input (version 3 added
 `unoffered`) and older checkpoints (version 4 added `parked` and the optional
-fields of `execute`), and readers treat a terminal result without `kind` as a
+fields of `execute`; version 5 the nested input's `namespace` and the checkpoints'
+`tool`), and readers treat a terminal result without `kind` as a
 model-issued call's. A call flagged `unoffered` resolves no tool: `call` settles
 it `tool_unavailable` and the abort handler does too. A model-issued call's input stays small
 because the terminal record keeps it; the call is read from the assistant
@@ -5791,7 +5894,10 @@ Below, `{ entryId }` is a model-issued call's result.
   current replay policy, the wake, and the checkpoint, with the slot `running`
   by a deferred commit, and runs `execute()` with `api.wake` and
   `api.checkpoint` set in the same handler: a result settles the call, a park
-  parks it again.
+  parks it again. Code mode parks this way while its script waits only on parked
+  nested calls, and its woken `execute()` replays the script (section 7.6); a
+  crash during that replay leaves `execute` with the wake, and the replay-safe
+  rerun replays again.
 - `execute` is reached only by recovery. When both the stored and the current
   policy, resolved as in `call`, are `safe`, it executes again with the stored
   arguments, wake, and checkpoint, without `beforeTool`, and settles like
@@ -7266,8 +7372,9 @@ These are contracts, not invitations to add defensive machinery:
   registry changes, so its side effects are idempotent, its deadlines are
   memoized, and an approval binds to the arguments it saw.
 - **Awaiting a parked nested call:** a caller awaiting `executeTool()` with
-  `wait: true`, as code mode does, keeps its invocation while the nested call is
-  parked; only parking on handles frees it.
+  `wait: true` keeps its invocation while the nested call is parked; only parking
+  on handles frees it, as code mode does for a script waiting only on parked
+  calls (section 7.6).
 - **A parked call keeps its run busy:** new messages queue and are placed after
   the round; Stop is the way out.
 - **Idle hosts:** a host whose process exits when idle hands its next `at` to

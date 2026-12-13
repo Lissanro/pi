@@ -112,8 +112,17 @@ never replaced. It draws every listed app as tiles (`AppTiles`, `/v1/web/chrome`
 - **Where an app draws comes from Opens with:** `coding/starter.ts` sets Pi's Opens with to the coding app once per
   Pi, while it is `null`, and records that it decided, so an owner's later choice in Pi's Settings is never undone.
   Read then set, two steps: an owner changing it in the very instant of the plugin's first start is out of scope.
-- **Desktop and phone.** From 48rem the rail is a sidebar; below, a left drawer that is a sheet
-  ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens.
+- **Desktop and phone.** From 48rem the rail is a sidebar (Elanor's `Sidebar`); below, a left drawer that is a sheet
+  ([page.md "Back and history"](page.md#back-and-history)), closed through the sheet when the viewport widens. The
+  sidebar's control at the end of its head collapses it to a narrow rail and opens it again (the name and tooltip of `Sidebar.Trigger`
+  say what it will do, its expanded state says what is shown): π, the app's icon (the switcher), the control, the person's initial and
+  ⚙ one above the other, each named in a tooltip, the list hidden but kept mounted (its folds and scroll position wait
+  for its return) and the chrome's statuses in the main area's header, so the main area takes the room; nothing
+  animates, and nothing is a history step. In the expanded sidebar, the header and New follow the session rows: π,
+  plus and status mark share a centre; the labels start together; the panel icon ends where both ellipses end.
+  When expanded, the border is a splitter: drag it or use the arrow keys to resize. Reopening restores that width,
+  kept per browser (`coding/rail-width.ts`); the compact rail has no splitter. The collapse choice is kept per person on the device (`useStoredGrid`, its own record beside the things switch: a window's
+  width is the device's). A phone has no collapse: the drawer is already out of the way.
 - **A session's area** (the coding app's): the transcript and the views opened there (the side entries of
   `SessionParts`, things) in the layout plugin's pane grid, stored per session with `useStoredGrid`, the focused view
   and its piece in the app's piece (`~side/<part>/…`, `~thing/<thing>/…`); on a phone one view under a strip of chips,
@@ -147,7 +156,8 @@ By default the chrome draws its bar above an app (π and the switcher, the Plugi
 An app may take parts of it (`appView`'s `frame`, target §21): `frame: "own"` draws the page's top bar and the account
 itself at both widths, placing `AppSwitcher`, `ChromeMenu` (the connection while not connected, the Plugins chip) and
 `Account` in it, the chrome drawing none over it (the coding app: the switcher and the menu in its
-rail's head on a desktop; on a phone the switcher at its drawer's top, the menu at the end of its main area's header),
+rail's head on a desktop; on a phone the switcher at its drawer's top, the menu at the end of its main area's header,
+as on a desktop while its sidebar is collapsed, which shows the switcher and the account compact: `variant="compact"`),
 and its main area reaches the window's edges, no padding, the app insetting what it draws (the coding app: its sidebar
 and screens as the chrome would, a session's header and tabs to the edges on a desktop; the person at its rail's foot,
 `Account`); `frame: "app"` decides at run time with `useChrome(visible)` (the game lab: none for the child). The
@@ -177,7 +187,11 @@ Never send the reader to the address without `?app=` yourself: the path's Opens 
 
 An app's settings are best the base's Settings face (`Settings`, target §18; §20 "A place's Settings"): an app that
 declares its Settings piece (`appView`'s `settings`) draws every Settings face opened while it shows in its own main
-area, as the coding app does. An app that draws a settings screen of its own applies the face's rules below through
+area, as the coding app does. **An app with Move, Archive and Delete of its own** (a rail's ⋯, row sheets) passes the
+Manage rows it still wants on the face: `<Settings target={target} manage={["opensWith", "inheritThings"]} />` (the
+coding app's `CODING_MANAGE`), so the face doesn't repeat them; an app with no other way to archive or delete (a game
+lab, a page no app draws) passes nothing and gets every row the kind's face allows (target §5 `face`, §8). Never a
+choice of what makes sense for a kind: that is the kind's `face`. An app that draws a settings screen of its own applies the face's rules below through
 the things layer's rule set, `overrideStateOf` and `onePerPlaceStateOf` (`/v1/web`; the add sheet's offers use it):
 1. **Read the effective value:** one whole management listing of the level (nearest last); per `override` kind
    (`ThingKindsView`), the last row the reader is let in on and not hidden there applies, labelled with `FromLabel`.
@@ -242,6 +256,14 @@ redesign (Max's and Ramiz's) changes views and CSS only, never the rules, the da
   the base items), or a kind's own in its `CodingRailRows` entry.
 - **The tree can't go** (Places is always drawn); a plugin wanting its own rail replaces `RailView` (`componentOf(...,
   { replaces: true })`).
+- **The start composer** is a token too, `StartComposer` (`/v1/web/coding`): another app places it to start sessions
+  as the coding app's start screen does, with `onStarted` getting the session its first message made (left out, the
+  session opens in its app; `test/plugins/coding-start-probe`).
+- **The session frame** is a token too, `SessionFrame` (`/v1/web/coding`, `{ session }`): another app places a whole
+  session in its pane as the coding app shows it (header, area with its side views, subagents' bar, Things · N,
+  composer). Its focused view and conversation are its own state, never the address (no history step: Back is the
+  placing app's); its layout is the session's stored area, as in the coding app; its gear opens the session's Settings
+  face where moves go; several frames on one page keep theirs apart (`test/plugins/coding-frame-probe`).
 
 ## Latency and cost
 

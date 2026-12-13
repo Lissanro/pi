@@ -10,17 +10,17 @@ export const catalog = {
 		plugin: "Radius",
 		accountTitle: "Radius",
 		radiusMachine: "Radius-Rechner",
-		modelProviderTitle: "Radius (Anmeldung dieses Pi)",
-		modelProviderConnected: "Angemeldet · über die Radius-Anmeldung dieses Pi",
+		modelProviderTitle: "Radius (Konto dieses Pi)",
+		modelProviderConnected: "Angemeldet · über das Radius-Konto dieses Pi",
 		modelProviderNotConnected: "Nicht angemeldet: Melde dich zuerst bei Radius an",
 		modelProviderModels: "Modelle",
 		modelProviderSearch: "Modelle suchen",
 		modelProviderNoneFound: "Kein passendes Modell.",
-		modelProviderOpenSignIn: "Radius-Anmeldung öffnen",
+		modelProviderOpenSignIn: "Radius-Konto dieses Pi öffnen",
 		tickManage: "Verwalten",
 		tickEdit: "Bearbeiten",
 		signedOut:
-			"Dieses Pi ist nicht bei Radius angemeldet. Melde dich einmal an: Radius-Rechner, Radius-Modelle und Fernzugriff verwenden diese Anmeldung und werden deiner Organisation berechnet.",
+			"Dieses Pi ist nicht bei Radius angemeldet. Melde dich einmal an: Radius-Rechner, Radius-Modelle und Fernzugriff verwenden dieses Konto und werden deiner Organisation berechnet.",
 		signIn: "Bei Radius anmelden",
 		code: "Code",
 		approveAt: "Bestätigen unter",
@@ -29,11 +29,11 @@ export const catalog = {
 			`Gib den Code bei Radius ein, um dieses Pi anzumelden. Er ist bis ${when} gültig; diese Seite fährt fort, sobald du ihn bestätigst.`,
 		ownerSigningIn: "Ein Eigentümer meldet dieses Pi bei Radius an.",
 		cancel: "Abbrechen",
-		signInHeading: "Anmeldung",
+		signInHeading: "Konto",
 		signedInAs: "Angemeldet als",
 		userIn: (user: string, organization: string) => `${user} in ${organization}`,
 		gateway: "Radius",
-		signInAgainLine: "Radius akzeptiert die Anmeldung dieses Pi nicht mehr: Melde dich erneut an.",
+		signInAgainLine: "Radius lässt dieses Pi nicht mehr herein: Melde dich erneut an.",
 		signInAgain: "Erneut anmelden",
 		signOut: "Von Radius abmelden",
 		signOutTitle: "Dieses Pi von Radius abmelden?",
@@ -45,22 +45,22 @@ export const catalog = {
 		copyCode: "Code kopieren",
 		copy: "Kopieren",
 		copyCommand: "Befehl kopieren",
-		ownerOnly: "Nur ein Eigentümer darf dieses Pi bei Radius anmelden: Die Anmeldung gehört dem Eigentümer.",
+		ownerOnly: "Nur ein Eigentümer darf dieses Pi bei Radius anmelden: Das Radius-Konto gehört dem Eigentümer.",
 		ownerOnlyMachines:
-			"Nur ein Eigentümer darf ändern, welche Radius-Rechner in Pi sind: Sie verbinden sich über die Anmeldung des Eigentümers.",
+			"Nur ein Eigentümer darf ändern, welche Radius-Rechner in Pi sind: Sie verbinden sich über das Radius-Konto des Eigentümers.",
 		ownerOnlyModels:
 			"Nur ein Eigentümer darf ändern, ob Radius-Modelle in Pi sind: Sie werden der Organisation des Eigentümers berechnet.",
 		ownerOnlyProvider:
-			"Nur ein Eigentümer darf den Radius-Modellanbieter hinzufügen: Er verwendet die Radius-Anmeldung des Eigentümers.",
+			"Nur ein Eigentümer darf den Radius-Modellanbieter hinzufügen: Er verwendet das Radius-Konto des Eigentümers.",
 		notSignedIn: "Dieses Pi ist nicht bei Radius angemeldet: Ein Eigentümer meldet es über Radius in Pis Dingen an.",
 		signInRefused:
-			"Radius hat die Anmeldung dieses Pi nicht akzeptiert: Ein Eigentümer meldet es über Radius in Pis Dingen erneut an.",
-		denied: "Die Anmeldung wurde bei Radius abgelehnt.",
+			"Radius lässt dieses Pi nicht mehr herein: Ein Eigentümer meldet es über Radius in Pis Dingen erneut an.",
+		denied: "Das Anmelden wurde bei Radius abgelehnt.",
 		expired: "Der Code ist vor der Bestätigung abgelaufen: Melde dich erneut an.",
 		unreachable: "Radius ist von diesem Rechner nicht erreichbar: Prüfe das Netzwerk.",
 		radiusFailed: "Radius konnte dies momentan nicht ausführen: Die Antwort steht in den Details.",
 		noSignInAgain:
-			"Dieser Modellanbieter verwendet Pis Radius-Anmeldung: Ein Eigentümer meldet sich über Radius in Pis Dingen an.",
+			"Dieser Modellanbieter verwendet das Radius-Konto dieses Pi: Ein Eigentümer meldet sich über Radius in Pis Dingen an.",
 		machines: "Deine Rechner bei Radius",
 		syncSwitch: "Meine Radius-Rechner zu Pi hinzufügen",
 		syncHint:
@@ -72,10 +72,10 @@ export const catalog = {
 		tools: "Radius-Werkzeuge",
 		toolsSwitch: "Radius-Werkzeuge zu Pi hinzufügen",
 		toolsHint:
-			"Ein MCP-Server namens radius erscheint in Pi, solange dieses Pi angemeldet ist, damit Agenten die Werkzeuge von Radius mit dieser Anmeldung verwenden können. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
+			"Ein MCP-Server namens radius erscheint in Pi, solange dieses Pi angemeldet ist, damit Agenten die Werkzeuge von Radius mit diesem Konto verwenden können. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
 		ownerOnlyTools:
-			"Nur ein Eigentümer darf ändern, ob Radius-Werkzeuge in Pi sind: Sie handeln mit der Radius-Anmeldung des Eigentümers.",
-		mcpSource: "die Radius-Anmeldung dieses Pi",
+			"Nur ein Eigentümer darf ändern, ob Radius-Werkzeuge in Pi sind: Sie handeln mit dem Radius-Konto des Eigentümers.",
+		mcpSource: "das Radius-Konto dieses Pi",
 		mcpSignedOut: "Dieses Pi ist nicht bei Radius angemeldet: Melde es über Radius in Pis Dingen an.",
 		noMachines: "Noch keine Rechner bei Radius: Füge oben einen hinzu.",
 		listing: "Rechner werden bei Radius abgefragt…",
@@ -115,5 +115,38 @@ export const catalog = {
 			"Der Rechner ist nicht mit Radius verbunden: Er ist ausgeschaltet, im Ruhezustand oder sein pi-env-Agent läuft nicht. Starte ihn und versuche es erneut.",
 		machineRemoved: "Der Rechner wurde von Radius entfernt: Registriere ihn erneut oder lösche dieses Ding.",
 		connectFailed: "Die Verbindung zum Rechner über Radius ist fehlgeschlagen: Die Details enthalten die Ursache.",
+		remote: "Fernzugriff",
+		remoteSwitch: "Dieses Pi bei Radius registrieren",
+		remoteHint:
+			"Dieses Pi erscheint in deinen Pis bei Radius, und du öffnest es dort von überall, angemeldet als du. Nur du: Niemand sonst kommt über Radius hinein.",
+		remoteStatus: "Verbindung",
+		remoteOff: "Aus",
+		remoteConnecting: "Verbindet…",
+		remoteConnected: "Verbunden",
+		remoteRetrying: "Neuer Versuch",
+		remoteOpen: "Bei Radius öffnen",
+		ownerOnlyRemote:
+			"Nur ein Eigentümer darf dieses Pi bei Radius registrieren: Es öffnet das Pi für das Radius-Konto des Eigentümers.",
+		remoteFailed: "Radius hat die Verbindung dieses Pi abgelehnt: Die Details enthalten die Antwort.",
+		remoteNotEnabled:
+			"Radius hat Pis für dieses Konto noch nicht freigeschaltet. Frage deine Radius-Administration; dieses Pi versucht es weiter.",
+		remoteTaken:
+			"Ein anderes Pi mit dieser Registrierung ist mit Radius verbunden (eine Kopie der Daten dieses Pi?). Dieses Pi verbindet sich, sobald es geht.",
+		remoteRateLimited: "Dieses Pi hat sich zu oft mit Radius verbunden. Es versucht es in einer Minute erneut.",
+		remoteLost: "Die Verbindung zu Radius ist abgebrochen. Dieses Pi verbindet sich erneut.",
+		remoteSignIn: "Radius",
+		remoteSigningIn: "Anmeldung…",
+		remoteSignInFailed:
+			"Radius konnte dich nicht bei diesem Pi anmelden. Lade die Seite neu, um es erneut zu versuchen.",
+		forwardsSignedOut:
+			"Dieses Pi ist nicht bei Radius angemeldet: Ein Eigentümer meldet es in den Einstellungen des Radius-Dings in Global an, um Ports weiterzuleiten.",
+		forwardsRemoteOff:
+			"Der Fernzugriff ist aus: Ein Eigentümer schaltet unter Fernzugriff in den Einstellungen des Radius-Dings „Dieses Pi bei Radius registrieren“ ein, um Ports dieses Geräts weiterzuleiten.",
+		noForward: "Diese Portweiterleitung gibt es nicht mehr.",
+		tooManyForwards: (count: number) => `Dieses Gerät hat schon ${count} Portweiterleitungen: Schließe zuerst eine.`,
+		ownPort: (port: number) => `Port ${port} gehört diesem Pi selbst: Er wird nie weitergeleitet.`,
+		forwardsFailed: "Die Portweiterleitungen des Rechners waren nicht erreichbar: Die Details sagen, was schiefging.",
+		machineNoForwards:
+			"Der Radius-Agent (pi-env) dieses Rechners ist zu alt, um Ports weiterzuleiten: Aktualisiere ihn auf dem Rechner.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

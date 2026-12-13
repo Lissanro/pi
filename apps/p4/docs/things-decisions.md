@@ -784,8 +784,8 @@ problem and recommendation.
      tool).
 159. Its approval gates are superseded by 199. DECIDED (Mario): requests go through the things plugin to the inbox
      (ERNDL-707), not the transcript; the tool answers at once, the result comes as a message (ReplyTo). Claims A/B for
-     Armin. Permissions park at beforeTool gates; code mode's idle gap is #12026 item 1 (#11981 closed by Mario, work
-     still open).
+     Armin. Permissions park at beforeTool gates; code mode's idle gap was #12026 item 1, closed since: a script waiting
+     only on parked calls parks too (target §6, "Code mode").
 160. Its approvals part is superseded by 199; its selected-vault part by 213. DECIDED (main session, 2026-11-28
      night; reversible, for Mario): for v3.2:
      the people tick on agent-only kinds is `see` (coding tools' agent flag `read` collides; supersedes the word in
@@ -1100,8 +1100,8 @@ problem and recommendation.
      in; a group's presence is a view of the access index widened to `Group`'s whole admission (`GroupAccess`: change,
      see or nothing), which looks for the group's presence only where its lines and the caller's meet (the picker
      check's rule: keyed reads of the lines, never the caller's whole region); `Group.info` is the group's row as its
-     admission read it (a group's name and manager never change), so a group removed while held denies and fails
-     nothing; the sign-in plugin's link check judges a link by the token it carries (a token of its own shape whose
+     admission read it (a group's name and manager never change; amended by 260: the name changes, read live), so a
+     group removed while held denies and fails nothing; the sign-in plugin's link check judges a link by the token it carries (a token of its own shape whose
      sign-in is gone closes it; another authenticator's, a test server's, are left alone), so a reload between a link's
      authentication and its open changes nothing; `SignIns.urlToken({ signIn, path })` is asked by the server code
      serving the person, which names its caller's sign-in (`SignIns` is a local contract: a call to it has no signed-in
@@ -1231,7 +1231,7 @@ problem and recommendation.
      - **Images:** the worker has one image processor (`WorkerRuntime.images`), and the harness fits every tool
        result's image to the conversation model's limits before it is stored (Durable's `fit-images`, after the
        always-installed extensions).
-     - **Testing a part in the real harness:** `plugins/harness/test/world.ts` for the built-in plugins (stand-ins);
+     - **Testing a part in the real harness:** `test/harness-world.ts` for the built-in plugins (stand-ins);
        a plugin's part with an agent: `testHarness` in `/v1/testing`
        ([ERNDL-1331 p4: testHarness in /v1/testing for third-party plugins' harness parts](https://linear.app/earendil/issue/ERNDL-1331)).
 
@@ -1983,7 +1983,8 @@ builds it.
        behind the tick `rename`, the person themself's only). Owners see another person's owner flag and groups, not
        their sign-ins, and rename no one: that goes with removing a person ([ERNDL-706 Sign-in and
        identity](https://linear.app/earendil/issue/ERNDL-706)). Rejected: an owner-only sign-ins object and an owner
-       rename here (API the target didn't have). Groups have no rename (a group's name never changes, section 10).
+       rename here (API the target didn't have). Groups have no rename (a group's name never changes, section 10;
+       amended by 260: its manager renames it).
      - **A name decides nobody's access:** a persons change that keeps the owner flag is only the person's label, which
        the World patches by key in every list and `Locate` showing them; nothing is asked again. Rejected: asking the
        person's lists, every picker and every shown agent again for a name.
@@ -1996,7 +1997,7 @@ builds it.
        judgement decides who may see a group's members for `Group`'s admission and for this route, for every
        principal (`AccessRules.groupAccess`: the server and the manager change, a person present where they meet sees,
        an agent only where it manages). Rejected: members' names as plain text; a person tab not addressed through a
-       workspace.
+       workspace. (Amended by 261: a group with no people row is located at its home as itself.)
 
 ## The agent thing built (ERNDL-1250, 2026-12-03)
 
@@ -2180,7 +2181,8 @@ builds it.
        by one `ResizeObserver` per list (a row leaving the DOM unobserved; a hidden list observing nothing), kept per
        conversation for the 8 shown last by the plugin's page facet (no module-level map), estimated per row kind
        before that. Following the end only until the reader's own input scrolls away (the browser's anchoring as rows
-       grow is not the reader's); the end holds its room while the agent writes; content above keeps the first
+       grow is not the reader's, and the list's own scroll ending, a pin's, doesn't end the reader's move: a wheel's
+       scroll may come after it); the end holds its room while the agent writes; content above keeps the first
        visible row in place (`overflow-anchor`, or by hand where the browser lacks it); a range change back to the one
        before keeps the last (no oscillation at an edge); earlier pages load within 3 viewports of the loaded start,
        or while following with less than a viewport above.
@@ -2982,8 +2984,8 @@ builds it.
        kind's things are (184).
      - **The backup's "new Pi"** is one with no session anywhere: a workspace of another kind leaves it new.
      - **Tests** use the test kinds instead: tests on an in-process host the area (`test.area`,
-       `test/things/kinds.ts`), tests on a real server the places test plugin (`test/plugins/places`, with a
-       make form and a make tool).
+       `test/things/kinds.ts`), tests on a real server the places test plugin (`/v1/testing`'s `Place`, its
+       plugin `TEST_PLACES`, with a make form and a make tool).
 
 ## Subagents (ERNDL-1631, 2026-12-09)
 
@@ -3076,7 +3078,6 @@ builds it.
        keeper's next change or a later holder after the linger, with no retry timer; a stalled remote may hold up a
        reload until its connection is declared lost.
 
-
 ## The plugin API: contracts as entry points, the things layer in the base (ERNDL-1704, 2026-12-10)
 
 248. DECIDED (Mario, ERNDL-1704): **a plugin's public API is its contract files; built-ins and third-party plugins use
@@ -3089,11 +3090,11 @@ builds it.
      a built-in's contract is a reload of its importers, never a restart. What must be one object across copies is
      named: a registry by Chord, a React context by `namedContext(name, fallback)` (`/v1/web`). `test/api-surface.test.ts`
      holds the boundaries (the entry points reach only `src/`, the base imports no plugin but in `/v1/testing`'s helpers,
-     no plugin's production code imports by path outside its folder); tests' deeper imports are pinned in
-     `test/api-surface-tests.json`, a list that may only shrink. Why (Mario): reloads stay leak-free with no module maps
-     to keep by hand, and what we ship in `/v1*` is what we support. Supersedes 172's built-in kinds through `/v1` and
-     its cost, 174's base input of the built-in kinds' contracts, 120 addendum 2's `/v1/server` re-exports and 135's
-     `/v1/worker` export of the things plugin's worker contract.
+     no plugin's production code imports by path outside its folder); a plugin's test imports its own files, `/v1*`
+     (`/v1/testing` among them) and the shared helpers under `test/`, which import no plugin's file. Why (Mario):
+     reloads stay leak-free with no module maps to keep by hand, and what we ship in `/v1*` is what we support.
+     Supersedes 172's built-in kinds through `/v1` and its cost, 174's base input of the built-in kinds' contracts, 120
+     addendum 2's `/v1/server` re-exports and 135's `/v1/worker` export of the things plugin's worker contract.
 249. DECIDED (Mario, ERNDL-1704): **the things layer is the base's** (`apps/p4/src/things`, served by the core facets
      `pi.things` on the server and the page): the definitions behind `plugin()` (kinds, interfaces, workspaces, roles
      and ticks, marks, selections), the runtime plugins call (`thingServer`, `thingPage`, hooks, lists) and its server
@@ -3136,3 +3137,155 @@ builds it.
 256. DECIDED (Mario, ERNDL-1704): **host packages:** `react-dom/client` is one; any other path of a host package
      (`@base-ui/react/menu`) is refused by Chord's build instead of bundled as a second copy, and offered on request (a
      base change).
+
+## Skills (ERNDL-1702)
+
+257. DECIDED (David, ERNDL-1702, from Mario 2026-12-07 and the call with Mario and Armin 2026-12-10): **skills work as
+     the AGENTS.md files do: a kind with switches, found on the session's machine by the server, listed in the prompt,
+     read with `read`, named with `@`.**
+     - **The kind:** `pi.prompt.skills` (`SkillsKind`, in the prompt plugin's contract, `/v1/prompt`, beside
+       `AgentsFilesKind`), an `override` kind seeded in Pi, as AGENTS.md files: two switches, user skills and project
+       skills, each on by default. It replaces the planned kind with one `folder` per thing.
+     - **From the session's machine only** (Mario, 2026-12-07: skills come from the env): `~/.pi/p4/skills` and
+       `~/.agents/skills` there; the working folder's `.pi/skills` and `.agents/skills` from it up to the git root. pi's
+       own `~/.pi/agent/skills`, other agents' folders, settings' paths and packages are not read, and no trust is
+       asked. pi's discovery and frontmatter rules; project skills win a name, as in pi, but only among those the
+       switches turn on: the server lists every skill either switch could give, several of one name too, and whoever
+       holds the list (the page's `@` and Settings, the worker's section and mention) applies the switches first, then
+       keeps the first of each name (`offered.ts`). Picked on the server before the switches, a project skill switched
+       off would still hide the user's of its name, and nothing of that name would be offered.
+     - **From the server, never the worker** (the call, 2026-12-10: completion and UI data come from the server, so they
+       work before a session exists): `SkillsList { workspace, machine, folder }`, admitted by the machine rule for people
+       (Use) and a session's agents (Work), over one `SkillsAt` per location that follows it as `AgentsFilesAt` does
+       (`location-lists.ts`, shared). The worker holds the list for each place its conversations work at and renders
+       the section from it; the composer's `@` holds it at the place it starts at, the start screen's too; Settings
+       lists it at every place. The server reads each `SKILL.md`'s frontmatter (name and description need it); the
+       plugins have no YAML library, so `skill-file.ts` reads the part of YAML skill files use.
+     - **The read tool for now:** the section is pi's own text with the read tool, the agent reading a skill's file
+       itself; no tool of its own (Mario may ask for one later). A skill mention (`pi.prompt.skill`, subject `{ name }`)
+       expands on the worker to pi's skill block, read through the conversation's tools' environment: the skill of
+       its name the skills thing the agents hold offers, so a mention names the file `@` offered; a skill kept from
+       the model's list (`disable-model-invocation`) is offered by `@` too.
+     - **Simple over rare cases:** ignore files are not read, and a skill reached twice through a link counts twice (the
+       second as a name taken); a `.git` made above the working folder later moves the walk's end only at the next
+       look a watcher's report or the keeper starts.
+
+## Prompt templates (ERNDL-1717)
+
+258. DECIDED (David, ERNDL-1717): **prompt templates are found as skills are, but only a person uses them: a kind with
+     switches, found on the session's machine by the server, picked with `/` at a message's start, filled in at the
+     send; never in the agents' prompt.**
+     - **The kind:** `pi.prompt.templates` (`TemplatesKind`, `/v1/prompt`), an `override` kind seeded in Pi ("Prompt
+       templates"), two switches (user, project), each on by default; its store and server are the skills' own code
+       (`switches-store.ts`: one store per kind, both kinds served by the same function).
+     - **From the session's machine only:** `~/.pi/p4/prompts` and the working folder's `.pi/prompts`; pi's rules
+       (direct `.md` children, the file's name, `description` else the first line, `argument-hint`); project templates
+       win a name among those the switches turn on, settled by the holder after the switches, as for skills (257).
+       Other agents' command folders are not read.
+     - **From the server:** `TemplatesList` over `TemplatesAt`, as skills (`location-lists.ts`); the list carries no
+       template text: the worker reads the file when it fills a template in, so a list frame never carries bodies.
+     - **At the send (option 1):** a text starting with `/` at its first character goes through the mentions plugin's
+       slash rewrite (`SlashRewrites`), given by the prompt plugin: the templates thing in effect and its switches
+       decide, the location's `TemplatesList` is held for that send only (no list is held while no template is sent),
+       the file read through the conversation's environment and filled in with pi's argument rules, replacing the
+       whole text. The rewrite lives with the mentions because it moves them: a chip in the arguments lands where its
+       argument first lands, or in the line of unused arguments after the text (kept, where pi drops them), so it is
+       stored once and expanded as usual. Not found, no machine, no Work or an unreadable file: sent as typed, as pi;
+       a refusal would only repeat what the menu showed.
+     - **No chip on the page** (decided with the UI team, 2026-12-11): a plain-text completion of the composer's parts at
+       `/` with `position: "start"` (`template-completion.tsx`), so a `/` inside a sentence is never a template; a pick
+       inserts `/name ` and the arguments are plain words after it. The menu shows the argument hint; skills stay chips
+       at `@`. A text completion is given the composer's own place (`TextSourceProps.scope`) so the start screen lists
+       the templates of where the new session will work.
+
+## What a Settings face shows by kind and by app (ERNDL-1699, 2026-12-11)
+
+259. DECIDED (Armin, ERNDL-1699, from Mario's inventory of every kind's Settings): **a kind says what its Settings face
+     shows around its parts, an app what it still wants of Manage; the face shows the intersection with the ticks.**
+     - **The kind's `face`** (page-side, no data change): `thingPage(..., { face: { share?, manage? } })`,
+       `interfaceHeading(..., { face })` as the default of every kind implementing the interface (a kind's own wins,
+       part by part), `workspacePage(..., { face })`. Derived when left out, so no built-in needs one: **Share where
+       the kind has a view of its own** (content: Notes, a guestbook, a future canvas; every kind without a view is
+       configuration, shared through its place), **Manage Delete alone for an `override` kind** (one is made where it
+       applies; moving it makes no sense), Move and Delete for any other; a workspace kind Share and every row. Model
+       providers and machines say `share: false` on their interface's heading all the same.
+     - **The app's `manage`** on `Settings`: the coding app passes `["opensWith", "inheritThings"]`, since its rail's ⋯
+       and the Here sheets carry Move, Archive and Delete; the game lab, the session view and pages with no app pass
+       nothing and keep every row.
+     - **Rules with no declaration:** Opens with on a thing only with two views or more; a fixed thing's 🔒 line right
+       under its head, never a Manage heading over it (nor over nothing at all); Inherit things moved out of Manage to
+       between Here and the From groups it turns off; the invite sheet offers no thing whose kind's face shows no Share.
+     - **Accepted for now (Mario's open question 1):** with Share gone from a login or a machine, a None row on it ("keep
+       one person or one session's agents off it") has no UI there. If it is needed, a small "Keep someone off" row for
+       Admins, not the whole Share section. Backup is handed on through Admin at Pi (question 3).
+     - **With it:** a Settings face has one way up ("‹ <place> Settings": a thing's to the place it is seen from, a
+       place's to its parent, none at Pi; one step, not the removed breadcrumb, ERNDL-1592); a model mention's chip
+       opens its provider's Settings face at the composer's place; the coding rail groups a level's things as a place's
+       Settings face does (`groupRows`, one pure rule in `/v1/web`), a group of several a line like a place's with its
+       fold.
+
+## Groups renamed, removed and invited into from their page (ERNDL-1664, 2026-12-11)
+
+260. DECIDED (Mario's issue, [ERNDL-1664 Groups: rename, delete and invite from the group's
+     page](https://linear.app/earendil/issue/ERNDL-1664); the main session on the plan): **a group's manager renames
+     and removes it, and invites into it from its page.** Amends 178 and 208 (a group's name never changes; no group
+     removal).
+     - **Who:** whoever passes the manager check (`AccessRules.manages`): Share at a workspace-managed group's
+       workspace, an owner for one the people manage, nobody here for a provider's or a plugin's. The same check as its
+       members' changes; checked again at the write's turn.
+     - **Rename on `Group`** (`renameGroup({ name })`, given by the one tick `change`, now labelled "Manage the group").
+       `Group.info` is the group's row read live, starting from the row the first admission read and keeping the last
+       row read until a removal's denial lands (never an invented name or manager); the admission's decisions are made
+       at its first allow and kept, so a rename admits nobody again. A rename is a label, as a person's: the World
+       patches keyed lists and Locate; open invite-link and Pi-wide lists are recomputed as on other label changes; no
+       group view is asked (only a group made or gone changes presence). Rejected: a second tick for rename and removal
+       (always granted with `change`).
+     - **Removal on `Workspace`** (`removeGroup({ group })`, Share, beside `makeGroup`): Share there (any workspace
+       where the caller has Share) and the manager check. A removal ends every hold of the group, the caller's too, so a
+       call over `Group` would be rejected in flight though it committed (the reason `removePerson` is `AllPeople`'s).
+       It takes the memberships, every role row naming the group and the invite links joining it (the cleanup's
+       `removeGroup`); its members stay persons. Rejected: `Group.removeGroup` with the page reading `revoked` as
+       success.
+     - **Invite from the page:** the group page's Invite link opens Share's invite sheet at the place that invites into
+       the group (the managing workspace; for a people-managed group the place the page is seen from), with the group
+       and its role there chosen to begin with (Participant without one), and lists that place's open links joining the
+       group, each with Revoke. A link made at a place below that joins the group shows in that place's Share and the
+       owners' All invite links, not on the group page (no list of a group's links across places). Delete sits under
+       Manage and asks once the members are known; after it the page opens the Settings of the place it was seen from.
+       The Invite link row waits, disabled, until the group's role at that place is known.
+     - **Nothing stored changes:** the rename writes the groups table's `name`; the contracts move (`Group` 4,
+       `Workspace` 3, the things store's 10).
+
+## Every group has a home (ERNDL-1723, 2026-12-11)
+
+261. DECIDED (Mario, "locate, i suppose", on [ERNDL-1723 A workspace-managed group with no role row shows "Not
+     available" to its own Admin](https://linear.app/earendil/issue/ERNDL-1723); the main session on the plan):
+     **a group's page opens at its home for its manager, its members and the owners, with a role anywhere or not.**
+     Amends 208 (a group is located by its row on the path).
+     - **The problem:** `Locate` placed a group only by a role row of its own on the path, so a group with none (made
+       without one, its last role taken away, the place it had it in deleted) was "Not available" to everyone, its
+       manager included, for every kind of manager.
+     - **The home:** a workspace-managed group's managing workspace; Pi for one the people, a sign-in provider or a
+       plugin manage. There, with no people row for the caller (none of its own on the path, a None row, or the caller
+       not present), `Locate` answers `placement: "group"` with the group's info (`{ group, name, managedBy }`, as
+       `Group` has it), the path's rows inert where the caller isn't present. Anywhere else, and with a people row, the
+       answers stay as they were.
+     - **Who:** `Group`'s admission without its meeting route (`groupAccess` with no meeting): the server, its manager,
+       its members, the owners. One who sees it only by being present where it is present reaches it from that place's
+       people list; keeping that route live at the home would need the World to file the home's answer under every
+       place the group has a row (a role row asks only the lists at and below its place). Rejected: a role row given to
+       every group at its making (a removed role, a deleted place still leave it without one; and a role it was never
+       meant to have).
+     - **The page:** the same group page; Used in is the role at the place it is seen from, "No role" at its home a
+       normal state; left out for a reader not present there. A member's Open their page shows only where `Locate`
+       places them from there. A list of every place a group has a role is not built: [ERNDL-1728 Group page: Used in
+       lists every place the group has a role](https://linear.app/earendil/issue/ERNDL-1728).
+     - **A member's own groups open it** (review round 1; Mario, "(a) is fine"): `Person.groups`' rows carry the
+       group's `home` (its managing workspace, else Pi's id), and the person page's and `/me`'s group rows open the
+       group there. A member present nowhere can't hold Pi's `Workspace`, and `Locate` gives the empty workspace id no
+       home, so Pi's id comes with the row, read by the server. Rejected: opening only workspace-managed groups from the
+       list (a member present nowhere stuck for the rest); a page-wide Pi id object (broader than this needs).
+     - **Share's `opens`** of a group row uses the same home predicate as `Locate` (`groupAtHome`), so Share offers
+       a group's page wherever `Locate` opens it.
+     - **Nothing stored changes:** `Locate`'s answer gains the placement; the contracts move (`Locate` 3, `Person` 2,
+       the things store's 12).

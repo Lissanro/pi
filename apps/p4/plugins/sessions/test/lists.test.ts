@@ -11,6 +11,7 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
+	ArchivedList,
 	type ChildRow,
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
@@ -26,11 +27,8 @@ import {
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { ArchivedList } from "../../../src/things/lists.ts";
+import { ids, Place, within } from "@earendil-works/p4/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
-import { TestArea } from "../../../test/things/kinds.ts";
-import { within } from "../../../test/until.ts";
 import { ReadAt, type RunState } from "../contract.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { ActiveSessions, LISTS, Pinned, ProjectSessions } from "./lists-plugin.ts";
@@ -50,7 +48,7 @@ afterEach(() => s.close());
 
 /** A workspace named `name` right below `parent`. */
 function plain(parent: WorkspaceId, name: string): Promise<WorkspaceId> {
-	return s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
+	return s.n.things.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, context);
 }
 
 /** Each session's last report's number. */

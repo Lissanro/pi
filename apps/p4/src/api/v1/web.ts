@@ -3,11 +3,11 @@
 // connection state, the components plugins offer each other as typed tokens (`plugin(...).component`, `Components`,
 // `useComponent`), named contexts (`namedContext`: one context per name whichever copy of a contract asks), the page's
 // address (`route.ts`: `Target`, `Route`, `useRoute`, `targetPath`, `navigate`, `redirect`, `ViewRoute`, `RouteShape`,
-// `OnPiece`), the link base (`link.ts`), sheets, popups and the viewport, the icons p4 offers, and the things layer's
-// page side (target §18-§21: `thingPage`, `appView`, the view host, the row components and hooks the things pages and
-// apps use). Built-in plugins' web contracts are `@earendil-works/p4/v1/web/<plugin>`. Browser only.
+// `OnPiece`), the link base (`web/links.ts`), sheets, popups and the viewport, the icons p4 offers, and the things
+// layer's page side (target §18-§21: `thingPage`, `appView`, the view host, the row components and hooks the things
+// pages and apps use). Built-in plugins' web contracts are `@earendil-works/p4/v1/web/<plugin>`. Browser only.
 
-/// <reference path="./css.d.ts" />
+/// <reference path="./web/css.d.ts" />
 
 import { type ConnectionState, defineRegistry, type TableItem } from "@earendil-works/chord";
 import { useRegistry } from "@earendil-works/chord/react";
@@ -40,6 +40,7 @@ export {
 	ComputerIcon,
 	ContentCopyIcon,
 	DarkModeIcon,
+	DataObjectIcon,
 	DeleteIcon,
 	DescriptionIcon,
 	DockToRightIcon,
@@ -199,6 +200,7 @@ export {
 	type RowSheetProps,
 	SearchField,
 	Settings,
+	type SettingsManage,
 	type SettingsTarget,
 	Share,
 	SheetFrame,
@@ -206,7 +208,9 @@ export {
 	type Shown,
 	SwitchRow,
 	TextRow,
+	type ThingFace,
 	type ThingHold,
+	type ThingManage,
 	ThingPart,
 	type ThingPartProps,
 	type ThingSettingsProps,
@@ -253,6 +257,7 @@ export {
 	type WholeHold,
 	type WorkspaceDrag,
 	type WorkspaceDropTarget,
+	type WorkspaceFace,
 	type WorkspacePageParts,
 	WorkspaceTitle,
 	type WorkspaceView,
@@ -262,6 +267,15 @@ export {
 } from "../../things/contract.web.ts";
 export { useDialog } from "../../things/dialog.ts";
 export { InHostedView } from "../../things/hosted-view-scope.ts";
+export {
+	type GroupedRows,
+	groupRows,
+	type KindGroup,
+	type KindGrouping,
+	type KindGroupingInputs,
+	kindGrouping,
+	useKindGrouping,
+} from "../../things/kind-groups.ts";
 export {
 	useAgentsPicker,
 	useAllGroups,
@@ -292,25 +306,33 @@ export type {
 } from "../../things/row-tokens.ts";
 export { CheckRow, type PickOption } from "../../things/row-tokens.ts";
 export {
+	EVERY_MANAGE,
 	headingOf,
+	type InterfaceHeading,
 	InterfaceHeadings,
+	type ThingFaceShown,
 	ThingPages,
+	thingFaceOf,
 	thingHoldOf,
+	useKindHeading,
+	useThingFaces,
 	useThingHold,
 	useWorkspaceIf,
+	type WorkspaceFaceShown,
 	WorkspacePages,
+	workspaceFaceOf,
 } from "../../things/thing-page.ts";
 export { KindMake } from "../../things/thing-part.ts";
 export { type Move, type MoveDestination, type MoveRead, useMove } from "../../things/use-move.ts";
 export { useOpensWith } from "../../things/use-opens-with.ts";
 export { useOpenThing } from "../../things/use-view-order.ts";
-export { useDrawingApp } from "../../things/view-host.ts";
-export { type Follow, type FollowOptions, type HeldOutcome, useHeld, useHeldAll, useHeldOutcome } from "./held.ts";
-export { LinkBase, useLinkHref } from "./link.ts";
-export { namedContext } from "./named.ts";
+export { useDrawingApp, useOpenWorkspace } from "../../things/view-host.ts";
+export { type Follow, type FollowOptions, type HeldOutcome, useHeld, useHeldAll, useHeldOutcome } from "./web/held.ts";
+export { LinkBase, useLinkHref } from "./web/links.ts";
+export { namedContext } from "./web/named.ts";
 // The Pi mark, the pixel π: the chrome's way Home and the coding app's start.
-export { PiMark } from "./pi-mark.ts";
-export { type Popup, usePopup } from "./popup.ts";
+export { PiMark } from "./web/pi-mark.ts";
+export { type Popup, usePopup } from "./web/popup.ts";
 export {
 	type AppChoice,
 	type Face,
@@ -325,9 +347,9 @@ export {
 	useRoute,
 	useScreenId,
 	type ViewRoute,
-} from "./route.ts";
-export { type Sheet, useSheet } from "./sheet.ts";
-export { useNarrowViewport } from "./viewport.ts";
+} from "./web/route.ts";
+export { type Sheet, useSheet } from "./web/sheet.ts";
+export { useNarrowViewport } from "./web/viewport.ts";
 
 /**
  * The page's root: the one component the base renders inside the page's host (the chrome plugin's: the top bar, the

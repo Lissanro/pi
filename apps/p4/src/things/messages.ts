@@ -28,7 +28,7 @@ export const messages = thingsPlugin.messages({
 		tickRename: "Rename",
 		tickShare: "Share",
 		tickSetHome: "Set the home for everyone",
-		tickChange: "Change members",
+		tickChange: "Manage the group",
 		notOffered: "This person can't be added here: give them a role in a place you share first, or invite them.",
 		markBelow: "A newer value was already saved here.",
 		groupNotManaged: "This group's members are changed by its manager, not here.",
@@ -56,6 +56,8 @@ export const messages = thingsPlugin.messages({
 		notMovedHere: "This kind of workspace can't go here.",
 		moveIntoItself: "A workspace can't move into itself or a workspace below it.",
 		makeRefused: "This could not be made: something changed meanwhile. Try again.",
+		// A thing server code keeps with a key (`keyed-make.ts`) whose id an archived thing holds.
+		keptArchived: "This is archived. Restore it to use it again.",
 		fixedStays: "This belongs to its workspace: it can't be removed or moved.",
 		requirementLost: "This could not be made: something it needs is no longer available to you. Try again.",
 		aThing: "A thing",

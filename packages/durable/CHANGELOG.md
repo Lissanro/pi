@@ -2,6 +2,24 @@
 
 ## [Unreleased]
 
+### Added
+
+- Code mode parks while its script waits on nothing but parked nested calls (a call a gate holds for a person's answer, a call that sleeps on a signal; by the call's `pi.live` slot, `sleeping` or `waiting`): the VM stops, no outcome is written, and the call waits on those calls' tasks (policy `any`), so `wake()` is inactive and the process may exit. A wake replays the script from its journal and reattaches its calls by key; calls that ended while no VM ran are delivered first, in the order they ended (`endedAt`, then call ID). A script with `timeout_ms` parks beside a `pi.codemode.deadline` task, installed by `createCodemodeExtension()`, which ends it at its original deadline and is disarmed when the call decides its outcome; with only the code mode tool installed, a timed script does not park ([#12026](https://github.com/earendil-works/pi/issues/12026))
+
+### Changed
+
+- A code mode script whose deadline passed while it did not run ends with "Script timed out: its deadline passed while it was not running." (was "... while it was interrupted."), followed by the calls it made, as a failed script lists them, and its `details` list them too (they were empty)
+
+### Fixed
+
+- Fixed the `read`, `edit` and `write` tools dropping a leading `@` from paths, so `@types/global.d.ts` resolved to `types/global.d.ts` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+
+## [1.10.0] - 2026-12-11
+
+### Added
+
+- Pending namespaces: `ToolNamespace.pending` marks a namespace whose tools may still arrive (an MCP server connecting), and `Extension.namespaces` declares namespaces besides an extension's own and its tools'. Code mode lists a pending namespace without tools as connecting and lets a script call `<namespace>__<tool>` before it is registered, through `executeTool()`'s new `namespace` option (`NestedCallOptions`): the name resolves among the namespace's tools, also spelled otherwise, and the call runs, and hooks see it, under the tool's name; while the namespace is pending the call waits for the tool, a minute at most, then fails `tool_unavailable` saying whether the namespace is still connecting or has no such tool. `pi.tool` is version 5. `NestedToolExecutionResult.structured` says whether a nested result's `structuredOutput` is the tool's value
+
 ## [1.9.1] - 2026-12-10
 
 ### Added

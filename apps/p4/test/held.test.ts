@@ -1,20 +1,19 @@
-// `useHeld`'s store (`src/api/v1/held.ts`), on a real host: two takes of one contract and params get one reference and
-// one object; one giving back keeps it; with no user it lingers, and a take inside the linger gets the same reference
-// with no new object; after the linger it is released and filed no more; past the cap the oldest lingering reference is
-// released at once, a take of a lingering one takes it off the lingering list, and references in use never count;
-// other params hold apart; a reference that ended is left to its users and the next take holds anew; the store of a
-// host goes with its host; an ended reference (released, its host closed) leaves at once, a lingering one released and
-// another's live lease untouched; a hold the host refuses is a refusal: readers that come while one reads it share
-// it (one attempt, one fresh refusal), and once none reads it the next reader attempts anew (each episode fresh). A
-// take's `follow` leaves with its hold (the reference goes live with the member); a reference follows the union of what
-// its takes named until it is released (a holder's give, a take naming nothing let go of nothing; a take naming more,
-// one `follow` for the union); lingering, it keeps following with no message, writes reaching it; a take within the
-// linger reads at once and sends nothing; a member a reader watched without naming it goes with the screen; released,
-// nothing is kept. In a
-// browser, on the base probe (`test/plugins/base-probe/`): two components holding one `Counter` through `useHeld`
-// share one object; both unmounted and mounted again within the linger, the page holds no new one; a reader moved
-// under another host never shows the first host's reference; two readers of one refused hold make one attempt and
-// one report.
+// `useHeld`'s store (`src/api/v1/web/held.ts`), on a real host: two takes of one contract and params get one reference
+// and one object; one giving back keeps it; with no user it lingers, and a take inside the linger gets the same
+// reference with no new object; after the linger it is released and filed no more; past the cap the oldest lingering
+// reference is released at once, a take of a lingering one takes it off the lingering list, and references in use never
+// count; drained, every lingering reference is released at once (one in use stays); other params hold apart; a
+// reference that ended is left to its users and the next take holds anew; the store of a host goes with its host; an
+// ended reference (released, its host closed) leaves at once, a lingering one released and another's live lease
+// untouched; a hold the host refuses is a refusal: readers that come while one reads it share it (one attempt, one
+// fresh refusal), and once none reads it the next reader attempts anew (each episode fresh). A take's `follow` leaves
+// with its hold (the reference goes live with the member); a reference follows the union of what its takes named until
+// it is released (a holder's give, a take naming nothing let go of nothing; a take naming more, one `follow` for the
+// union); lingering, it keeps following with no message, writes reaching it; a take within the linger reads at once and
+// sends nothing; a member a reader watched without naming it goes with the screen; released, nothing is kept. In a
+// browser, on the base probe (`test/plugins/base-probe/`): two components holding one `Counter` through `useHeld` share
+// one object; both unmounted and mounted again within the linger, the page holds no new one; a reader moved under
+// another host never shows the first host's reference; two readers of one refused hold make one attempt and one report.
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
@@ -33,9 +32,9 @@ import {
 	until,
 	whileFollowed,
 } from "@earendil-works/p4/v1";
-import { BROWSER_SKIP, DESKTOP, ids, openPage } from "@earendil-works/p4/v1/testing";
-import { HELD_LINGER_CAP, HeldStore, heldStoreOf, type Taken } from "../src/api/v1/held.ts";
-import { collected, eventually, within } from "./until.ts";
+import { BROWSER_SKIP, DESKTOP, ids, openPage, within } from "@earendil-works/p4/v1/testing";
+import { HELD_LINGER_CAP, HeldStore, heldStoreOf, type Taken } from "../src/api/v1/web/held.ts";
+import { collected, eventually } from "./until.ts";
 
 const testNames = plugin("test");
 
@@ -199,6 +198,26 @@ describe("held references", () => {
 		again.give();
 		const valid = await take(store, "bad-then-good");
 		valid.give();
+	});
+
+	it("drained, every lingering reference is released at once, its timer cleared; one in use stays", async (t) => {
+		const { host } = await counting(t);
+		// A linger longer than any case: only the drain can release it.
+		const store = new HeldStore(host, { lingerMs: 3_600_000, cap: 4 });
+		const lingering = await take(store, "x");
+		const used = await take(store, "y");
+		lingering.give();
+		assert.equal(store.lingering, 1);
+		store.drain();
+		assert.equal(store.lingering, 0);
+		assert.equal(store.peek(Counted, "x"), undefined);
+		assert.equal(store.peek(Counted, "y"), used.ref);
+		await eventually(
+			() => lingering.ref.state.value.kind,
+			(kind) => kind === "ended",
+		);
+		used.give();
+		store.drain();
 	});
 
 	it("other params hold apart", async (t) => {

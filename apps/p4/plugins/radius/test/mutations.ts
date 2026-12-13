@@ -12,7 +12,17 @@
 // why from its own status, no Radius body reaches a problem or the relay's answer and the log holds no bearer, a
 // worker's target is the session's agent's only, the relay refuses an unknown or revoked ticket, Work is checked at
 // each open and its loss, a delete and a sign-out close open channels, and each channel's outcome is the machine's last
-// problem. The channel, revocation and end-to-end cases need a pi-env daemon (`P4_PI_ENV_DAEMONS` in a copy, which has
+// problem. The registration: it is off until an owner turns it on, an owner's, closed when turned off, its server id
+// new only for another account; only the owner's channels (by principal id and organization, whatever kind) are
+// opened; once replaced the link connects without `replace=1`; a response body goes within the relay's credit, a
+// request body's parts are credited once p4 took them, a head the relay would refuse fails only its channel; only the
+// expected shell frames the page; the sign-in route trusts its marks only on a request the relay admitted. This
+// device's forwards: a private one looks unknown to visitors and every one to anyone but the owner, p4's own port is
+// never reached, another page's WebSocket gets no owner's access, visitors hold at most so many channels and theirs
+// end once the forward is private, a redirect to the program's address points at the forward, and the device forwards
+// only while registered. A Radius machine's forwards: only this Pi's tag makes a forward its, opening a port forwarded
+// already changes that forward, an agent without the feature can't forward. The
+// channel, revocation and end-to-end cases need a pi-env daemon (`P4_PI_ENV_DAEMONS` in a copy, which has
 // no cargo build).
 // Run by hand (through `heavy.sh test`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/radius/test/mutations.ts
@@ -26,6 +36,13 @@ const PROVIDER = [`${R}/test/provider-sync.test.ts`];
 const MACHINE = [`${R}/test/machine.test.ts`];
 const CHANNEL = [`${R}/test/channel.test.ts`];
 const E2E = [`${R}/test/e2e.test.ts`];
+const REMOTE = [`${R}/test/remote.test.ts`];
+const LINK = [`${R}/test/remote-link.test.ts`];
+const HTTP = [`${R}/test/remote-http.test.ts`];
+const SIGN_IN = [`${R}/test/remote-sign-in.test.ts`];
+const FORWARD = [`${R}/test/remote-forward.test.ts`];
+const CARRIER = [`${R}/test/device-carrier.test.ts`];
+const MACHINE_FORWARDS = [`${R}/test/machine-forwards.test.ts`];
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
@@ -223,7 +240,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "no Radius model provider is made with the switch off",
-		file: `${R}/provider-sync.ts`,
+		file: `${R}/kept-thing.ts`,
 		find: "if (!on) {",
 		replace: "if (false) {",
 		tests: PROVIDER,
@@ -231,7 +248,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "turning the model switch off deletes the plugin's provider",
-		file: `${R}/provider-sync.ts`,
+		file: `${R}/kept-thing.ts`,
 		find: "await things.remove({ thing: place.thing }, ctx);",
 		replace: "",
 		tests: PROVIDER,
@@ -239,19 +256,12 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a provider deleted by hand turns the model switch off",
-		file: `${R}/provider-sync.ts`,
+		file: `${R}/kept-thing.ts`,
 		find: "await write({ on: false, place: NONE }, ctx);",
 		replace: "await write({ place: NONE }, ctx);",
 		tests: PROVIDER,
-		fails: "not made again",
-	},
-	{
-		rule: "a provider made by hand is left alone",
-		file: `${R}/provider-sync.ts`,
-		find: 'if (provided.value.place.kind === "making") await write({ place: { kind: "made", thing } }, ctx);',
-		replace: 'await write({ place: { kind: "made", thing } }, ctx);',
-		tests: PROVIDER,
-		fails: "only the plugin's own one goes",
+		// The case waits for the switch off: the mutant never turns it, and the wait it began is printed.
+		fails: "the switch turned off by the delete",
 	},
 	{
 		rule: "the model switch is an owner's",
@@ -363,6 +373,191 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "await store.report({ thing: ticket.machine, problem: null }, ctx);",
 		replace: "",
 		tests: E2E,
+	},
+	{
+		rule: "the registration is off until an owner turns it on",
+		file: `${R}/remote.ts`,
+		find: "initial: () => ({ on: false, registration: null }),",
+		replace: "initial: () => ({ on: true, registration: null }),",
+		tests: REMOTE,
+		fails: "the switch reads off at first",
+	},
+	{
+		rule: "registering the Pi is an owner's",
+		file: `${R}/account.ts`,
+		find: "await owners(REMOTE_OWNER_ONLY, ctx);",
+		replace: "",
+		tests: REMOTE,
+		fails: "only an owner registers the Pi",
+	},
+	{
+		rule: "turning the registration off closes the link",
+		file: `${R}/remote.ts`,
+		find: "wanted.set(on.value ? access.value : undefined)",
+		replace: "wanted.set(access.value)",
+		tests: REMOTE,
+		fails: "the host socket's close",
+	},
+	{
+		rule: "the server id is new only for another account or gateway",
+		file: `${R}/remote.ts`,
+		find: "\t\t\t\tkept !== null &&",
+		replace: "\t\t\t\tfalse &&",
+		tests: REMOTE,
+		fails: "a reconnect",
+	},
+	{
+		rule: "only the owner's channels are opened",
+		file: `${R}/remote-link.ts`,
+		find: "if (!this.#isOwner(message.principal)) {",
+		replace: "if (false) {",
+		tests: LINK,
+		fails: "refused: {}",
+	},
+	{
+		rule: "the owner is told by principal id and organization, whatever kind",
+		file: `${R}/remote-link.ts`,
+		find: 'principal.kind !== "guest" &&',
+		replace: 'principal.kind === "user" &&',
+		tests: LINK,
+		fails: "the owner whatever kind the relay names",
+	},
+	{
+		rule: "after another host replaced it, the link connects without replace=1",
+		file: `${R}/remote-link.ts`,
+		find: 'claim = ended.kind === "replaced" ? "wait" : "replace";',
+		replace: 'claim = "replace";',
+		tests: LINK,
+		fails: "no replace=1 once replaced",
+	},
+	{
+		rule: "a response body goes within the relay's credit",
+		file: `${R}/remote-http.ts`,
+		find: "while (pending.length > 0 && available > 0) {\n\t\t\tconst chunk = pending[0]!;\n\t\t\tconst part = chunk.subarray(0, Math.min(chunk.byteLength, available, PART_BYTES));",
+		replace:
+			"while (pending.length > 0) {\n\t\t\tconst chunk = pending[0]!;\n\t\t\tconst part = chunk.subarray(0, Math.min(chunk.byteLength, PART_BYTES));",
+		tests: HTTP,
+		fails: "at most the window unacknowledged",
+	},
+	{
+		rule: "a request body's parts are credited once p4 took them",
+		file: `${R}/remote-http.ts`,
+		find: 'if (!over && bytes > 0) sink.control({ version: 2, type: "credit", connection_id: id, bytes });',
+		replace: "",
+		tests: HTTP,
+		fails: "the Pi's credit",
+	},
+	{
+		rule: "a head the relay would refuse fails only its channel",
+		file: `${R}/remote-http.ts`,
+		find: "if (headers.length > HEADERS_MAX) return undefined;",
+		replace: "",
+		tests: HTTP,
+		fails: "only that channel fails",
+	},
+	{
+		rule: "only the expected shell may frame the page",
+		file: `${R}/remote-mark.ts`,
+		find: "if (name === SHELL_ORIGIN && value === shell) framer = shell;",
+		replace: "if (name === SHELL_ORIGIN) framer = value;",
+		tests: HTTP,
+		fails: "framed by no other shell",
+	},
+	{
+		rule: "the sign-in route trusts the marks only on a request this relay admitted",
+		file: `${R}/remote-mark.ts`,
+		find: 'if (request.provenance.kind !== "relayed" || request.provenance.relay !== RELAY) return undefined;',
+		replace: "",
+		tests: SIGN_IN,
+		fails: 'GET {"x-pi-radius-principal"',
+	},
+	{
+		rule: "a forward that is not public looks unknown to anyone not signed in",
+		file: `${R}/remote-forward.ts`,
+		find: 'if (caller === "anonymous" && !forward.public) return UNKNOWN;',
+		replace: "",
+		tests: FORWARD,
+		fails: "a private forward looks unknown",
+	},
+	{
+		rule: "nobody but the owner and a public forward's visitors reaches a forward",
+		file: `${R}/remote-forward.ts`,
+		find: ' || caller === "other") return UNKNOWN;',
+		replace: ") return UNKNOWN;",
+		tests: FORWARD,
+		fails: "unknown to",
+	},
+	{
+		rule: "a forward never reaches p4's own port",
+		file: `${R}/remote-forward.ts`,
+		find: "forward.port === ask.ownPort || ",
+		replace: "",
+		tests: FORWARD,
+		fails: "p4's own port looks unknown",
+	},
+	{
+		rule: "another page's WebSocket gets no owner's access to a forward",
+		file: `${R}/forward-origin.ts`,
+		find: 'if (kind === "ws") return false;',
+		replace: "",
+		tests: FORWARD,
+		fails: "another page's WebSocket refused",
+	},
+	{
+		rule: "visitors hold at most so many channels of a kind at once",
+		file: `${R}/remote-forward.ts`,
+		find: "if (visitor && ask.visitors >= VISITORS[ask.kind]) return BUSY;",
+		replace: "",
+		tests: FORWARD,
+		fails: "the ninth visitor refused",
+	},
+	{
+		rule: "a visitor's channels end once their forward is private",
+		file: `${R}/remote-link.ts`,
+		find: "if (!visitor || this.#forwardOf(forward)?.public === true) continue;",
+		replace: "continue;",
+		tests: FORWARD,
+		fails: "the visitor's socket closed",
+	},
+	{
+		rule: "a redirect to the program's own address points at the forward",
+		file: `${R}/remote-http.ts`,
+		find: 'lower === "location" ? publicLocation(raw[at + 1]!, target.port, pass.origin) : raw[at + 1]!',
+		replace: "raw[at + 1]!",
+		tests: FORWARD,
+		fails: "the redirect at the forward's origin",
+	},
+	{
+		rule: "this device forwards only while the Pi is registered with Radius",
+		file: `${R}/remote.ts`,
+		find: "isOn ? READY : REMOTE_OFF",
+		replace: "READY",
+		tests: CARRIER,
+		fails: "unavailable while registration is off",
+	},
+	{
+		rule: "only forwards tagged with this Pi's id are opened by it",
+		file: `${R}/machine-forwards.ts`,
+		find: "opened: tag !== undefined && tag.pi === pi ? tag.opened : null,",
+		replace: "opened: tag !== undefined ? tag.opened : null,",
+		tests: MACHINE_FORWARDS,
+		fails: "another Pi's forward has no opener",
+	},
+	{
+		rule: "opening a port a machine forwards already changes that forward",
+		file: `${R}/machine-forwards.ts`,
+		find: "found === undefined ? { tag: tagOf(await parts.pi(context), request.opened) } : { id: found.id };",
+		replace: "{ tag: tagOf(await parts.pi(context), request.opened) };",
+		tests: MACHINE_FORWARDS,
+		fails: "one forward per port",
+	},
+	{
+		rule: "an agent without the forwards feature can't forward",
+		file: `${R}/machine-forwards.ts`,
+		find: 'if (!(features ?? []).includes("forwards")) {',
+		replace: "if (false) {",
+		tests: MACHINE_FORWARDS,
+		fails: "the old agent refused",
 	},
 ];
 

@@ -9,7 +9,8 @@
 // persons it removed (`persons-removed.ts`), a kind's seeded thing made again (`one.ts`). Pi and the machine owner's
 // person are made at the first start. The writes themselves are the tree's (`tree.ts`), the role rows'
 // (`role-rows.ts`), the people's (`people.ts`), the cleanup's (`cleanup.ts`), the records plugins bind to things
-// (`thing-records.ts`) and the make path's (`make.ts`); the tables are `tables.ts`'s.
+// (`thing-records.ts`) and the make path's (`make.ts`, a keyed make's claim and wait `keyed-make.ts`); the tables are
+// `tables.ts`'s.
 
 import {
 	and,
@@ -47,6 +48,7 @@ import {
 	Checks,
 	guarded,
 	letInCheck,
+	managerCheck,
 	moveCheck,
 	moveWorkspaceCheck,
 	offerCheck,
@@ -72,11 +74,20 @@ import {
 	WorkspaceKinds,
 	type WorldFacts,
 } from "./contract.server.ts";
-import { type Attention, asThing, asWorkspace, managedByOf, takenByRemoveMember, WORKSPACE_KIND } from "./contract.ts";
+import {
+	type Attention,
+	asThing,
+	asWorkspace,
+	type Caller,
+	managedByOf,
+	takenByRemoveMember,
+	WORKSPACE_KIND,
+} from "./contract.ts";
 import { SYSTEM_CLOCK } from "./expiries.ts";
 import type { OwnerHistories } from "./interface.ts";
 import { InviteWrites, inviteRefusal, makeCheck, redeemerOf, refusedRedemption, revokeRefusal } from "./invites.ts";
 import { incarnationOf, untilRegistrationChange } from "./jobs.ts";
+import { KeyedMakes } from "./keyed-make.ts";
 import type { KindInfo } from "./kind.ts";
 import { FormRecorder } from "./kind-forms.ts";
 import { type DeleteOf, type RetireArgs, serveLifecycle } from "./lifecycle.ts";
@@ -93,6 +104,7 @@ import {
 	GroupColumns,
 	GroupMembers,
 	Groups,
+	groupRefusal,
 	openPeopleTables,
 	PeopleWrites,
 	PersonColumns,
@@ -186,7 +198,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		const cleanups = self.registry(ThingCleanups);
 		// The machine's user names the owner's person at the first start.
 		const runtime = self.registry(ServerRuntime);
-		const q = namedQueries(self, t);
+		// Pi's id, for a group row's home: the queries run once the store is live, when `open` has made the World.
+		const q = namedQueries(self, t, () => world!.pi);
 		const caches = openCaches(self, t);
 		const people = new PeopleWrites(t);
 		// The kinds as the World sees them: one snapshot, installed at each registry change (`kindsChanged`), so a
@@ -440,6 +453,16 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			// A job's finish runs on the live store (`live` set as it went live), under no context of its own.
 			count: (name) => live!.telemetry.metrics?.counter(name).add(1),
 		});
+		const keyed = new KeyedMakes({
+			// A make runs once the store is live: Pi is there.
+			pi: () => world!.pi,
+			runs: [...pendingRun.runs, lifecycle.running],
+			standing: async (thing, ctx) => {
+				const row = await self.tx((tx) => tx.get(t.things, { thing }), ctx);
+				if (row === undefined) return "none";
+				return row.archivedAt === NOT_ARCHIVED ? "live" : "archived";
+			},
+		});
 		const makeStore: MakeStore = {
 			kinds: () => kinds.value,
 			workspaceKinds: () => workspaceKinds.value,
@@ -501,7 +524,10 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		});
 		return {
 			...q,
-			make: (args, ctx) => make(makeStore, { ...args, makes: "thing" }, ctx),
+			make: ({ key, ...args }, ctx) =>
+				key === undefined
+					? make(makeStore, { ...args, makes: "thing" }, ctx)
+					: keyed.make(args.kind, key, (thing) => make(makeStore, { ...args, makes: "thing", thing }, ctx), ctx),
 			makeWorkspace: (args, ctx) => make(makeStore, { ...args, makes: "workspace" }, ctx),
 			remove: ({ caller, ...args }, ctx) =>
 				write(
@@ -707,7 +733,11 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					ctx,
 					guarded(
 						caller,
-						(c) => offerCheck({ caller: c, party: { kind: "person", person: args.person } }),
+						(c) =>
+							allOf(
+								managerCheck(args.group, c),
+								offerCheck({ caller: c, party: { kind: "person", person: args.person } }),
+							),
 						(asks) => addToGroupRefusal(asks.reads, args),
 					),
 				),
@@ -751,7 +781,23 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			spendInvite: ({ link, person }, ctx) => write((tx) => invites.spend(tx, link, person), ctx),
 			setProviderGroups: (args, ctx) => write((tx) => people.setProviderGroups(tx, args), ctx),
 			removeFromGroup: (args, ctx) => write((tx) => people.removeFromGroup(tx, args), ctx),
-			removeMember: (args, ctx) => write((tx) => people.removeMember(tx, args), ctx),
+			removeMember: ({ caller, ...args }, ctx) =>
+				write((tx) => people.removeMember(tx, args), ctx, managerChecked(caller, args.group)),
+			renameGroup: ({ caller, ...args }, ctx) =>
+				write(async (tx) => people.renameGroup(tx, args), ctx, managerChecked(caller, args.group)),
+			removeGroup: ({ caller, workspace, group }, ctx) =>
+				write(
+					(tx, changes) => cleanup.removeGroup(tx, changes, group),
+					ctx,
+					guarded(
+						caller,
+						(c) => allOf(shareCheck({ workspace }, c), managerCheck(group, c)),
+						(asks) => {
+							liveRefusal(asks.reads, workspace);
+							groupRefusal(asks.reads, { group });
+						},
+					),
+				),
 			machineOwner: async (_args, ctx) => {
 				const marked = (await t.owner.get({ mark: "owner" }, ctx))?.person;
 				const [owner] = marked === undefined ? [] : (await q.persons.one.page({ person: marked }, 1, ctx)).items;
@@ -888,6 +934,18 @@ function renameChecked(thing: ThingId, from: Static<typeof CheckedFrom> | undefi
 	);
 }
 
+/**
+ * A change of group `group` by its manager (`Group.removeMember`, `renameGroup`): the manager check for its caller, then
+ * the group's row, at the write's turn.
+ */
+function managerChecked(caller: Caller | undefined, group: GroupId): Checked {
+	return guarded(
+		caller,
+		(c) => managerCheck(group, c),
+		(asks) => groupRefusal(asks.reads, { group }),
+	);
+}
+
 /** Where a role row is written: on `thing` when one is given, else at `workspace`. */
 function rowAt(workspace: WorkspaceId, thing: ThingId | undefined): RowAt {
 	return thing === undefined ? { kind: "workspace", workspace } : { kind: "thing", thing };
@@ -931,8 +989,8 @@ function deleteOf(hooks: ReadonlyMap<KindName, TableItem<KindHook>>, { kind }: R
 const NONE: DeleteOf = { kind: "none" };
 const WAIT: DeleteOf = { kind: "wait" };
 
-/** Every named query of the store, each with the index its condition and order search. */
-function namedQueries(self: StoreSelf<P4Principal>, t: Tables) {
+/** Every named query of the store, each with the index its condition and order search; `pi` answers Pi's id. */
+function namedQueries(self: StoreSelf<P4Principal>, t: Tables, pi: () => WorkspaceId) {
 	return {
 		things: self.queries(
 			t.things,
@@ -1115,12 +1173,12 @@ function namedQueries(self: StoreSelf<P4Principal>, t: Tables) {
 			t.groupMembers,
 			{
 				// What `Person.groups` shows (the joined set is `GroupColumns`: its `name` and `managedByKey` are strings).
-				map: ({ group, source }, partner) => ({
-					group,
-					name: partner.name as string,
-					managedBy: managedByOf(partner.managedByKey as ManagedByKey),
-					source,
-				}),
+				map: ({ group, source }, partner) => {
+					const managedBy = managedByOf(partner.managedByKey as ManagedByKey);
+					// Its home: its managing workspace, else Pi (target §14, `Locate`'s "group").
+					const home = managedBy.kind === "workspace" ? managedBy.workspace : pi();
+					return { group, name: partner.name as string, managedBy, home, source };
+				},
 			},
 			{
 				// Index `by_person`, then the key; each joined with its group by key.

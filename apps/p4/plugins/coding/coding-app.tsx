@@ -30,7 +30,7 @@ import {
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
 import { SessionMark } from "@earendil-works/p4/v1/web/sessions";
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo } from "react";
 import { AppFrame } from "./app-frame.tsx";
 import { type CodingRoute, MAIN, SETTINGS } from "./app-route.ts";
 import styles from "./coding.module.css";
@@ -38,9 +38,9 @@ import { RailView } from "./contract.web.ts";
 import { FocusHeader } from "./focus-header.tsx";
 import { RailProvider, useRail } from "./rail-data.tsx";
 import { RailFoot } from "./rail-foot.tsx";
-import { SessionFrame } from "./session-frame.tsx";
+import { RoutedSessionFrame } from "./session-frame.tsx";
 import { SessionMarks } from "./session-rows.tsx";
-import { SettingsRoute } from "./settings-route.tsx";
+import { CODING_MANAGE, SettingsRoute } from "./settings-route.tsx";
 import { PlaceHeader, PlaceSettings, PluginsScreen, Start, StartOpener } from "./start.tsx";
 
 /** The coding app: its frame with the rail and the main area by focus (see the file's head). */
@@ -96,13 +96,17 @@ function Frame({
 		}),
 		[shown, route],
 	);
+	const openStart = useCallback((place: WorkspaceId) => route.go({ kind: "start", place }), [route]);
 	return (
 		// One rail per root: another root starts it afresh.
 		<RailProvider choice={choice} focus={focus} key={railRoot} path={path} root={railRoot}>
 			<SessionMarks.Provider value={Mark}>
 				<SettingsRoute.Provider value={settings}>
-					<StartOpener.Provider value={(place) => route.go({ kind: "start", place })}>
-						<AppFrame foot={<RailFoot choice={choice} settingsOf={settingsOf} />} rail={<Rail />}>
+					<StartOpener.Provider value={openStart}>
+						<AppFrame
+							foot={(variant) => <RailFoot choice={choice} settingsOf={settingsOf} variant={variant} />}
+							rail={<Rail />}
+						>
 							<Focus focus={focus} root={railRoot} route={route} sessionFocus={sessionFocus} />
 						</AppFrame>
 					</StartOpener.Provider>
@@ -162,7 +166,7 @@ function Focus({
 		);
 	// A session draws in the app's own frame.
 	if (focus.kind === "workspace" && sessionFocus)
-		return <SessionFrame key={focus.workspace} route={route} session={sessionOf(focus.workspace)} />;
+		return <RoutedSessionFrame key={focus.workspace} route={route} session={sessionOf(focus.workspace)} />;
 	return (
 		<Inset>
 			<HostedFocus route={route} target={focus} />
@@ -201,7 +205,7 @@ function HostedFocus({ target, route }: { readonly target: Target; readonly rout
 			<div className={styles.screen} data-coding-hosted="">
 				{header}
 				<div className={styles.hosted} data-coding-hosted-settings="">
-					<Settings target={target} titled={target.kind === "thing" ? "host" : undefined} />
+					<Settings manage={CODING_MANAGE} target={target} titled={target.kind === "thing" ? "host" : undefined} />
 				</div>
 			</div>
 		);

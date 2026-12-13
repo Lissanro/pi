@@ -21,19 +21,19 @@ import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import {
 	BROWSER_SKIP,
 	DESKTOP,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	PHONE,
 	SHOTS,
 	TEST_MODEL_PROVIDER,
+	thingsStore,
 	type Viewport,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { NO_PARENT } from "../../../src/things/tables.ts";
+import { address } from "../../../test/coding-area.ts";
+import { press } from "../../../test/page-tools.ts";
 import { BY } from "../../../test/things/kind-server.ts";
-import { within } from "../../../test/until.ts";
-import { address } from "../../coding/test/area-world.ts";
-import { press } from "../../things/test/share-page.ts";
 import { AgentsFilesStore } from "../agents-files-store.ts";
 import { type AgentsFilesId, AgentsFilesKind } from "../contract.ts";
 
@@ -78,8 +78,8 @@ async function filesWorld(viewport: Viewport): Promise<FilesWorld> {
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					const pi = store.pi;
 					const one = await rctx.get(OneThing, { kind: ThisDevice.name });
 					// This device's one thing is a machine.
 					const machine = (await until(
@@ -94,7 +94,7 @@ async function filesWorld(viewport: Viewport): Promise<FilesWorld> {
 						location: { machine, folder: work },
 					});
 					made.path = [pi, project, session];
-					const owner = (await store.machineOwner({}, ctx)).person;
+					const owner = (await machineOwner(server, ctx)).person;
 					return { kind: "person", person: owner, name: "Anna" } as const;
 				}, ctx),
 		},
@@ -265,7 +265,7 @@ describe("the AGENTS.md files a place's Settings list", { skip: BROWSER_SKIP }, 
 			const w = await filesWorld(viewport);
 			try {
 				await w.page.server.host.root(async (ctx) => {
-					const owner = await (await ctx.get(ThingsStore, {})).machineOwner({}, ctx);
+					const owner = await machineOwner(w.page.server, ctx);
 					await makeThing(
 						await ctx.get(Things, {}),
 						AgentsFilesKind,

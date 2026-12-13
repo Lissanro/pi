@@ -20,8 +20,9 @@ const FILES = [`${P}/test/project-context.test.ts`];
 /** The start of the instructions kind's Edit tick. */
 const INSTRUCTIONS_EDIT = 'a text they can\'t see.\n\t\tedit: { label: messages.message("tickEdit"), ';
 
-/** The start of the AGENTS.md files kind's Edit tick. */
-const FILES_EDIT = 'switches they can\'t see.\n\t\tedit: { label: messages.message("tickEdit"), ';
+/** The start of the AGENTS.md files kind's Edit tick (its Read tick's end first: the skills' and templates' read alike). */
+const FILES_EDIT =
+	'atLeast: viewer,\n\t\t},\n\t\t// An editing tick gives the reading one: nobody changes switches they can\'t see.\n\t\tedit: { label: messages.message("tickEdit"), ';
 
 /** The mutations, one per rule. */
 const MUTATIONS: readonly Mutation[] = [
@@ -506,22 +507,22 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a read another caller joined runs on when the caller that started it leaves",
 		file: "plugins/prompt/loads.ts",
-		find: "projectContextFiles(switches, this.#server, env, this.#own)",
-		replace: "projectContextFiles(switches, this.#server, env, context)",
+		find: "projectContextFiles(switches, this.#server, env, this.#own, this.#machine())",
+		replace: "projectContextFiles(switches, this.#server, env, context, this.#machine())",
 		tests: ["plugins/prompt/test/loads.test.ts"],
 		fails: "the first request stopped",
 	},
 	{
 		rule: "the files a location gives are looked at again after a watcher's report",
-		file: "plugins/prompt/agents-files-object.ts",
-		find: "const started = await fs.watch(targets, poke, ctx);",
-		replace: "const started = await fs.watch(targets, () => {}, ctx);",
+		file: "plugins/prompt/location-lists.ts",
+		find: "const started = await fs.watch(targets, poke, context);",
+		replace: "const started = await fs.watch(targets, () => {}, context);",
 		tests: ["plugins/prompt/test/agents-files-object.test.ts"],
 		fails: "the new file",
 	},
 	{
 		rule: "a machine that can't answer fails the look, rather than show fewer files",
-		file: "plugins/prompt/agents-files-found.ts",
+		file: "plugins/prompt/machine-paths.ts",
 		find: "if (ABSENT.has(result.error.code)) return undefined;",
 		replace: "return undefined;",
 		tests: ["plugins/prompt/test/agents-files-found.test.ts"],
@@ -529,8 +530,8 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the AGENTS.md files show under the thing in effect only",
-		file: "plugins/prompt/agents-files-form.tsx",
-		find: "inEffect !== undefined && inEffect.thing !== thing",
+		file: "plugins/prompt/place-location.tsx",
+		find: "inEffect !== null && inEffect.thing !== thing",
 		replace: "false",
 		tests: ["plugins/prompt/test/agents-files-session.test.ts"],
 		fails: "the nearer setting's line",

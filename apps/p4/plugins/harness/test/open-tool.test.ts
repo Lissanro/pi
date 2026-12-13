@@ -7,26 +7,22 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { after, before, describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	type Reference,
-	type SessionId,
-	sessionOf,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type SessionId, sessionOf, type WorkspaceId } from "@earendil-works/p4/v1";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/p4/v1/server";
 import {
 	owner as machineOwner,
+	Place,
 	TEST_MODEL_PROVIDER,
+	TEST_PLACES,
 	type TestHarness,
 	type TestServer,
+	type TestThings,
 	testHarness,
 	testServer,
+	thingsStore,
 } from "@earendil-works/p4/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall, withChordHost } from "@earendil-works/p4/v1/worker";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { Place } from "../../../test/plugins/places/contract.ts";
 import { INPUT_ENTRY } from "../contract.ts";
 import { OPEN_TOOL } from "../open-shown.ts";
 import { thingsExtension } from "./world.ts";
@@ -35,14 +31,14 @@ let t: TestServer;
 let h: TestHarness;
 let owner: Awaited<ReturnType<typeof machineOwner>>;
 let pi: WorkspaceId;
-let store: Reference<typeof ThingsStore>;
+let store: TestThings;
 
 before(async () => {
-	t = await testServer({ plugins: ["test/plugins/places", TEST_MODEL_PROVIDER] }, context);
+	t = await testServer({ plugins: [TEST_PLACES, TEST_MODEL_PROVIDER] }, context);
 	owner = await machineOwner(t, context);
 	h = await testHarness(t, { plugins: [] }, context);
 	pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
-	store = await t.host.get(ThingsStore, {}, context);
+	store = await thingsStore(t.host, context);
 });
 
 after(async () => {

@@ -183,5 +183,5 @@ export function useStoredGrid<G>(
 	}, [store, person, key]);
 	const shown =
 		written !== undefined && written.meeting === meeting ? written.grid : (meeting?.stored ?? options.initial);
-	return [shown, set, drop];
+	return useMemo(() => [shown, set, drop] as const, [shown, set, drop]);
 }

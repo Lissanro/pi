@@ -22,12 +22,10 @@ import {
 	type Writable,
 } from "@earendil-works/p4/v1";
 import { MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { builtInPlugin, ids, pluginFacet } from "@earendil-works/p4/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
 import type { OpenHarness } from "@earendil-works/p4/v1/worker/harness";
 import { type HeldThing, interfaceSlot } from "@earendil-works/p4/v1/worker/harness";
-import { eventually } from "../../../test/until.ts";
-import environmentsWorker from "../../environments/worker.ts";
 import {
 	FAUX,
 	type HarnessWorld,
@@ -37,7 +35,8 @@ import {
 	PROVIDER,
 	SENDER,
 	SETTINGS,
-} from "../../harness/test/world.ts";
+} from "../../../test/harness-world.ts";
+import { eventually } from "../../../test/until.ts";
 import { type CodingTool, type CodingToolsId, CodingToolsKind } from "../contract.ts";
 import toolsWorker from "../worker.ts";
 
@@ -55,8 +54,8 @@ const DEVICE_HELD = {
 	granted: new Set(["work"]),
 } as unknown as HeldThing;
 
-/** The machine part's slot: where the sessions plugin's holding lists the machines for the environments plugin's part. */
-const MACHINES_SLOT = interfaceSlot(MachineV1.name, "pi.environments");
+/** The machine part's slot: the holding's machines for the environments plugin's part, named as a Pi names it. */
+const MACHINES_SLOT = interfaceSlot(MachineV1.name, "environments");
 
 /** What the agents' Use grants on a coding tools thing: Use, the Read it gives, and the switches. */
 const USE = new Set(["use", "read", "disabled"]);
@@ -118,7 +117,7 @@ async function codingWorld(): Promise<{ world: HarnessWorld; harness: OpenHarnes
 	world = await harnessWorld(context, {
 		settings: { ...SETTINGS, location: { machine: DEVICE, folder: ids.folder(folder) } },
 		facets: [
-			{ name: "pi.environments", facet: environmentsWorker },
+			await pluginFacet(builtInPlugin("environments"), "worker", context),
 			{ name: "pi.tools", facet: toolsWorker },
 			{ name: "test.switches", facet: switchesFacet },
 		],

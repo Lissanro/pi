@@ -9,8 +9,8 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
 import { attachTerminal, Connection, closeTerminal, piEnvDaemons } from "@earendil-works/p4/v1/server";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { eventually, within } from "../../../test/until.ts";
+import { thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { eventually } from "../../../test/until.ts";
 import type { TerminalId } from "../contract.ts";
 import type { TerminalRow } from "../own.ts";
 import { terminalsPlugin } from "../plugin.ts";
@@ -131,7 +131,8 @@ describe("a restart of the server", () => {
 		const [after] = await keptOf(w.pi);
 		assert.equal(after?.pid, before?.pid, "the same program");
 		await rowsWhen((rows) => rows[0]?.run.kind === "running", "the row");
-		const page = await attach(terminal);
+		// Refused ("the terminals restart; try again") until the new host has reattached its programs, as after a reload.
+		const page = await eventually(() => attach(terminal));
 		try {
 			await eventually(
 				() => page.text(),
@@ -208,7 +209,7 @@ describe("archiving the session", () => {
 		await open();
 		assert.equal((await keptOf(w.pi)).length, 1);
 		await w.server.host.root(async (ctx) => {
-			const things = await ctx.get(ThingsStore, {});
+			const things = await thingsStore(w.server.host, ctx);
 			await things.setArchived({ parent: w.project, workspace: w.session, archived: true }, ctx);
 		}, context);
 		await eventually(

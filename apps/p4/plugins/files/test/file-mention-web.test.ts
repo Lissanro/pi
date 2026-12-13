@@ -26,22 +26,22 @@ import {
 	BROWSER_SKIP,
 	DESKTOP,
 	ids,
+	owner as machineOwner,
 	type OpenedPage,
 	openPage,
 	owner,
 	PHONE,
 	TEST_MODEL_PROVIDER,
 	testModelProvider,
+	thingsStore,
 	type Viewport,
+	within,
 } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { NO_PARENT } from "../../../src/things/tables.ts";
+import { address } from "../../../test/coding-area.ts";
+import { at, pathTo } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
+import { starterOpensWith } from "../../../test/starter-coding.ts";
 import { BY } from "../../../test/things/kind-server.ts";
-import { within } from "../../../test/until.ts";
-import { address } from "../../coding/test/area-world.ts";
-import { starterOpensWith } from "../../coding/test/starter-coding.ts";
-import { at, pathTo } from "../../things/test/test-app-page.ts";
 import { FilePane, FilesPane } from "../contract.web.ts";
 
 /** The answer writer: it appends an answer to the session's conversation. */
@@ -101,8 +101,8 @@ async function mentionWorld(viewport: Viewport, opened: Opened = "session"): Pro
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
-					const store = await rctx.get(ThingsStore, {});
-					const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
+					const store = await thingsStore(server.host, rctx);
+					const pi = store.pi;
 					const one = await rctx.get(OneThing, { kind: ThisDevice.name });
 					// This device's one thing is a machine.
 					made.device = (await until(
@@ -117,7 +117,7 @@ async function mentionWorld(viewport: Viewport, opened: Opened = "session"): Pro
 					const location = { machine: made.device, folder: dir };
 					const session = sessionOf(await make(SessionWorkspace.name, project, "Deploy fix", { location }));
 					made.path = [pi, project, session];
-					const owner = (await store.machineOwner({}, ctx)).person;
+					const owner = (await machineOwner(server, ctx)).person;
 					return { kind: "person", person: owner, name: "Anna" } as const;
 				}, ctx),
 		},

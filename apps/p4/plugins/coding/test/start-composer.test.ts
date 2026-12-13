@@ -2,7 +2,9 @@
 // makes takes the privacy of the nearest session defaults the person reads, also where nearer ones they can't read
 // would share it and name a model nobody is offered (made Private, with the model shown, never refused); the
 // first-login sign-in's submit sends only its answer, never a session; a message sent before the place's Defaults have
-// loaded waits for them and starts the session (never "A session can't be started here"). Skipped without
+// loaded waits for them and starts the session (never "A session can't be started here"); placed by another app through
+// its token (`StartComposer`), the session its first message made goes to the app's `onStarted`, the address left
+// alone. Skipped without
 // `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -10,11 +12,11 @@ import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { ModelChoice } from "@earendil-works/p4/v1/harness";
 import { SessionDefaultsKind } from "@earendil-works/p4/v1/sessions";
-import { BROWSER_SKIP, DESKTOP, owner, PHONE, testModelProvider } from "@earendil-works/p4/v1/testing";
-import { Place } from "../../../test/plugins/places/contract.ts";
+import { BROWSER_SKIP, DESKTOP, owner, PHONE, Place, testModelProvider } from "@earendil-works/p4/v1/testing";
+import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
+import { gatedFrames, gateFrames, heldFrames, pathTo, recordFrames, releaseFrames } from "../../../test/page-tools.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
-import { gatedFrames, gateFrames, heldFrames, recordFrames, releaseFrames } from "../../things/test/page-world.ts";
-import { BY, type CodingWorld, codingWorld } from "./world.ts";
 
 /** A model no new session's agents are offered anywhere: a session that starts with it is refused. */
 const NOT_OFFERED = { provider: "no-such-provider", model: "no-such-model", thinking: "off" } as ModelChoice;
@@ -29,13 +31,9 @@ function makeDefaults(w: CodingWorld, workspace: WorkspaceId, shared: boolean, m
 
 /** The sessions right below `parent`, as the server: whether each is Private. */
 async function sessions(w: CodingWorld, parent: WorkspaceId): Promise<readonly (boolean | undefined)[]> {
-	const rows = await w.store(async (store, ctx) => (await store.workspaces.children.page({ parent }, 20, ctx)).items);
+	const rows = await w.store(async (store, ctx) => await store.children(parent, ctx));
 	return Promise.all(
-		rows.map(
-			async ({ workspace }) =>
-				(await w.store(async (store, ctx) => (await store.workspaces.one.page({ workspace }, 1, ctx)).items))[0]
-					?.private,
-		),
+		rows.map(async ({ workspace }) => (await w.store((store, ctx) => store.workspace(workspace, ctx)))?.private),
 	);
 }
 
@@ -127,6 +125,47 @@ describe("the start screen's session", { skip: BROWSER_SKIP }, () => {
 					),
 					[false, false],
 					"Deploy fix and the new session, never refused",
+				);
+				assert.deepEqual(browser.errors, []);
+			} finally {
+				await w.close();
+			}
+		});
+
+		it(`placed by another app, hands the session it started to onStarted and leaves the address (${width})`, async () => {
+			const w = await codingWorld(viewport, "light", "owner", ["test/plugins/coding-start-probe"]);
+			try {
+				const { browser } = w.page;
+				await testModelProvider(
+					w.page.server,
+					{ workspace: w.pi, by: await owner(w.page.server, context) },
+					context,
+				);
+				const address = `${pathTo([w.pi, w.p3])}?app=p4-coding-start-probe.app`;
+				await w.page.open(address);
+				await browser.wait(`document.querySelector(${JSON.stringify(FIELD)}) !== null`);
+				await browser.settled(FIELD);
+				await browser.type(FIELD, "Started elsewhere");
+				await browser.wait(
+					`document.querySelector(${JSON.stringify(FIELD)}).textContent.includes("Started elsewhere")`,
+				);
+				await browser.click(SEND);
+				await browser.wait(`document.querySelector("[data-test-started]") !== null`);
+				const started = await browser.evaluate<string>(
+					`document.querySelector("[data-test-started]").getAttribute("data-test-started")`,
+				);
+				const made = await eventually(
+					() => w.store((store, ctx) => store.children(w.p3, ctx)),
+					(rows) => rows.length === 2,
+				);
+				assert.ok(
+					made.some((row) => row.workspace === started),
+					"the session made in p3 is the one handed over",
+				);
+				assert.equal(
+					await browser.evaluate<string>("location.pathname + location.search"),
+					address,
+					"nothing navigated",
 				);
 				assert.deepEqual(browser.errors, []);
 			} finally {

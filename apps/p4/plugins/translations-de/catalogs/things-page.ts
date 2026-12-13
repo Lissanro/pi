@@ -18,6 +18,7 @@ export const catalog = {
 		opensWithAbove: (app: string) => `Geerbt: ${app}`,
 		settings: "Einstellungen",
 		settingsOf: (name: string) => `Einstellungen von ${name}`,
+		settingsUp: (place: string) => `Einstellungen von ${place}`,
 		archive: "Archivieren",
 		setHere: "hier festgelegt",
 		fromNamed: (name: string) => `aus ${name}`,
@@ -223,6 +224,7 @@ export const catalog = {
 		removeFromGroup: (group: string) => `Aus ${group} entfernen`,
 		removeMemberNote: (name: string, group: string) =>
 			`Entfernt ${name} aus ${group}; die Person behält ihre Rechte an anderen Orten.`,
+		memberNoPage: "Die Seite dieser Person öffnet sich an einem Ort, den du mit ihr teilst.",
 		usedIn: "Verwendet in",
 		roleInPlace: (place: string) => `Rolle in ${place}`,
 		noRole: "Keine Rolle",
@@ -270,6 +272,8 @@ export const catalog = {
 		membersHidden: "Du kannst nicht sehen, wer in dieser Gruppe ist.",
 		addMember: "Mitglied hinzufügen",
 		removeMember: "Entfernen",
+		deleteGroupText: (name: string, members: number) =>
+			`${members === 0 ? `Niemand ist in ${name}.` : members === 1 ? "Das Mitglied bleibt in diesem Pi und verlässt die Gruppe." : `Die ${members} Mitglieder bleiben in diesem Pi und verlassen die Gruppe.`} Die Rollen und offenen Einladungslinks von ${name} entfallen. Das lässt sich nicht rückgängig machen.`,
 		account: "Konto",
 		yourSignIns: "Deine Anmeldungen",
 		managedByNamed: (name: string) => `Verwaltet von ${name}`,

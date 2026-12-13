@@ -1,11 +1,13 @@
 // A tool call as its card sees it (target §18, "Tool cards"): the call's fields from Durable's live slot while it runs
 // (`pending`, `running`, `sleeping` and `waiting` as `parked`, `done`) with its running output and `details()`, then
-// from its result entry (its text, `details`, images, diagnostics; code mode's nested calls from its `details.calls`,
-// their arguments parsed whole where code mode kept them whole);
-// how it ended from the result's last diagnostic (`interrupted`: a restart cut it, counted as an error; `aborted` and
-// `abandoned`: cancelled). And a call's words (`callLabel`: the card's `running` words while it runs, else its
-// `describe` words), which a card row and a run's line show alike; and a run's summary: each tool's card's summary for
-// its calls, in the order the tools were first called, the generic words for a tool without a card.
+// from its result entry (its text without the diagnostics Durable appends to it, `details`, images, diagnostics, the
+// time it ran; code
+// mode's nested calls from its `details.calls`, their arguments parsed whole where code mode kept them whole); what it
+// gave back as shown (`shownOutput`: a failure without output by its error's words); how it ended from the result's
+// last diagnostic (`interrupted`: a restart cut it, counted as an error; `aborted` and `abandoned`: cancelled). And a
+// call's words (`callLabel`: the card's `running` words while it runs, else its `describe` words), which a card row
+// and a run's line show alike; and a run's summary: each tool's card's summary for its calls, in the order the tools
+// were first called, the generic words for a tool without a card.
 
 import type { JsonObject, JsonValue, MessageData, SessionId, TableItem } from "@earendil-works/p4/v1";
 import type { ImageReference } from "@earendil-works/p4/v1/sessions";
@@ -22,13 +24,15 @@ import type {
 	ToolDiagnostic,
 } from "./contract.web.ts";
 import type { LiveNestedSlot, LiveSlot } from "./live-store.ts";
-import type { CallRef } from "./rows.ts";
+import type { CallRef, ResultPlacement } from "./rows.ts";
 
 /** A result entry's model message, as far as cards read it. */
 type ResultMessage = {
 	readonly content: readonly ({ type: "text"; text: string } | ImageReference)[];
 	readonly isError: boolean;
 	readonly details?: JsonValue;
+	/** How long the tool ran, as Durable measured it. */
+	readonly durationMs?: number;
 };
 
 /** A script's nested call as code mode's result details list it. */
@@ -63,11 +67,19 @@ const SHORT = 120;
 
 /** The generic card's words: the tool's name and its first short string argument. */
 export function genericWords(call: CardCall): string {
-	if (call.args.kind === "cut") return call.name;
-	const first = Object.values(call.args.value).find(
-		(value): value is string => typeof value === "string" && value.length <= SHORT,
+	const argument = shortArgument(call);
+	return argument === undefined ? call.name : `${call.name} ${argument}`;
+}
+
+/**
+ * A call's first short string argument, what the generic words name after the tool's name (in the code typeface on a
+ * run's line); none for cut arguments or none short enough. The model's arguments: a trust boundary.
+ */
+export function shortArgument(call: CardCall): string | undefined {
+	if (call.args.kind === "cut") return undefined;
+	return Object.values(call.args.value).find(
+		(value): value is string => typeof value === "string" && value.trim() !== "" && value.length <= SHORT,
 	);
-	return first === undefined ? call.name : `${call.name} ${first}`;
 }
 
 /** `call`'s status: its result's, else its slot's, else pending while its run goes on and interrupted after. */
@@ -118,11 +130,14 @@ export function toolCallOf(
 			...(slot?.details === undefined ? {} : { details: slot.details }),
 			images: [],
 			diagnostics: slot?.diagnostics ?? [],
-			...(nested === undefined ? {} : { calls: nested.map((each) => liveNested(each, card)) }),
+			...(nested === undefined ? {} : { calls: nested.map((each) => keptNested(each, card)) }),
 		};
 	}
 	const message = result.model?.[0] as unknown as ResultMessage;
 	const diagnostics = diagnosticsOf(result);
+	// Durable appends the diagnostics, rendered for the model, as the content's last text: not the tool's output, and
+	// the card has them as `diagnostics`.
+	const content = diagnostics.length === 0 ? message.content : message.content.slice(0, -1);
 	// Only code mode's result lists a script's calls in `details.calls` (its schema); another tool's details are its
 	// own.
 	const listed =
@@ -132,38 +147,68 @@ export function toolCallOf(
 	return {
 		...card,
 		toolCall: call.toolCall,
-		output: message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+		output: content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
 		...(message.details === undefined ? {} : { details: message.details }),
-		images: message.content.filter((part): part is ImageReference => part.type === "image"),
+		images: content.filter((part): part is ImageReference => part.type === "image"),
 		diagnostics,
+		...(message.durationMs === undefined ? {} : { durationMs: message.durationMs }),
 		...(listed === undefined ? {} : { calls: listed.map((each) => settledNested(each, call.toolCall, card)) }),
 	};
 }
 
-/** A run's summary of `calls`: each tool's summary (`cards`', else the generic words), joined. */
+/**
+ * What a call gave back, as its step and the generic card show it: its own output; for a failed call without any, why
+ * it failed (its error diagnostics' words). Durable's other notes (info and warnings) are not output.
+ */
+export function shownOutput(call: ToolCall): string {
+	const own = call.output.trimEnd();
+	if (own !== "" || !callFailed(call.status)) return own;
+	return call.diagnostics
+		.filter((each) => each.severity === "error")
+		.map((each) => each.message)
+		.join("\n");
+}
+
+/** Whether a call failed: an error, or cut by a restart. */
+export function callFailed(status: CallStatus): boolean {
+	return status === "error" || status === "interrupted";
+}
+
+/**
+ * A run's summary of `calls`, in the order the tools were first called: each tool's summary (`cards`'), else the
+ * generic words naming the tool with its count (`generic`: "used web_fetch 3 times"), joined; the first part capitalized
+ * by its own words (each summary writes its own case). A call known only by its result counts under its tool's name too:
+ * no card sees it.
+ */
 export function activityWords(
 	calls: readonly CallRef[],
 	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
 	text: (message: MessageData) => string,
-	generic: (count: number) => string,
+	generic: (tool: string, count: number) => string,
 	join: (parts: readonly string[]) => string,
 ): string {
-	const counts = new Map<string, number>();
-	// A call known only by its result counts in the generic words (no tool's card sees it).
-	let uncarded = calls.filter((call) => call.kind === "result").length;
-	for (const call of calls) if (call.kind === "call") counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+	const carded = new Map<string, number>();
+	const uncarded = new Map<string, number>();
+	const order: string[] = [];
+	for (const call of calls) {
+		const counts =
+			call.kind === "call" && cards?.get(call.name)?.value.card.summary !== undefined ? carded : uncarded;
+		if (!carded.has(call.name) && !uncarded.has(call.name)) order.push(call.name);
+		counts.set(call.name, (counts.get(call.name) ?? 0) + 1);
+	}
 	const parts: string[] = [];
-	for (const [tool, count] of counts) {
-		const summary = cards?.get(tool)?.value.card.summary?.(count);
-		if (summary === undefined) uncarded += count;
-		else
+	for (const tool of order) {
+		const count = carded.get(tool);
+		const summary = count === undefined ? undefined : cards?.get(tool)?.value.card.summary?.(count);
+		if (summary !== undefined)
 			parts.push(
 				text(
 					summary.message.params.length === 0 ? { ...summary.message, params: [summary.count] } : summary.message,
 				),
 			);
+		const bare = uncarded.get(tool);
+		if (bare !== undefined) parts.push(generic(tool, bare));
 	}
-	if (uncarded > 0) parts.push(generic(uncarded));
 	return join(parts);
 }
 
@@ -182,6 +227,21 @@ function resultStatus(result: EntryRecord): CallStatus {
 /** A result entry's diagnostics (Durable's `pi.tool-result` data). */
 function diagnosticsOf(result: EntryRecord): readonly ToolDiagnostic[] {
 	return (result.data as { diagnostics?: readonly ToolDiagnostic[] } | undefined)?.diagnostics ?? [];
+}
+
+/**
+ * Each live slot's nested call, as last made: the live store keeps an unchanged slot's object, so a frame changing one
+ * call of a script gives the others' cards the same call, and their memos hold.
+ */
+const LIVE_NESTED = new WeakMap<LiveNestedSlot, NestedCall>();
+
+/** `slot`'s nested call in `script`'s turn: the one made for it before while the session and turn are the same. */
+function keptNested(slot: LiveNestedSlot, script: Pick<CardCall, "session" | "turn">): NestedCall {
+	const kept = LIVE_NESTED.get(slot);
+	if (kept !== undefined && kept.session === script.session && kept.turn === script.turn) return kept;
+	const made = liveNested(slot, script);
+	LIVE_NESTED.set(slot, made);
+	return made;
 }
 
 /** A running script's nested call from its slot, in the script's turn (`script`'s session and turn). */
@@ -206,6 +266,22 @@ export function liveNested(slot: LiveNestedSlot, script: Pick<CardCall, "session
 		...(slot.details === undefined ? {} : { details: slot.details }),
 		...(slot.summary?.error === undefined ? {} : { error: slot.summary.error }),
 		...(slot.summary?.durationMs === undefined ? {} : { durationMs: slot.summary.durationMs }),
+	};
+}
+
+/**
+ * A script's call as a call of the run, for the card functions that read one (`description`, `failure`, `input`,
+ * `output`): its error as its text when it failed (a failed call's result is its error), else its live output (a
+ * settled script keeps none), with no images or diagnostics; parked while its slot sleeps, as `toolCallOf` says.
+ */
+export function nestedToolCall(nested: NestedCall): ToolCall {
+	const { depth: _, error, output, ...call } = nested;
+	return {
+		...call,
+		...(nested.status === "parked" ? { parked: true as const } : {}),
+		output: error ?? output ?? "",
+		images: [],
+		diagnostics: [],
 	};
 }
 
@@ -240,4 +316,30 @@ function listedArgs(text: string): CardArgs {
 		// Cut: no longer JSON.
 	}
 	return { kind: "cut", text };
+}
+
+/** No standalone tools. */
+const NO_TOOLS: ReadonlySet<string> = new Set();
+
+/** The names of the tools whose cards are `standalone`: their calls are rows of their own, outside their run. */
+export function standaloneTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): ReadonlySet<string> {
+	const names = [...(cards?.values() ?? [])].filter((item) => item.value.card.standalone === true);
+	return names.length === 0 ? NO_TOOLS : new Set(names.map((item) => item.value.tool));
+}
+
+/**
+ * Where each call's result for the reader shows, by its tool's card (`hasResult`; a card with a `Result` and no
+ * `hasResult` after the answer): a committed call as its result says it ended, one still running as pending.
+ */
+export function resultPlacement(
+	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+	session: SessionId,
+): ResultPlacement {
+	return (call) => {
+		const card = cards?.get(call.name)?.value.card;
+		if (card?.Result === undefined) return false;
+		if (card.hasResult === undefined) return "after";
+		const status = call.result === undefined ? "pending" : resultStatus(call.result);
+		return card.hasResult(toolCallOf(call, undefined, undefined, status, session));
+	};
 }

@@ -19,9 +19,9 @@ import {
 import { MachineV1 } from "@earendil-works/p4/v1/environments";
 import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
 import { Things } from "@earendil-works/p4/v1/server";
-import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
-import { RowFacts } from "../../../src/things/row-facts.ts";
-import { collected, within } from "../../../test/until.ts";
+import { ids, ROOT_CONVERSATION, within } from "@earendil-works/p4/v1/testing";
+import { RowFacts } from "../../../test/things/faults.ts";
+import { collected } from "../../../test/until.ts";
 import { OwnAgent, type Report } from "../own.ts";
 import { asWorker, type SessionsServer, sessionsServer } from "./sessions.ts";
 
@@ -199,7 +199,7 @@ async function worldFacts(session: SessionId) {
 describe("naming from the first message (ERNDL-1593)", () => {
 	/** Session `session`'s name in the World. */
 	async function nameOf(session: SessionId): Promise<string | undefined> {
-		return (await s.n.things.workspaces.one.page({ workspace: session }, 1, context)).items[0]?.name;
+		return (await s.n.things.workspace(session, context))?.name;
 	}
 
 	it("renames a session that still has its stand-in, then waits no more", async () => {

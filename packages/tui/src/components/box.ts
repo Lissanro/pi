@@ -11,9 +11,9 @@ import { applyBackgroundToLine, flattenLines, isPadLinesToWidth, padLineToWidth 
 type RenderCache = {
 	childLines: readonly string[];
 	width: number;
-	bgSample: string | undefined;
-	separatorBgSample: string | undefined;
 	lines: string[];
+	/** Whether padding was enabled when the lines were built: a toggle flip must rebuild even at paddingX 0. */
+	padded: boolean;
 };
 
 /**
@@ -55,9 +55,13 @@ export class Box implements Component {
 		this.invalidateCache();
 	}
 
+	/**
+	 * Set the background function and paint the lines again, like Text.setCustomBgFn(). A function whose output changes
+	 * without being set again, such as one reading the theme, needs invalidate().
+	 */
 	setBgFn(bgFn?: (text: string) => string): void {
 		this.bgFn = bgFn;
-		// Don't invalidate here - we'll detect bgFn changes by sampling output
+		this.cache = undefined;
 	}
 
 	/** Set a background applied only to the first/last padding lines (visual separator). */
@@ -104,33 +108,25 @@ export class Box implements Component {
 
 		const padEnabled = isPadLinesToWidth();
 		const contentWidth = padEnabled ? Math.max(1, width - this.paddingX * 2) : width;
-		const leftPad = " ".repeat(this.paddingX);
 
 		// Keep the child lines unpadded: unchanged children keep their line array, so the cache check
 		// below is one identity comparison. Padding here would create new strings every frame.
 		this.childLines = renderChildLines(this.children, contentWidth, this.childLines);
-		const childLines = this.childLines.lines;
+		const childLines = this.childLines.joinLines();
 
 		if (childLines.length === 0) {
 			return [];
 		}
 
-		// Check if bgFn output changed by sampling
-		const bgSample = this.bgFn ? this.bgFn("test") : undefined;
-		const separatorBgSample = this.separatorBgFn ? this.separatorBgFn("test") : undefined;
-
-		// Check cache validity
+		// Calling bgFn here to detect a theme change cost a string per box per frame, which added up over the tool rows of
+		// a long transcript; theme changes invalidate() instead.
 		const cache = this.cache;
-		if (
-			cache?.childLines === childLines &&
-			cache.width === width &&
-			cache.bgSample === bgSample &&
-			cache.separatorBgSample === separatorBgSample
-		) {
+		if (cache?.childLines === childLines && cache.width === width && cache.padded === padEnabled) {
 			return cache.lines;
 		}
 
 		// Apply background and padding
+		const leftPad = " ".repeat(this.paddingX);
 		const result: string[] = [];
 
 		// Top padding
@@ -152,7 +148,7 @@ export class Box implements Component {
 
 		// Update cache
 		flattenLines(result);
-		this.cache = { childLines, width, bgSample, separatorBgSample, lines: result };
+		this.cache = { childLines, width, lines: result, padded: padEnabled };
 
 		return result;
 	}

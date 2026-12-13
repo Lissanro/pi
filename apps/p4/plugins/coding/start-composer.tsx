@@ -13,9 +13,10 @@
 // does; a chip naming another place moves nothing (the agent moves itself if asked). Send makes the session in the chosen place as the session
 // kind's make does (the model, the privacy the Defaults there give, the location; named by the kind's title, a stand-in
 // its first message replaces: `nameFromFirstMessage`), then sends the message as its first input through the new
-// session's conversation, and opens the session in the app (a push: Back returns to the start). A send made before the
-// place, its Defaults and the models it gets have loaded waits for them. A failed make or send gives the message back
-// to the field with its reason.
+// session's conversation, and opens the session in the app (a push: Back returns to the start), or hands it to the
+// placing view's `onStarted` (another app showing it in place: `StartComposer`, `contract.web.ts`). A send made
+// before the place, its Defaults and the models it gets have loaded waits for them. A failed make or send gives the
+// message back to the field with its reason.
 
 import { Heading } from "@earendil-works/elanor-react";
 import {
@@ -28,7 +29,7 @@ import {
 } from "@earendil-works/p4/v1";
 import type { Location, ModelChoice } from "@earendil-works/p4/v1/harness";
 import type { ProviderRows } from "@earendil-works/p4/v1/providers";
-import { AgentConversation, type SendPart, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { AgentConversation, type SendPart, SessionWorkspace, type WhenBusy } from "@earendil-works/p4/v1/sessions";
 import { PiMark, useHeld, useLive, useMessages, useViewHost, useWorkspace } from "@earendil-works/p4/v1/web";
 import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
 import {
@@ -40,6 +41,7 @@ import {
 import { Composer } from "@earendil-works/p4/v1/web/transcript";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./coding.module.css";
+import type { StartComposerProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 import { PlacePicker } from "./place-picker.tsx";
 import { useRailRoot } from "./rail-data.tsx";
@@ -52,8 +54,8 @@ type FirstMessage = {
 	readonly done: (outcome: { readonly ok: true } | { readonly ok: false; readonly error: unknown }) => void;
 };
 
-/** The start composer, its Where preset to `place` (see the file's head). */
-export function StartComposer({ place }: { readonly place: WorkspaceId }) {
+/** The start composer, its Where preset to `place` (see the file's head): `StartComposer`'s implementation. */
+export function StartComposerImpl({ place, onStarted }: StartComposerProps) {
 	const { t } = useMessages(messages);
 	// The places Where offers: at or below the rail's root; outside the app (a project's view drawn alone), at or
 	// below the screen's place.
@@ -80,7 +82,8 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 			? undefined
 			: { make: withTicks(ref, "make"), model: shownModel, shared: defaults?.shared !== false, location };
 	const whenKnown = useWhenKnown(start);
-	const send = async (parts: readonly SendPart[], context: Context) => {
+	// A session not made yet has no run to steer or wait for: `whenBusy` means nothing here.
+	const send = async (parts: readonly SendPart[], _whenBusy: WhenBusy, context: Context) => {
 		const { make, model, shared, location } = await whenKnown(context);
 		if (make === undefined) throw new Error(t("cantStartHere"));
 		// A session with no model could only fail its first run: the message stays, the picker is right there.
@@ -132,7 +135,7 @@ export function StartComposer({ place }: { readonly place: WorkspaceId }) {
 			<FirstLogin workspace={where} />
 			<Composer draft={`start/${place}`} footer={footer} location={shownLocation} send={send} where={writes} />
 			{first === undefined ? null : (
-				<FirstSend first={first} key={first.session} onEnd={() => setFirst(undefined)} />
+				<FirstSend first={first} key={first.session} onEnd={() => setFirst(undefined)} onStarted={onStarted} />
 			)}
 		</div>
 	);
@@ -176,10 +179,18 @@ function firstOffered(rows: readonly ProviderRows[] | undefined): ModelChoice | 
 }
 
 /**
- * Sends `first` as the new session's first input once its conversation is held with Send, then opens the session; a
- * refusal ends it with the error (the composer gives the message back).
+ * Sends `first` as the new session's first input once its conversation is held with Send, then opens the session (or
+ * hands it to `onStarted`, given); a refusal ends it with the error (the composer gives the message back).
  */
-function FirstSend({ first, onEnd }: { readonly first: FirstMessage; readonly onEnd: () => void }) {
+function FirstSend({
+	first,
+	onEnd,
+	onStarted,
+}: {
+	readonly first: FirstMessage;
+	readonly onEnd: () => void;
+	readonly onStarted: StartComposerProps["onStarted"];
+}) {
 	const host = useViewHost();
 	// The new session's main conversation, once A answers it.
 	const main = useMainConversation(first.session);
@@ -192,15 +203,17 @@ function FirstSend({ first, onEnd }: { readonly first: FirstMessage; readonly on
 		if (sender === undefined || sent.current) return;
 		sent.current = true;
 		sender
-			.submit({ parts: [...first.parts], requestId: crypto.randomUUID() }, first.context)
+			// The first input of a new conversation starts its run, steering or not.
+			.submit({ parts: [...first.parts], whenBusy: "steer", requestId: crypto.randomUUID() }, first.context)
 			.then(
 				() => {
 					first.done({ ok: true });
-					host.openTarget({ kind: "workspace", workspace: first.session });
+					if (onStarted === undefined) host.openTarget({ kind: "workspace", workspace: first.session });
+					else onStarted(first.session);
 				},
 				(error: unknown) => first.done({ ok: false, error }),
 			)
 			.finally(onEnd);
-	}, [sender, first, host, onEnd]);
+	}, [sender, first, host, onEnd, onStarted]);
 	return null;
 }

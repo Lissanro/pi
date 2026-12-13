@@ -1,6 +1,6 @@
 // A view's calls (`useAction`, `contract.web.ts`) in Node: `pending` stays true while any call `run` started is out,
 // so of two overlapping calls the first to end leaves it set and only the last clears it; a failure is kept as
-// `error`, the next call clears it. The hook runs in a one-component stand-in for React's `useState` and `useCallback`
+// `error`, the next call clears it. The hook runs in a one-component stand-in for React's `useState`, `useCallback` and `useMemo`
 // (Node has no DOM to mount it in). In a browser, on the hooks probe (`hooks-world.ts`): `pending` while a call runs,
 // nothing failed after one that succeeded; a refused call's `error` is the refusal's message as the person reads it,
 // and the next call clears it; with Refuse and Ring both out, Refuse's end leaves it pending until Ring's. Those cases
@@ -13,8 +13,8 @@ import vm from "node:vm";
 import { BROWSER_SKIP } from "@earendil-works/p4/v1/testing";
 import type { Action } from "@earendil-works/p4/v1/web";
 import { transform } from "esbuild";
+import { closeChecked, type HooksWorld, hooksWorld } from "../../../test/hooks-world.ts";
 import { eventually } from "../../../test/until.ts";
-import { closeChecked, type HooksWorld, hooksWorld } from "./hooks-world.ts";
 
 /** A call held open until the test settles it. */
 type Deferred = { readonly promise: Promise<unknown>; resolve(): void; reject(error: Error): void };
@@ -48,6 +48,7 @@ async function rendered(): Promise<{ current(): Action }> {
 			return [slots[at], set];
 		},
 		useCallback: (fn: unknown) => fn,
+		useMemo: (make: () => unknown) => make(),
 	};
 	const source = await readFile(new URL("../../../src/things/contract.web.ts", import.meta.url), "utf8");
 	const { code } = await transform(source, { loader: "ts", format: "cjs" });

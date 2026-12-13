@@ -12,18 +12,17 @@ import { BACKGROUND_CONTEXT as context, ticksOf, until } from "@earendil-works/p
 import { MachineV1 } from "@earendil-works/p4/v1/environments";
 import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
-import { ids, ROOT_CONVERSATION, testModelProvider } from "@earendil-works/p4/v1/testing";
-import { refused } from "../../../test/things/kind-server.ts";
-import { collected, within } from "../../../test/until.ts";
-import { TestBox } from "../../environments/test/test-machine.ts";
+import { ids, ROOT_CONVERSATION, refused, testModelProvider, within } from "@earendil-works/p4/v1/testing";
+import { TestBox } from "../../../test/test-machine.ts";
+import { collected } from "../../../test/until.ts";
 import { AgentKind, AgentKindV1, AgentKindV2, type ConversationInfo } from "../contract.ts";
 import type { Report } from "../own.ts";
-import { SESSIONS, type SessionsServer, sessionsServer, WITH_MACHINES, WITH_MODELS } from "./sessions.ts";
+import { SESSIONS, type SessionsServer, sessionsServer, withMachines, withModels } from "./sessions.ts";
 
 let s: SessionsServer;
 
 beforeEach(async () => {
-	s = await sessionsServer(context, [...WITH_MACHINES, ...WITH_MODELS]);
+	s = await sessionsServer(context, [...(await withMachines(context)), ...(await withModels(context))]);
 });
 
 afterEach(() => s.close());

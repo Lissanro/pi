@@ -22,11 +22,11 @@ import {
 	withCancel,
 } from "@earendil-works/p4/v1";
 import { makeThing, OneThing, Things } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
+import { ids, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { BOX_HOME, BoxConnects, connectedBoxes, TestBox } from "../../../test/test-machine.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { type World, world } from "../../../test/things/world.ts";
-import { collected, eventually, within } from "../../../test/until.ts";
+import { collected, eventually } from "../../../test/until.ts";
 import {
 	MachineConnections,
 	type MachineConnector,
@@ -39,7 +39,6 @@ import {
 } from "../contract.server.ts";
 import { type MachineId, MachineV1, ThisDevice } from "../contract.ts";
 import environmentsServer from "../server.ts";
-import { BOX_HOME, BoxConnects, connectedBoxes, TestBox } from "./test-machine.ts";
 
 /** The environments plugin as a test host loads it. */
 const ENVIRONMENTS = { name: "pi.environments", facet: environmentsServer };
@@ -208,7 +207,7 @@ describe("a dropped connection", () => {
 		const release = boxes.hold();
 		const waiting = reachBox(within("the refusal at the drop", context));
 		await connectsReach(3);
-		const store = await w.host.get(ThingsStore, {}, context);
+		const store = await thingsStore(w.host, context);
 		const things = await w.host.get(Things, {}, context);
 		await store.remove({ workspace: await things.pi({}, context), thing: box }, context);
 		// The box's `deleted` refuses the caller waiting on its connect at the drop.

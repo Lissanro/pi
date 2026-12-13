@@ -1,8 +1,5 @@
-// p4's bases hold only the base's own code: of p4's files, the page's base bundle, the session workers' base and the
-// server's own code read files under `src/` only (and the page's pinned Marked). No built-in plugin's file is an input
-// of a base, so an edit of one (its contract included) is a plugin reload, never "restart needed": a plugin's contract
-// reaches other plugins as a copy bundled into their facets. What else the bases read (Chord's, Durable's, pi-ai's
-// sources) is outside p4 and not listed.
+// Built-in plugin files must stay out of p4’s bases: editing a plugin or its contract reloads its facets, not the base.
+// Check inputs under apps/p4, including dependencies installed there.
 
 import assert from "node:assert/strict";
 import { relative } from "node:path";
@@ -23,10 +20,17 @@ function ownFiles(inputs: ReadonlyMap<string, string>): string[] {
 		.sort();
 }
 
-/** Checks that a base's own files are the base's: under `src/` (and the page's pinned Marked), no plugin's. */
+// These packages install under apps/p4 to resolve p4’s version of the Marked peer.
+const PINNED = [
+	"node_modules/@earendil-works/elanor-markdown/",
+	"node_modules/marked/",
+	"node_modules/marked-cjk-friendly/",
+];
+
+/** Checks that a base's own files are the base's: under `src/` (and the page's pinned packages), no plugin's. */
 function assertBase(files: readonly string[]): void {
 	for (const file of files) {
-		assert.ok(file.startsWith("src/") || file === "node_modules/marked/lib/marked.esm.js", `${file} is no base file`);
+		assert.ok(file.startsWith("src/") || PINNED.some((pinned) => file.startsWith(pinned)), `${file} is no base file`);
 	}
 }
 

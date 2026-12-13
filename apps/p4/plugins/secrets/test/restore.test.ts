@@ -1,4 +1,5 @@
-// Restores ciphertext and the vault fingerprint through p4's backup format, with key custody kept separate.
+// Restores ciphertext and the vault fingerprint through the server store's backup (pulled as a restore pulls it), with
+// key custody kept separate.
 
 import assert from "node:assert/strict";
 import { timingSafeEqual } from "node:crypto";
@@ -10,10 +11,8 @@ import { encodeSnapshot } from "@earendil-works/chord/sync";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { FileSystemSyncRemote, NodeExecutionEnv, OneThing, ServerRuntime } from "@earendil-works/p4/v1/server";
-import { testServer } from "@earendil-works/p4/v1/testing";
-import { ThingsStore } from "../../../src/things/contract.server.ts";
-import { within } from "../../../test/until.ts";
-import { restorePi } from "../../backup/restore.ts";
+import { testServer, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { restoreServerStore } from "../../../test/server-restore.ts";
 import { Secrets, withSecret } from "../contract.server.ts";
 import { FileVaultKind } from "../contract.ts";
 import { fileVaultKeyPath, provisionFileVaultKey } from "../file-vault.ts";
@@ -29,11 +28,11 @@ it("restores secrets only when the original vault key is separately restored", a
 		const remote = new FileSystemSyncRemote(env, folder);
 		const server = await testServer({}, context);
 		try {
-			const things = await server.host.get(ThingsStore, {}, context);
+			const things = await thingsStore(server.host, context);
 			const thing = await things.make(
 				{
 					kind: NotesKind.name,
-					workspace: await things.pi({}, context),
+					workspace: things.pi,
 					name: "Backup owner",
 					input: {},
 					by: { kind: "plugin", plugin: secretsPlugin.name },
@@ -59,7 +58,7 @@ it("restores secrets only when the original vault key is separately restored", a
 			);
 
 			const dataDir = join(root, "restored");
-			await restorePi(dataDir, remote, env, context);
+			await restoreServerStore(dataDir, remote, env, "server-device", context);
 			const restored = await testServer({ dataDir }, context);
 			try {
 				const key = fileVaultKeyPath(dataDir, vault);

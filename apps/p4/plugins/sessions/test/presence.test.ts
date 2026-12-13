@@ -22,18 +22,17 @@ import {
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, within } from "@earendil-works/p4/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
-import { within } from "../../../test/until.ts";
 import { FIRST_HERE, SessionHere, SessionPresence } from "../contract.ts";
 import { bySession } from "../presence.ts";
-import { type SessionsServer, sessionsServer, WITH_MACHINES, WITH_MODELS } from "./sessions.ts";
+import { type SessionsServer, sessionsServer, withMachines, withModels } from "./sessions.ts";
 
 let s: SessionsServer;
 const opened: Host<P4Principal>[] = [];
 
 beforeEach(async () => {
-	s = await sessionsServer(context, [...WITH_MACHINES, ...WITH_MODELS]);
+	s = await sessionsServer(context, [...(await withMachines(context)), ...(await withModels(context))]);
 });
 
 afterEach(async () => {

@@ -186,6 +186,7 @@ What a part returns (all optional):
 | --- | --- |
 | `description`, `instructions` | the kind's namespace line and its how-to (`describeNamespace`); the harness names the namespace `agentKind(kind)` |
 | `tools` | `defineTool(...)`; behind code mode (named under the kind's agent form) unless `direct: true`; `scope: "main"` keeps it from subagents |
+| `namespaces` | namespaces declared besides the tools' (an MCP server's, `mcp__<server>`); one marked `pending` (its tools still coming) lets a script call `<namespace>__<tool>` already: the call waits for the tool, a minute at most, and fails once no part marks it pending |
 | `prompt` | one `PromptSection` (`{ key, render }`) or a list, rendered before each request |
 | `hooks` | Durable hooks (`hook(ToolTask, { beforeTool })`), installed only while a thing of the kind is held |
 | `tasks` | Durable task definitions, always installed: stored work survives a lost tick |
@@ -222,10 +223,12 @@ is `chord`'s, never `hold`'s.
 
 The open harness (`SessionHarness`) gives the same objects (`objects`, `undefined` while no live pair is applied) and
 `ready(ctx)`, for work done as the agents outside a part. Its `submit(conversation, { text, requestId, author,
-mentions? }, ctx)` takes the send's one deadline (`READY_MS` from its start), waits for one `ready`, then calls
-`mentions(deadline, ctx)`: the mentions plugin expands a send's mentions there, as the agents, by that deadline
+whenBusy?, mentions? }, ctx)` (`whenBusy` Durable's: `steer`, or `followUp` when left out) takes the send's one
+deadline (`READY_MS` from its start), waits for one `ready`, then calls `mentions(deadline, ctx)`: the mentions plugin expands a send's mentions there, as the agents, by that deadline
 (target §6, "Mentions"), each in a call scope of the session's worker of its own; a thing's mention opens the thing
-for the call with `getThing`, as a tool does (nothing is held for a mentionable kind). Each image of the expansions is fitted to the conversation's model before the input is
+for the call with `getThing`, as a tool does (nothing is held for a mentionable kind). It answers the text to place
+(`ExpandedInput`: the said text, or the one a slash rewrite gave, a prompt template filled in) and the mentions at
+their places in it; the harness places that text (`inputDraft`). Each image of the expansions is fitted to the conversation's model before the input is
 stored (Durable's `fitImages` with the model's `imageLimits`, as a tool result's); one that can't be fitted is left out
 with a note after it.
 
@@ -237,7 +240,8 @@ with a note after it.
   (`pi__providers__model_provider__models`); direct tools keep theirs; other always-installed tools are
   `<noun>__<verb>` ([names.md](names.md)). The one exception: a part's tool in a namespace of its own (Durable's
   `ToolRegistration.namespace`) is named under that namespace, which must be an MCP server's: the MCP server kind's
-  tools are named as pi names them, `mcp__<server>__<tool>` in `mcp__<server>`. A name that fails the harness's checks is left out and reported once; the
+  tools are named as pi names them, `mcp__<server>__<tool>` in `mcp__<server>`, as are those of the stdio servers of
+  `mcp.json` files the mcp plugin runs where the agents work (the things' first, names.md). A name that fails the harness's checks is left out and reported once; the
   first extension with a tool name keeps it. Many actions: one tool per verb, never a flag parameter.
 - **Ids** come from `pi__things__workspace__things`, `__workspaces` or a make's answer; each description names the
   source of every id it takes (the table above).
@@ -343,7 +347,9 @@ word errors so they say the fix (`invalid(...)`).
   script fails, the worker goes on. No CPU limit beyond the script's `timeout_ms`; Stop ends the thread.
 - The sandbox starts at the first script: a session that never runs one loads no wasm.
 - A script survives a restart by replay: it runs again with the results it got, finished calls are not run again.
-- A script awaiting a call a hook parked holds its thread and VM for the whole wait.
+- A script whose calls without a result are all parked (a hook's gate, a tool that sleeps) parks too: its VM and
+  thread stop and the worker may stop; the answer wakes it, and it replays and goes on (target §6, "Code mode"). A
+  script with `timeout_ms` keeps the worker up until its deadline.
 
 ### Models and environments
 
@@ -352,7 +358,13 @@ word errors so they say the fix (`invalid(...)`).
 value never reaches the worker; a login gives it request auth, in memory, for model requests only. A program with
 plain pipes (a stdio MCP server) starts where the agents work through `MachineProcesses` (`/v1/worker/environments`):
 `start(env, options, ctx)` with an environment `OpenHarness.env` just gave; the environments plugin refuses one it did
-not give and a machine that lost Work since (target §7).
+not give and a machine that lost Work since (target §7). A program running when its machine loses Work is not
+stopped by the starter: its starter decides. The mcp plugin's file servers (`plugins/mcp/file-servers.ts`) follow
+`HeldThings` and stop theirs once `OpenHarness.env` gives none at their location, and stop every program at the end
+of their object (a worker's restart or stop, a reload). A worker killed hard (SIGKILL, a crash, out of memory) runs
+none of that, and still leaves no program: through pi-env's daemon a program ends with the daemon's connection, on
+Node without one a watchdog (a shell in a process group of its own, told each program's group over a pipe from the
+worker) kills every group still running once that pipe closes (`plugins/environments/node-process.ts`).
 
 ### Making as the agent
 

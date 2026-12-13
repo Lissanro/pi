@@ -204,7 +204,7 @@ export type PersonName = Static<typeof PersonName>;
 export const GroupRow = obj({ group: GroupId, name: str(), managedBy: ManagedBy });
 
 /** A member of a group with their name, as one source put them there (`Group.members`' row). */
-const GroupMemberNamed = obj({ person: PersonId, name: str(), source: Source, removable: bool() });
+export const GroupMemberNamed = obj({ person: PersonId, name: str(), source: Source, removable: bool() });
 
 /** A person in a group, as one source put them there. */
 export const GroupMemberRow = obj({ group: GroupId, person: PersonId, source: Source });
@@ -238,6 +238,12 @@ const MAKE_FIELDS = {
 
 /** What a make hands over (target §8, server code): see `ThingsStore.make`. */
 export const MakeArgs = obj(MAKE_FIELDS);
+
+/**
+ * The key a thing kept by server code is made with (`keyed-make.ts`): its id derives from it, the same after a delete
+ * and a make again.
+ */
+const KEY_FIELD = { key: opt(str({ min: 1, max: 200 })) };
 
 /** A committed make whose `made` has not succeeded yet: its thing, how often its hooks failed, the last error. */
 export const MadePending = obj({ thing: ThingOrWorkspaceId, attempts: int(), error: opt(str()) });
@@ -303,8 +309,10 @@ export type WorldFacts = Static<typeof WorldFacts>;
 export const ThingsStore = thingsPlugin.local("store", {
 	// 6: `makeWorkspace` takes no starter things. 7: a group member row says whether `removeMember` takes it. 8: the
 	// records plugins bind to things (`records`, `*Record`), each with its owner, for the secrets' own; no `endSignIns`
-	// (the sign-in plugin's `PeopleSignIns.endSignIns`). 9: `checkRecordThing` (named for what it checks).
-	version: 9,
+	// (the sign-in plugin's `PeopleSignIns.endSignIns`). 9: `checkRecordThing` (named for what it checks). 10:
+	// `renameGroup` and `removeGroup`. 11: `removeMember` takes the caller, checked at the write's turn. 12: a person's
+	// group row's `home`. 13: `make`'s `key`.
+	version: 13,
 	params: {},
 	members: {
 		things: queries(ThingRow, {
@@ -344,9 +352,10 @@ export const ThingsStore = thingsPlugin.local("store", {
 		 * commit: the thing (with its interface), its place, and its maker's row (`(T, maker, Admin)`); then `made`,
 		 * retried until it succeeds. A commit refused after `making` runs its `deleted`. With `caller`
 		 * (`Workspace.makeThing`'s, not the server), only a kind the caller's `makes` offers in `workspace` at the commit
-		 * (`mayNotMake`), the caller's own rung read there. Answers its id.
+		 * (`mayNotMake`), the caller's own rung read there. With `key` (server code only, no `caller`), its id derives from
+		 * the key (`keyed-make.ts`): a live thing of that id is answered and nothing made. Answers its id.
 		 */
-		make: method(obj({ ...MAKE_FIELDS, caller: opt(Caller) }), ThingId),
+		make: method(obj({ ...MAKE_FIELDS, ...KEY_FIELD, caller: opt(Caller) }), ThingId),
 		/**
 		 * Makes a workspace of workspace kind `kind` right below `workspace` (see `make`): its `making`, then one commit:
 		 * its line, its maker's row (`(W, maker, Admin)`), its own agents' row for a kind with a session's agents, Private
@@ -491,7 +500,10 @@ export const ThingsStore = thingsPlugin.local("store", {
 			obj({ workspace: WorkspaceId, name: str({ min: 1, max: 200 }), caller: opt(Caller) }),
 			GroupId,
 		),
-		/** Puts a person into a group as `source` did (a second source: a second row). */
+		/**
+		 * Puts a person into a group as `source` did (a second source: a second row); with `caller` (`Group.addMember`):
+		 * the group's manager, to whom the picker offers the person, checked at the write's turn.
+		 */
 		addToGroup: method(obj({ group: GroupId, person: PersonId, source: Source, caller: opt(Caller) })),
 		/**
 		 * Replaces the groups sign-in provider `provider` put `person` in with `groups` (names; a group of the provider
@@ -502,8 +514,20 @@ export const ThingsStore = thingsPlugin.local("store", {
 		removeFromGroup: method(obj({ group: GroupId, person: PersonId, source: Source })),
 		/**
 		 * Takes `person` out of `group`: every row of theirs there but a provider's and a thing's (theirs to rewrite).
+		 * With `caller` (`Group.removeMember`), its manager, checked at the write's turn; refused for no group.
 		 */
-		removeMember: method(obj({ group: GroupId, person: PersonId })),
+		removeMember: method(obj({ group: GroupId, person: PersonId, caller: opt(Caller) })),
+		/**
+		 * Renames group `group` (`Group.renameGroup`); with `caller`, its manager, checked at the write's turn; refused
+		 * for none.
+		 */
+		renameGroup: method(obj({ group: GroupId, name: str({ min: 1, max: 200 }), caller: opt(Caller) })),
+		/**
+		 * Removes group `group` (`Workspace.removeGroup` at `workspace`) in one commit: its memberships, every role row
+		 * naming it, the invite links joining it and its row; its members stay persons. With `caller`, Share at
+		 * `workspace` and the group's manager check, asked at the write's turn; refused for none.
+		 */
+		removeGroup: method(obj({ workspace: WorkspaceId, group: GroupId, caller: opt(Caller) })),
 		/**
 		 * What a newcomer coming in by an invite like this would get on each thing at `workspace` the caller is let in on
 		 * (Share's invite preview; see `Workspace.invitePreview`): the link's rung at `workspace` or on `target`, with the
@@ -650,12 +674,16 @@ export const ThingRecords = thingsPlugin.local("thing-records", {
  * gets for a thing now. Trusted: server code only.
  */
 export const Things = thingsPlugin.local("things", {
-	// 2: `remove`, `rename`, `nameOf`, `owner`. 3: `makeWorkspace` takes no starter things. 4: `kindOf`.
-	version: 4,
+	// 2: `remove`, `rename`, `nameOf`, `owner`. 3: `makeWorkspace` takes no starter things. 4: `kindOf`. 5: `make`'s
+	// `key`.
+	version: 5,
 	params: {},
 	members: {
-		/** Makes a thing (see `ThingsStore.make`); answers its id. */
-		make: method(MakeArgs, obj({ thing: ThingId })),
+		/**
+		 * Makes a thing (see `ThingsStore.make`); answers its id. With `key`, its id derives from the key, so a thing
+		 * deleted and made again comes back under the same id; a live one is answered and nothing made.
+		 */
+		make: method(obj({ ...MAKE_FIELDS, ...KEY_FIELD }), obj({ thing: ThingId })),
 		/** Makes a workspace (see `ThingsStore.makeWorkspace`); answers its id. */
 		makeWorkspace: method(MakeArgs, obj({ workspace: WorkspaceId })),
 		/**

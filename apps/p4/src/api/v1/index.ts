@@ -24,7 +24,7 @@ import {
 import type { Context } from "@earendil-works/chord/context";
 import type { NativeWatchable } from "@earendil-works/chord/watch";
 import type { P4Principal } from "../../app.ts";
-import { SessionId } from "./ids.ts";
+import { SessionId } from "./shared/ids.ts";
 
 export {
 	type AcceptsTable,
@@ -497,6 +497,7 @@ export * from "@earendil-works/pi-schema";
 export {
 	forgetSignIn,
 	INVITE_PATH,
+	LINK_PROTOCOL,
 	P4Principal,
 	PAGE_SIGN_IN_STORAGE,
 	SIGN_IN_STORAGE,
@@ -510,6 +511,7 @@ export {
 	type PageBinding,
 	pageBinding,
 	selectBinding,
+	UNINSTALLED,
 } from "../../things/binding.ts";
 // A registry's contributions composed: collected per facet, keyed, or by plugin.
 export { collect, collectedByKey, collectedByPlugin } from "../../things/collect.ts";
@@ -528,8 +530,10 @@ export {
 	OpensWith,
 	Party,
 	PersonView,
+	partyKey,
 	Source,
 	sessionOf,
+	sourceKey,
 } from "../../things/contract.ts";
 export { covers } from "../../things/declaration.ts";
 export { DefaultApp } from "../../things/default-app.ts";
@@ -555,6 +559,7 @@ export {
 export { KindView, ThingKindsView, type WorkspaceKindView } from "../../things/kinds-view.ts";
 export {
 	AllPeople,
+	ArchivedList,
 	ArchivedRow,
 	ChildPresence,
 	ChildRow,
@@ -578,6 +583,8 @@ export {
 export { Locate, LocateAnswer, NOT_ASKED, PathRow } from "../../things/locate.ts";
 export { type Makes, mayMake } from "../../things/makes.ts";
 export { type Mark, type MarkOptions, type MarkValue, MyMarks } from "../../things/marks.ts";
+// The caller as they hold themselves (a page's `useMe`).
+export { Me, type MeValue } from "../../things/me.ts";
 // The things layer's texts (its refusals, its words), for its pages and for translations.
 export { messages as thingsMessages } from "../../things/messages.ts";
 export { Person, PersonGroup } from "../../things/person.ts";
@@ -619,9 +626,9 @@ export {
 export { ThingPlace } from "../../things/thing-place.ts";
 export type { ThingValue, ThingValueAt, ThingValueOptions } from "../../things/thing-value.ts";
 export { NAME_MAX, Pi, Workspace, type WorkspaceKind } from "../../things/workspace.ts";
-export { agentKind, agentTool, kindOfAgent, toolOfAgent } from "./agent-names.ts";
-export { checkValue } from "./check-value.ts";
-export { described } from "./described.ts";
+export { agentKind, agentTool, kindOfAgent, toolOfAgent } from "./shared/agent-names.ts";
+export { checkValue } from "./shared/check-value.ts";
+export { described } from "./shared/described.ts";
 export {
 	CallerKey,
 	EpochMs,
@@ -649,9 +656,9 @@ export {
 	ViewId,
 	WorkspaceId,
 	WorkspacePath,
-} from "./ids.ts";
+} from "./shared/ids.ts";
 // `plugin()`, the one way a plugin makes a name, and what its `preference` declares.
-export { type Plugin, type Preference, plugin } from "./plugin.ts";
+export { type Plugin, type Preference, plugin } from "./shared/plugin.ts";
 // The base's plugin state as data: its apply records, failures, discovery rows and marks (target §21).
 export {
 	AppliedHost,
@@ -664,10 +671,10 @@ export {
 	ProblemRow,
 	RunningHost,
 	ServerBase,
-} from "./plugin-state.ts";
+} from "./shared/plugin-state.ts";
 // What went wrong, as plugins show it to the person.
-export { Problem } from "./problem.ts";
-export { type WithTicks, withTicks } from "./with-ticks.ts";
+export { Problem } from "./shared/problem.ts";
+export { type WithTicks, withTicks } from "./shared/with-ticks.ts";
 
 /** Defines a facet of p4: its factories get p4's principals. */
 export function defineFacet(setup: (host: FacetHost<P4Principal>, self: FacetSelf) => void) {

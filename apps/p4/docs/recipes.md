@@ -163,8 +163,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
-import { type KindServer, kindServer } from "../../../../test/things/kind-server.ts";
-import { within } from "../../../../test/until.ts";
+import { type KindServer, kindServer, within } from "@earendil-works/p4/v1/testing";
 import { CounterKind } from "../contract.ts";
 import { counterPlugin } from "../plugin.ts";
 import counterServer from "../server.ts";
@@ -379,7 +378,7 @@ import { TallyStore } from "./store.ts";
 // rc-tally/test/server.test.ts
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/p4/v1";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 import { TallyKind } from "../contract.ts";
 
   it("starts at the make's start, made by an Editor (its make)", async () => {
@@ -1110,20 +1109,21 @@ server](#i-want-to-test-against-a-real-server-with-a-model); commands: [`testing
 
 ```ts
 // rc-ops/setup.ts
-import { type Context, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { type Context, type FolderPath, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
 import { type NotebookId, NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
-import { Team } from "../rc-team/contract.ts";
 
-/** Makes "Home" below Pi for person `owner`, with the notebook "Groceries"; their ids. */
+/** Makes the project "Home" below Pi for person `owner`, working in `folder`, with the notebook "Groceries"; their ids. */
 export async function setUpHome(
   things: Reference<typeof Things>,
-  owner: PersonId,
+  { owner, folder }: { owner: PersonId; folder: FolderPath },
   ctx: Context,
 ): Promise<{ readonly home: WorkspaceId; readonly notebook: NotebookId }> {
   const pi = await things.pi({}, ctx);
   const by = { kind: "person", person: owner } as const; // made for them: their maker's row makes them its Admin
-  const { workspace: home } = await makeWorkspace(things, Team, { workspace: pi, name: "Home", input: {}, by }, ctx);
+  const input = { folder }; // the project's sessions start there, on this device
+  const { workspace: home } = await makeWorkspace(things, Project, { workspace: pi, name: "Home", input, by }, ctx);
   const { thing: notebook } = await makeThing(
     things,
     NotesKind,
@@ -1134,9 +1134,11 @@ export async function setUpHome(
 }
 ```
 
-- The make runs the kind's `making` and checks the input against the kind's schema, as any make. `Team` is the team
-  recipe's workspace kind ([a workspace kind](#i-want-a-workspace-kind)): p4 has no generic one, so a place to hold
-  things is some plugin's kind.
+- The make runs the kind's `making` and checks the input against the kind's schema, as any make. `Project` is the
+  coding plugin's workspace kind (`/v1/coding`; its `making` adds the project's fixed "Session defaults"): p4 has no
+  generic one, so a place to hold things is some plugin's kind, yours ([a workspace kind](#i-want-a-workspace-kind)) or
+  a built-in's through its `/v1/<plugin>` contract. Another repository's kind comes through its package
+  (`@acme/team/contract`, [`plugins.md`](plugins.md) §1), never a path into its folder.
 - Server code has no "current workspace": the parent's id is your plugin's (a setting, a hook's argument).
 - Server code is no party: it makes and reads (`answerOf`, `archivedOf`), and deletes, renames and names a thing it
   keeps in step with the world outside wherever it lives (`remove`, `rename`, `nameOf`; `owner` for a make by the
@@ -1210,10 +1212,11 @@ See: target [§8](target-api.md#makes-and-make), [§18](target-api.md#18-reusing
 
 ### I want to give a person a role, invite, and remove them
 
-Share (Admin) on a workspace gives `setRole`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite` and `makeGroup` on
-its `Workspace`: a party (a person, a group, or one session's agents) given a rung here or on one thing here
-(`"none"` takes them out here and below), its row removed ("Use inherited"), and an invite link giving a rung, whose
-secret is only in its fragment. Hold the workspace as the person doing it and narrow by the tick.
+Share (Admin) on a workspace gives `setRole`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite`, `makeGroup` and
+`removeGroup` (a group the caller manages) on its `Workspace`: a party (a person, a group, or one session's agents)
+given a rung here or on one thing here (`"none"` takes them out here and below), its row removed ("Use inherited"), and
+an invite link giving a rung, whose secret is only in its fragment. Hold the workspace as the person doing it and narrow
+by the tick.
 
 ```ts
 // rc-ops/test/ops.test.ts
@@ -1469,15 +1472,15 @@ down. Ids, places, role rows and transcripts stay. On the page, `MoveDialog` pic
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Workspace, withTicks } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
 import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
-import { Team } from "../../rc-team/contract.ts";
 
   it("moves Work under another workspace, after a report of what stops coming down", async () => {
     const away = await asServer(async (ctx) => {
       const things = await ctx.get(Things, {});
       const by = { kind: "person", person: owner.person } as const;
       const pi = await things.pi({}, ctx);
-      return (await makeWorkspace(things, Team, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
+      return (await makeWorkspace(things, Project, { workspace: pi, name: "Away", input: { folder }, by }, ctx)).workspace;
     });
     const parent = await as(owner, async (ctx) => {
       const move = withTicks(await ctx.get(Workspace, { workspace: home }), "move")!; // Move on the parent, and at `to`
@@ -1696,6 +1699,7 @@ export function TeamBoard({ workspace }: WorkspaceViewProps<undefined>) {
 - A row's `fixed`, `available` and `from` say what to offer: no Remove on a fixed thing, where it comes from with
   `<FromLabel from={row.from} />` (`null`: set here).
 - `kind` takes a kind or an interface token; the hook sends its name.
+- The answer is one object per change of the list (page.md, "Identity"): the sort above runs once per list.
 
 See: target [§14](target-api.md#14-lists-finding-things).
 
@@ -1917,8 +1921,9 @@ See: target [§14](target-api.md#14-lists-finding-things) ("Selections"),
 A session is a workspace of kind `SessionWorkspace` (`pi.sessions.session`, a leaf); server code makes
 one like any workspace, its input naming what the session defaults don't (`model`, `location`, `shared`, `opensWith`).
 Its agents live in its fixed agent thing; a person with Send there writes to them through `AgentConversation` (`/v1/sessions`),
-one conversation of the session on its worker: `submit({ parts, requestId })` (Send: words, and mentions as
-`{ kind: "mention", type, subject, label }`), `abort()` (Stop). The first hold
+one conversation of the session on its worker: `submit({ parts, whenBusy, requestId })` (Send: words, and mentions as
+`{ kind: "mention", type, subject, label }`; `whenBusy` how it reaches an agent that is working, `"steer"` at its next
+step or `"followUp"` once its run ended), `abort()` (Stop). The first hold
 starts the worker.
 
 ```ts
@@ -1959,7 +1964,7 @@ import { describe, it } from "node:test";
 import { idOf, ThingsList, until, Workspace, withTicks } from "@earendil-works/p4/v1";
 import { AgentConversation, AgentKind } from "@earendil-works/p4/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("a session", () => {
   it("takes Ann's input and answers; she reads the answer in its transcript", async () => {
@@ -1977,7 +1982,7 @@ describe("a session", () => {
       const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
       const feed = await ctx.get(AgentConversation, { session, conversation: main });
       // A random id per input: a retry with the same id is taken once.
-      await withTicks(feed, "send")!.submit({ parts: ["Hi!"], requestId: randomUUID() }, ctx);
+      await withTicks(feed, "send")!.submit({ parts: ["Hi!"], whenBusy: "steer", requestId: randomUUID() }, ctx);
       const read = withTicks(feed, "read")!;
       // The feed's `view` and entries are Durable's shapes, sent as `unknown()` (no schema): typed here as Durable's.
       await until(read.view, (view) => answered(view as ConversationView | null), within("the answer", ctx));
@@ -2059,7 +2064,7 @@ import { until } from "@earendil-works/p4/v1";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { OneThing } from "@earendil-works/p4/v1/server";
 import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("a secret", () => {
   it("keeps a value for a thing: read in a callback, gone once removed", async () => {
@@ -2121,7 +2126,7 @@ import { until, withTicks } from "@earendil-works/p4/v1";
 import { BackupKind } from "@earendil-works/p4/v1/backup";
 import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing, Things } from "@earendil-works/p4/v1/server";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("the backup", () => {
   it("is given a folder on this device as its target by the owner", async () => {
@@ -2830,7 +2835,7 @@ Test: `apps/p4/plugins/mentions/test/web.test.ts`, "the composer's parts". See: 
 
 ### I want to test my kind's server side
 
-`kindServer` (the base's test helper, `apps/p4/test/things/kind-server.ts`) starts the kind's server facet beside the
+`kindServer` (`/v1/testing`) starts the kind's server facet beside the
 things layer's core facet on a counted host: make people and things, give roles (`k.role(where, thing, party, role)`), hold the thing as anyone.
 
 ```ts
@@ -2839,8 +2844,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/p4/v1";
-import { type KindServer, kindServer, refused } from "../../../../test/things/kind-server.ts";
-import { within } from "../../../../test/until.ts";
+import { type KindServer, kindServer, refused, within } from "@earendil-works/p4/v1/testing";
 import { TallyKind } from "../contract.ts";
 import { tallyPlugin } from "../plugin.ts";
 import tallyServer from "../server.ts";
@@ -2859,7 +2863,7 @@ afterEach(() => k.close());
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { until } from "@earendil-works/p4/v1";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("counting", () => {
   it("counts up for Count and shows the count to Read", async () => {
@@ -2875,13 +2879,96 @@ describe("counting", () => {
 - One `describe` per mechanism, the `it` names the rule; shared setup in `beforeEach`.
 - Test who gets what (a row per rung), a role changed while held, refusals (`refused(promise, code, key)`), `deleted` twice, reload
   while held, GC of holds and counted work ([`testing.md`](testing.md) "The rules").
-- A workspace kind or several plugins: `world(context, [facets])` (`test/things/world.ts`).
-- These helpers are the built-in plugins' (`apps/p4/test/things/`); a plugin of another root tests through
-  `/v1/testing` (`testPlugin`, `testServer`, `testHarness`).
-- The recipe plugins have no plan test and no browser test: copy notes' plans (the `notes.ofNotebook` rows of
-  `test/things/plans.test.ts`) and its view's browser test (`plugins/notes/test/notes-view.test.ts`).
+- `kindServer`, `refused` and `within` are `/v1/testing`'s, as are `testPlugin`, `testServer` and `testHarness`; a
+  workspace kind or several plugins beside the kind's: `kindServer`'s `beside` (another plugin as it ships:
+  `pluginFacet`).
+- The recipe plugins have no plan test and no browser test: copy notes' plans (`plugins/notes/test/plans.test.ts`) and
+  its view's browser test (`plugins/notes/test/notes-view.test.ts`).
 
 See: [`testing.md`](testing.md).
+
+### I want to test my page components fast
+
+Page stand-ins (`/v1/testing/page`) render your page code, unchanged, in jsdom on a real page host against a server
+you seed: milliseconds a case. Test files are `*.test.tsx`, run with the register loaded first:
+`node --conditions=source --import @earendil-works/p4/v1/testing/page --test ./test/counter-view.test.tsx` (a plugin
+outside p4 installs `jsdom`, `@testing-library/dom` and `@testing-library/user-event`, p4's optional peers).
+
+```tsx
+// rc-counter/test/counter-view.test.tsx
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { ids } from "@earendil-works/p4/v1/testing";
+import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/p4/v1/testing/page";
+import { PageView, usePageView } from "@earendil-works/p4/v1/web";
+import { waitFor } from "@testing-library/dom";
+import { CounterKind, CounterView } from "../contract.ts";
+import counterWeb from "../web.tsx";
+
+const pi = ids.workspace("pi");
+const counter = ids.thing("c1", CounterKind);
+
+/** The page: what its address shows, drawn by the page host (as the chrome's frame draws it). */
+function Page() {
+  return <PageView page={usePageView()} />;
+}
+
+let page: PageStandIns;
+beforeEach(async () => {
+  // The count the stand-in shows: the test sets it, as the counter's server would.
+  const count = standInValue<number>(0);
+  page = await pageStandIns(
+    {
+      tree: {
+        workspace: pi,
+        kind: ids.kind("pi.things.pi"),
+        name: "Root",
+        things: [{ thing: counter, kind: CounterKind.name, name: "Visits", ticks: ["read", "write"] }],
+      },
+      // The counter's server, as the test plays it: the count, and +1 adding one.
+      serve: [
+        standIn(CounterKind, ({ self }) => ({
+          count: () => count.watch(self),
+          increment: async () => {
+            count.set(count.value + 1);
+            return null;
+          },
+        })),
+      ],
+      builtIns: ["things"],
+      facets: [{ name: "rc-counter", facet: counterWeb }],
+      address: `/w/${pi}/t/${counter}?view=${CounterView}`,
+    },
+    context,
+  );
+  page.render(<Page />);
+});
+afterEach(() => page.close(context));
+
+it("counts with Write, shows the count with Read alone, and is gone without a tick", async () => {
+  await page.user.click(await page.screen.findByRole("button", { name: "+1" }));
+  await page.screen.findByText("1");
+  // The grant changes live: Read alone draws the count, no +1.
+  page.behavior.setTicks(counter, ["read"]);
+  await waitFor(() => assert.ok(page.screen.queryByRole("button", { name: "+1" }) === null));
+  page.behavior.setTicks(counter, []);
+  await waitFor(() => assert.ok(page.screen.queryByText("1") === null));
+  assert.deepEqual(page.errors, []);
+});
+```
+
+- `tree` is Pi and the places below with the person's ticks, facts, marks and things; `behavior` changes them live
+  (`setTicks(thing, ["read"])`: a grant change, re-admitted as on a real server; `setFacts`, `setMark`, `addChild`,
+  `setRows`, …).
+- Your kind's object is a `standIn`: you play its server, with `standInValue` and `standInRows` (a list's rows) you set.
+- `builtIns` loads built-in plugins' real page facets (`things` draws `PageView`, sheets and rows; `layout` the panes);
+  `components` stands in for other plugins' tokens.
+- Assert `page.log.moves` (each history step with its address), `page.log.calls`, `page.rendered("MyRow")` (renders by
+  key) and `page.errors` empty.
+- Keep a browser test (`openPage`) for the look at both widths, light and dark, and for layout and the real history.
+
+See: [`testing.md`](testing.md) "The page, stand-ins".
 
 ### I want to test an agent tool
 
@@ -2983,8 +3070,11 @@ model provider in a workspace whose models (`faux-1`, `faux-thinking`) answer wi
 
 ```ts
 // rc-ops/test/ops.test.ts
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/p4/v1";
 import { callerKey, Things } from "@earendil-works/p4/v1/server";
 import {
   ids,
@@ -2999,6 +3089,8 @@ import {
 import { setUpHome, startSession } from "../setup.ts";
 
 let t: TestServer;
+/** The folder the projects work in (the sessions start there). */
+let folder: FolderPath;
 let owner: PagePerson;
 let ann: PagePerson;
 let home: WorkspaceId;
@@ -3009,11 +3101,14 @@ let agents: CallerKey;
 
 // Every case gets its own server, and its own place on it.
 beforeEach(async () => {
+  folder = ids.folder(await mkdtemp(join(tmpdir(), "p4-recipe-ops-")));
   t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
   // People come from sign-ins; a test makes them with `person` and names the machine's owner with `owner`.
   owner = await machineOwner(t, context);
   ann = await person(t, { name: "Ann" }, context);
-  ({ home, notebook } = await asServer(async (ctx) => setUpHome(await ctx.get(Things, {}), owner.person, ctx)));
+  ({ home, notebook } = await asServer(async (ctx) =>
+    setUpHome(await ctx.get(Things, {}), { owner: owner.person, folder }, ctx),
+  ));
   const provider = await testModelProvider(t, { workspace: home, by: owner, script: ["Hello, Ann."] }, context);
   const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
   session = await asServer(async (ctx) =>
@@ -3022,12 +3117,15 @@ beforeEach(async () => {
   agents = callerKey({ kind: "worker", session });
 });
 
-afterEach(() => t?.close(context));
+afterEach(async () => {
+  await t?.close(context);
+  await rm(folder, { recursive: true, force: true });
+});
 ```
 
 - Load `TEST_MODEL_PROVIDER` among `plugins` for `testModelProvider`; each request takes the script's next answer (the
   last repeats): a text (also one starting `call `), or a tool call made by `callAnswer(tool, args)` (`callAnswer(
-  "codemode", { code })`: a script).
+  "codemode", { code })`: a script), or a round of calls made by `callsAnswer([{ tool, args }, ...])`.
 - A server per case, in `beforeEach` ([`testing.md`](testing.md) "The rules").
 - `person(t, { name, in: [workspace], role? }, context)` gives the person `role` (Editor by default) in each workspace
   of `in`, as the owner would by hand; without `in` they have no role anywhere until someone gives them one

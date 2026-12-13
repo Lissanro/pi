@@ -7,7 +7,8 @@
 // through a hidden group, for a person switched off; live as they leave the group or the group leaves); one identical
 // `denied` for not present, not let in, hidden, gone, `under` off the path or inert; it follows live (a rename of the
 // target or of an inert ancestor, a presence change above, a revoke) and reads by key, O(depth); a fixed thing's row is
-// marked `fixed`.
+// marked `fixed`; a group with no people row is located at its home as itself (`group`), for its manager, its members
+// and the owners only, live as roles there, its name, its manager and its members change.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
@@ -24,6 +25,7 @@ import {
 	type P4Principal,
 	type Party,
 	type PersonId,
+	PI_WORKSPACE,
 	type Reference,
 	type Role,
 	type SessionId,
@@ -34,15 +36,14 @@ import {
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, within } from "@earendil-works/p4/v1/testing";
 import { ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
 import { partyKey, sourceKey } from "../../src/things/contract.ts";
-import type { KeyedSource } from "../../src/things/list-rows.ts";
+import { type KeyedSource, shareList } from "../../src/things/list-rows.ts";
 import { locatedOf } from "../../src/things/located.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import type { World as Engine } from "../../src/things/world.ts";
-import { within } from "../until.ts";
 import { Board, FIXED_FACET, Fixture, TestArea, TestRoom } from "./kinds.ts";
 import { type World, world, worldWithEngine } from "./world.ts";
 import { probe } from "./world-probe.ts";
@@ -88,6 +89,8 @@ const party = {
 	owner: false,
 };
 
+const group = { group: ids.group("kids"), name: "Kids", managedBy: { kind: "people" } };
+
 describe("Locate's answer", () => {
 	it("is tagged by placement, each with its row", () => {
 		for (const answer of [
@@ -95,6 +98,7 @@ describe("Locate's answer", () => {
 			{ kind: "ready", placement: "here", path: [step], row: managed },
 			{ kind: "ready", placement: "people", path: [step], row: party, through: null },
 			{ kind: "ready", placement: "people", path: [step], row: party, through: "kids" },
+			{ kind: "ready", placement: "group", path: [step], row: group },
 			{ kind: "ready", placement: "workspace", path: [step], row: step },
 		])
 			assert.equal(checkValue(LocateAnswer, answer), undefined, JSON.stringify(answer));
@@ -103,6 +107,7 @@ describe("Locate's answer", () => {
 			undefined,
 		);
 		assert.notEqual(checkValue(LocateAnswer, { kind: "ready", placement: "here", path: [], row: party }), undefined);
+		assert.notEqual(checkValue(LocateAnswer, { kind: "ready", placement: "group", path: [], row: party }), undefined);
 	});
 });
 
@@ -573,6 +578,145 @@ describe("Locate, served by the World", () => {
 	});
 
 	/**
+	 * Org > Family > Room; Kids managed by Family with no role anywhere; Ann Family's Admin (its manager), Bob an
+	 * Editor there, Leo a member of Kids with no role anywhere.
+	 */
+	async function roleless() {
+		const org = await plain(pi, "Org");
+		const family = await plain(org, "Family");
+		const room = await plain(family, "Room");
+		const ann = await person("Ann");
+		await give(family, ann.party, "admin");
+		const bob = await person("Bob", family);
+		const kids = await store.makeWorkspaceGroup({ workspace: family, name: "Kids" }, context);
+		const leo = await person("Leo");
+		await store.addToGroup({ group: kids, person: leo.id, source: { kind: "manual" } }, context);
+		const owner = (await store.machineOwner({}, context)).person;
+		const asOwner: P4Principal = { kind: "person", person: owner, name: "Owner" };
+		return { org, family, room, ann, bob, kids, leo, asOwner };
+	}
+
+	// ERNDL-1723: every group has a home where its page opens, with a role anywhere or not.
+	it("locates a group with no people row at its home as itself, for its manager, its members and the owners", async () => {
+		const { org, family, ann, kids, leo, asOwner } = await roleless();
+		const answer = await located(ann.principal, { workspace: family, group: kids });
+		assert.deepEqual(
+			answer.kind === "ready" && answer.placement === "group" && answer.row,
+			{ group: kids, name: "Kids", managedBy: { kind: "workspace", workspace: family } },
+			"a roleless group is located at its home for its manager",
+		);
+		assert.deepEqual(pathOf(answer), [`(${pi}:Root)`, `(${org}:Org)`, `${family}:Family`]);
+		const forOwner = await located(asOwner, { workspace: family, group: kids });
+		assert.equal(forOwner.kind === "ready" && forOwner.placement, "group");
+		// Leo, present nowhere: its home's path, inert all the way.
+		const forLeo = await located(leo.principal, { workspace: family, group: kids });
+		assert.equal(forLeo.kind === "ready" && forLeo.placement, "group");
+		assert.deepEqual(pathOf(forLeo), [`(${pi}:Root)`, `(${org}:Org)`, `(${family}:Family)`]);
+		assert.equal((await located({ kind: "server" }, { workspace: family, group: kids })).kind, "ready");
+		// `under` checks as everywhere: a present row of the path.
+		assert.equal((await located(ann.principal, { workspace: family, group: kids, under: family })).kind, "ready");
+		assert.deepEqual(await located(leo.principal, { workspace: family, group: kids, under: family }), REFUSED);
+	});
+
+	it("denies a roleless group away from its home, and at its home to anyone it doesn't admit as manager, member or owner", async () => {
+		const { org, family, room, ann, bob, kids } = await roleless();
+		const stranger = await person("Stranger");
+		const denied = [
+			// Away from its home: above it, below it.
+			await located(ann.principal, { workspace: org, group: kids }),
+			await located(ann.principal, { workspace: room, group: kids }),
+			// An Editor at its home: present, but neither its manager nor a member.
+			await located(bob.principal, { workspace: family, group: kids }),
+			await located(stranger.principal, { workspace: family, group: kids }),
+			await located(ann.principal, { workspace: family, group: ids.group("no-such-group") }),
+		];
+		assert.deepEqual(
+			denied,
+			Array(denied.length).fill(REFUSED),
+			"a roleless group is denied away from its home and to whom it doesn't admit",
+		);
+		// A session's agents: only where they manage it, as `Group` admits them.
+		const lab = await plain(family, "Lab");
+		const agent: Party = { kind: "agent", session: sessionOf(lab) };
+		const worker: P4Principal = { kind: "worker", session: sessionOf(lab) };
+		await give(family, agent, "editor");
+		assert.equal((await located(worker, { workspace: family, group: kids })).kind, "denied");
+		await give(family, agent, "admin");
+		const managing = await located(worker, { workspace: family, group: kids });
+		assert.equal(managing.kind === "ready" && managing.placement, "group");
+		// Its home archived: no path, denied.
+		await store.setArchived({ parent: org, workspace: family, archived: true }, context);
+		assert.deepEqual(await located(ann.principal, { workspace: family, group: kids }), REFUSED);
+	});
+
+	it("locates a group the people, a provider or a plugin manage at Pi only, for the owners and its members", async () => {
+		const { org, leo, asOwner } = await roleless();
+		const bob = await person("Bob", pi);
+		for (const managedBy of [
+			{ kind: "people" },
+			{ kind: "provider", name: "radius" },
+			{ kind: "plugin", plugin: ids.plugin("test.maker") },
+		] as const) {
+			const group = await store.makeGroup({ name: "Crew", managedBy }, context);
+			await store.addToGroup({ group, person: leo.id, source: { kind: "manual" } }, context);
+			for (const reader of [asOwner, leo.principal]) {
+				const answer = await located(reader, { workspace: pi, group });
+				assert.deepEqual(
+					answer.kind === "ready" && answer.placement === "group" && answer.row.managedBy,
+					managedBy,
+					"a group no workspace manages is located at Pi",
+				);
+				assert.deepEqual(await located(reader, { workspace: org, group }), REFUSED, managedBy.kind);
+			}
+			assert.deepEqual(await located(bob.principal, { workspace: pi, group }), REFUSED, managedBy.kind);
+		}
+	});
+
+	it("follows live at its home: `people` with a row there, `group` with a None row or none, its rename, denied once gone", async () => {
+		const { family, ann, bob, kids, leo } = await roleless();
+		const party: Party = { kind: "group", group: kids };
+		await locating(ann.principal, { workspace: family, group: kids }, async (ref, ctx) => {
+			const placed = (want: string) =>
+				until(
+					ref.located,
+					(answer) => answer.kind === "ready" && answer.placement === want,
+					within(`placed ${want}`, ctx),
+				);
+			await give(family, party, "participant");
+			const asShared = await placed("people");
+			assert.equal(asShared.kind === "ready" && asShared.placement === "people" && asShared.row.role, "participant");
+			await give(family, party, "none");
+			await placed("group");
+			await give(family, party, "editor");
+			await placed("people");
+			await store.unsetRole({ workspace: family, party }, context);
+			await placed("group");
+			await store.renameGroup({ group: kids, name: "Children" }, context);
+			await until(
+				ref.located,
+				(answer) => answer.kind === "ready" && answer.placement === "group" && answer.row.name === "Children",
+				within("renamed", ctx),
+			);
+			await store.removeGroup({ workspace: family, group: kids }, context);
+			await until(ref.state, (state) => state.kind === "failed", within("denied once removed", ctx));
+		});
+		// Its manager losing Share there, a member leaving: denied.
+		const crew = await store.makeWorkspaceGroup({ workspace: family, name: "Crew" }, context);
+		await store.addToGroup({ group: crew, person: leo.id, source: { kind: "manual" } }, context);
+		await store.addToGroup({ group: crew, person: bob.id, source: { kind: "manual" } }, context);
+		await locating(ann.principal, { workspace: family, group: crew }, async (ref, ctx) => {
+			assert.equal(ref.located.value.kind, "ready");
+			await give(family, ann.party, "editor");
+			await until(ref.state, (state) => state.kind === "failed", within("denied once no manager", ctx));
+		});
+		await locating(leo.principal, { workspace: family, group: crew }, async (ref, ctx) => {
+			assert.equal(ref.located.value.kind, "ready");
+			await store.removeFromGroup({ group: crew, person: leo.id, source: { kind: "manual" } }, context);
+			await until(ref.state, (state) => state.kind === "failed", within("denied once he left", ctx));
+		});
+	});
+
+	/**
 	 * Pat in five groups put into Pi (made by `make`, in descending key order: each judged beats the one before, the
 	 * worst order), Jo in Pi with five groups of her own; `counted` mocked once the world is built. Answers the World
 	 * and the five groups' ids.
@@ -814,5 +958,64 @@ describe("Locate of a fixed thing", () => {
 				{ principal },
 			);
 		assert.deepEqual([await fixedOf(ids.thing(fixture)), await fixedOf(plain)], [true, false]);
+	});
+});
+
+describe("a group at its home, computed over the World's caches", () => {
+	/** A counted World with Pi, Family below it managing Kids (no role anywhere), and the machine's owner. */
+	async function family(t: TestContext) {
+		const { w, engine } = await worldWithEngine(context);
+		t.after(() => w.close(context));
+		const s = await w.host.get(ThingsStore, {}, context);
+		const pi = (await s.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
+		const home = await s.makeWorkspace(
+			{ workspace: pi, kind: TestArea.name, name: "Family", input: {}, by: BY },
+			context,
+		);
+		const kids = await s.makeWorkspaceGroup({ workspace: home, name: "Kids" }, context);
+		const owner = { kind: "person", person: (await s.machineOwner({}, context)).person } as const;
+		return { s, engine, pi, home, kids, owner };
+	}
+
+	/** `group` located from `workspace` for `asker`, computed now. */
+	const at = (engine: Engine, workspace: WorkspaceId, group: GroupId, asker: Caller) =>
+		locatedOf(engine.listReads(), { ...NOT_ASKED, workspace, group, asker }).value;
+
+	// Astra, ERNDL-1723 round 1 (must 1): the empty workspace marker has no line.
+	it("denies a group asked at the empty workspace marker, and places it at Pi's own id", async (t) => {
+		const { s, engine, pi } = await family(t);
+		const crew = await s.makeGroup({ name: "Crew", managedBy: { kind: "people" } }, context);
+		const server: Caller = { kind: "server" };
+		assert.deepEqual(at(engine, PI_WORKSPACE, crew, server), { kind: "denied" }, "no home at the empty marker");
+		const placed = at(engine, pi, crew, server);
+		assert.equal(placed.kind === "ready" && placed.placement, "group");
+	});
+
+	// Astra, ERNDL-1723 round 1 (should 5): the asker and the path are read once.
+	it("reads its asker once and makes one path row per workspace on the path", async (t) => {
+		const { s, engine, pi, owner } = await family(t);
+		const crew = await s.makeGroup({ name: "Crew", managedBy: { kind: "people" } }, context);
+		const who = t.mock.method(engine.rules, "who");
+		const present = t.mock.method(engine.rules, "presentAt");
+		assert.equal(at(engine, pi, crew, owner).kind, "ready");
+		assert.deepEqual({ who: who.mock.callCount(), rows: present.mock.callCount() }, { who: 1, rows: 1 });
+	});
+
+	// Astra, ERNDL-1723 round 1 (must 2): Share says a group's page opens where Locate places it.
+	it("Share's row of a group opens where Locate places it at its home: a role on a thing, a None row here", async (t) => {
+		const { s, engine, home, kids, owner } = await family(t);
+		const journal = await s.make({ workspace: home, kind: Board.name, name: "Journal", input: {}, by: BY }, context);
+		const party: Party = { kind: "group", group: kids };
+		await s.setRole({ workspace: home, thing: journal, party, role: "viewer", source: BY, by: BY }, context);
+		const opens = () =>
+			shareList(engine.listReads(), home, owner, journal).rows.find((row) => row.partyKey === partyKey(party))
+				?.opens;
+		const located = at(engine, home, kids, owner);
+		assert.equal(located.kind === "ready" && located.placement, "group");
+		assert.equal(opens(), true, "a group's Share row opens where Locate places it");
+		// Its own None row at its home: Locate places it at its home all the same.
+		await s.setRole({ workspace: home, party, role: "none", source: BY, by: BY }, context);
+		assert.equal(at(engine, home, kids, owner).kind, "ready");
+		assert.equal(opens(), true, "a group with a None row at its home opens there");
 	});
 });

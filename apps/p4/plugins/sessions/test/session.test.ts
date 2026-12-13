@@ -35,14 +35,20 @@ import {
 import { type MachineId, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
-import { callerKey, OneThing } from "@earendil-works/p4/v1/server";
+import { callerKey, OneThing, Things } from "@earendil-works/p4/v1/server";
 import { MachineHosts } from "@earendil-works/p4/v1/server/environments";
-import { ids, testModelProvider } from "@earendil-works/p4/v1/testing";
-import { BY, refused } from "../../../test/things/kind-server.ts";
-import { TestArea } from "../../../test/things/kinds.ts";
-import { eventually, within } from "../../../test/until.ts";
-import { TestBox } from "../../environments/test/test-machine.ts";
-import notesServer from "../../notes/server.ts";
+import {
+	builtInPlugin,
+	ids,
+	Place,
+	pluginFacet,
+	refused,
+	testModelProvider,
+	within,
+} from "@earendil-works/p4/v1/testing";
+import { TestBox } from "../../../test/test-machine.ts";
+import { BY } from "../../../test/things/kind-server.ts";
+import { eventually } from "../../../test/until.ts";
 import {
 	FIRST_DEFAULTS,
 	type SessionDefaults,
@@ -57,8 +63,8 @@ import {
 	onWorkspace,
 	type SessionsServer,
 	sessionsServer,
-	WITH_MACHINES,
-	WITH_MODELS,
+	withMachines,
+	withModels,
 	workspaceMethods,
 } from "./sessions.ts";
 
@@ -81,7 +87,11 @@ const UNREACHABLE_DEVICE: PluginFacet<P4Principal> = {
 };
 
 beforeEach(async () => {
-	s = await sessionsServer(context, [...WITH_MACHINES, ...WITH_MODELS, { name: "pi.notes", facet: notesServer }]);
+	s = await sessionsServer(context, [
+		...(await withMachines(context)),
+		...(await withModels(context)),
+		await pluginFacet(builtInPlugin("notes"), "server", context),
+	]);
 });
 
 afterEach(() => s.close());
@@ -98,14 +108,20 @@ async function piDefaults(defaults: SessionDefaults): Promise<SessionDefaultsId>
 
 /** Makes workspace `name` below `parent`, as server code; its id. */
 const plainIn = (parent: WorkspaceId, name: string) =>
-	s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
+	s.n.things.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, context);
 
 /** Workspace `workspace`'s line in the World's table. */
 const lineOf = (workspace: WorkspaceId) => s.n.world.rows("workspaces").find((row) => row.workspace === workspace);
 
 /** The ticks `caller`'s answer on `thing` at `workspace` carries, with what they give, sorted (none: not let in). */
 const ticksOn = async (workspace: WorkspaceId, thing: ThingId, caller: P4Principal) =>
-	[...((await s.n.things.answerOf({ workspace, thing, callerKey: callerKey(caller) }, context))?.ticks ?? [])].sort();
+	s.n.host.root(async (ctx) => {
+		const answer = await (await ctx.get(Things, {})).answerOf(
+			{ workspace, thing, callerKey: callerKey(caller) },
+			ctx,
+		);
+		return [...(answer?.ticks ?? [])].sort();
+	}, context);
 
 /** Session `session`'s agent thing's row. */
 async function rowOf(session: SessionId) {
@@ -177,7 +193,7 @@ describe("making a session", () => {
 		const pis = await piDefaults({ model: far, location: null, shared: true, opensWith: null });
 		assert.deepEqual((await rowOf(await s.session("In Pi")))?.model, far);
 		const plain = (parent: WorkspaceId, name: string) =>
-			s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
+			s.n.things.makeWorkspace({ kind: Place.name, workspace: parent, name, input: {}, by: BY }, context);
 		const project = await plain(s.n.pi, "Project");
 		const defaults = { model: near, location: null, shared: true, opensWith: null };
 		const projects = await s.n.things.make(
@@ -390,7 +406,11 @@ describe("where a session starts (R41)", () => {
 	});
 	it("This device's home not reached (its connect failed): the make is refused, never a session nowhere", async () => {
 		await s.close();
-		s = await sessionsServer(context, [UNREACHABLE_DEVICE, ...WITH_MACHINES, ...WITH_MODELS]);
+		s = await sessionsServer(context, [
+			UNREACHABLE_DEVICE,
+			...(await withMachines(context)),
+			...(await withModels(context)),
+		]);
 		const { byAnn } = await machines();
 		await assert.rejects(byAnn("Home", {}), /This device can't be reached/, "the make refused");
 		assert.deepEqual(

@@ -169,6 +169,7 @@ const MarkdownSettingsSchema = Type.Object({
 			default: SETTINGS_DEFAULTS.markdown.mermaid,
 		}),
 	),
+	showLinkUrls: Type.Optional(Type.Boolean({ default: SETTINGS_DEFAULTS.markdown.showLinkUrls })),
 });
 
 const WarningSettingsSchema = Type.Object({

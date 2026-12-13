@@ -13,6 +13,7 @@ import {
 	obj,
 	oneOf,
 	opt,
+	PersonId,
 	queries,
 	type Static,
 	str,
@@ -20,12 +21,23 @@ import {
 	unknown,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ModelId, ModelInfo, ProviderId, ProviderRows, ProviderTypeId, RequestAuth, SignInMethod } from "./contract.ts";
+import { AttemptId, FlowName } from "@earendil-works/p4/v1/auth";
+import {
+	LoginSource,
+	ModelId,
+	ModelInfo,
+	ProviderId,
+	ProviderRows,
+	ProviderTypeId,
+	RequestAuth,
+	SignInMethod,
+} from "./contract.ts";
 import { providersPlugin } from "./plugin.ts";
 
 /**
  * A model provider as its many holders read it: its thing, its pi-ai provider, how it signed in, whether its last
- * refresh worked, and the ids of its account's models (`null`: all of its provider's). Never the credential.
+ * refresh worked, the ids of its account's models (`null`: all of its provider's), and where its credential comes from.
+ * Never the credential.
  */
 export const ModelProviderRow = obj({
 	provider: ProviderId,
@@ -33,6 +45,7 @@ export const ModelProviderRow = obj({
 	method: SignInMethod,
 	status: oneOf("signedIn", "signInAgain"),
 	models: union([arr(ModelId), nul()]),
+	source: LoginSource,
 });
 
 /** A model provider as its many holders read it (see `ModelProviderRow`). */
@@ -54,27 +67,48 @@ export const ProviderChange = obj({
 /** A conditional provider metadata update (see `ProviderChange`). */
 export type ProviderChange = Static<typeof ProviderChange>;
 
+/** A person's finished, unbound sign-in of the provider kind's flow. */
+const ProviderSignInInput = obj({
+	provider: ProviderId,
+	providerType: ProviderTypeId,
+	person: PersonId,
+	attempt: AttemptId,
+	flow: FlowName,
+});
+
+/** The attempt a Provider Make or Manage operation gives the store. */
+export type ProviderSignIn = Static<typeof ProviderSignInInput>;
+
 /**
  * Every model provider of a built-in kind, keyed by its thing's id: its Secrets token, its account's model
  * ids, and its request auth, refreshed here and only here. Server code of this plugin only: it checks
  * no caller (the things layer admits them).
  */
 export const ModelProviderStore = providersPlugin.local("model-providers", {
-	version: 4,
+	// 5: a row's `source`, the variables not followed; 6: `create` and `replace` take a finished sign-in's attempt.
+	version: 6,
 	params: {},
 	members: {
+		/** The variables whose changes are not picked up now (`EnvLogins.notFollowed`), in memory only. */
+		notFollowed: arr(str()),
 		/** Model provider `provider`'s row, without its Secrets token. */
 		rows: queries(ModelProviderRow, { one: obj({ provider: ProviderId }) }),
-		/** Stores a new model provider's credential in Pi's fixed file vault. */
-		create: method(obj({ provider: ProviderId, providerType: ProviderTypeId, credential: unknown() })),
-		/** Selects a new secret of the same provider (a sign-in again; another account allowed). */
-		replace: method(obj({ provider: ProviderId, providerType: ProviderTypeId, credential: unknown() })),
+		/** Selects the maker's finished sign-in for a new model provider. */
+		create: method(ProviderSignInInput),
+		/** Selects a finished sign-in of the same provider type, replacing the old secret and its source. */
+		replace: method(ProviderSignInInput),
 		/** Removes a model provider's row. Safe to repeat. */
 		remove: method(obj({ provider: ProviderId })),
 		/** One request's auth for model provider `provider`, refreshed here when it expired (one refresh at a time). */
 		authorize: method(obj({ provider: ProviderId }), RequestAuth),
 		/** Changes metadata only while the row selects `expectedToken`; answers whether it did. */
 		settle: method(obj({ provider: ProviderId, expectedToken: str(), change: ProviderChange }), bool()),
+		/** The environment variables model providers follow (`EnvLogins.variables`). */
+		variables: method(obj({}), arr(str())),
+		/** Variable `variable` now holds `key`: the logins following it take it (`EnvLogins.keyChanged`). */
+		keyChanged: method(obj({ variable: str(), key: str({ min: 1 }) }), bool()),
+		/** Sets the variables whose changes are not picked up now (`EnvLogins.notFollowed`). */
+		setNotFollowed: method(obj({ variables: arr(str()) })),
 		/** This Pi's device id, made at its first use (an OAuth sign-in that sends one). */
 		device: method(obj({}), DeviceId),
 	},
