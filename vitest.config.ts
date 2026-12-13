@@ -43,7 +43,11 @@ export default defineConfig({
 		// Chord's and Durable's Node tests fork processes and run esbuild on every core: a worker per core leaves them
 		// little room on a machine busy with other work. On 18 cores with a load of 15 from other processes, Chord's
 		// suite alone took 522 s with timeouts at 17 workers and 251 s at 8; this whole run 117 s at 13, 107 s at 17.
-		maxWorkers: Math.max(2, Math.round(availableParallelism() * 0.75)),
+		// PI_TEST_MAX_WORKERS bounds the pool on machines that run model servers beside the suite: at full parallelism
+		// the heaviest fork and jiti tests starve past their timeout while every package-level run stays green.
+		maxWorkers: process.env.PI_TEST_MAX_WORKERS
+			? Number(process.env.PI_TEST_MAX_WORKERS)
+			: Math.max(2, Math.round(availableParallelism() * 0.75)),
 		projects: [
 			"packages/agent",
 			"packages/ai",
