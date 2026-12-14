@@ -600,6 +600,9 @@ function buildSessionOptions(
 	if (parsed.updateSystemPrompt || parsed.systemPrompt !== undefined || (parsed.appendSystemPrompt?.length ?? 0) > 0) {
 		options.restoreSystemPrompt = false;
 	}
+	if (parsed.noModelSection) {
+		options.noModelSection = true;
+	}
 
 	return { options, cliThinkingFromModel, diagnostics };
 }
@@ -940,6 +943,7 @@ export async function main(cliArgs: string[], options?: MainOptions) {
 			tools: sessionOptions.tools,
 			excludeTools: sessionOptions.excludeTools,
 			noTools: sessionOptions.noTools,
+			noModelSection: sessionOptions.noModelSection,
 			customTools: sessionOptions.customTools,
 			restoreSystemPrompt: sessionOptions.restoreSystemPrompt,
 		});

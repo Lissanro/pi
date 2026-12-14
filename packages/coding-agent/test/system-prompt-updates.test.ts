@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
@@ -23,6 +23,25 @@ import {
 } from "../src/core/system-prompt.ts";
 import type { ExtensionFactory } from "../src/index.ts";
 import { createHarness } from "./suite/harness.ts";
+
+/** Rewrite every entry of a session JSONL file in place, as an older binary would have saved it. */
+function rewriteSessionFile(
+	file: string,
+	transform: (entry: {
+		type: string;
+		message?: { role: string; sections?: Record<string, string>; toolsAdded?: unknown };
+		sections?: Record<string, string>;
+		systemPrompt?: string;
+		options?: { model?: { modelSection?: string | false } };
+	}) => unknown,
+): void {
+	const lines = readFileSync(file, "utf8")
+		.split("\n")
+		.filter((line) => line.trim().length > 0)
+		.map((line) => JSON.stringify(transform(JSON.parse(line))))
+		.join("\n");
+	writeFileSync(file, `${lines}\n`);
+}
 
 describe("system prompt updates", () => {
 	test("declares the prompt and tools once and reuses them across resume", async () => {
@@ -72,16 +91,14 @@ describe("system prompt updates", () => {
 			await harness.session.prompt("one");
 			const head = requests[0]?.messages[0];
 			if (head?.role !== "system") throw new Error("expected system message");
-			expect(head.sections?.model).toBe(
-				`<model>\nYou are powered by the model One (id: faux-1, provider: ${provider}).\n</model>`,
-			);
+			expect(head.sections?.model).toBe(`<model>\nRunning model One (id: faux-1, provider: ${provider}).\n</model>`);
 
 			await harness.session.setModel(harness.getModel("faux-2")!);
-			expect(harness.session.systemPrompt).toContain("You are powered by the model Two (id: faux-2");
+			expect(harness.session.systemPrompt).toContain("Running model Two (id: faux-2");
 			await harness.session.prompt("two");
 			const update = requests[1]?.messages.filter((message) => message.role === "system").at(-1);
 			expect(update?.sections).toEqual({
-				model: `<model>\nYou are powered by the model Two (id: faux-2, provider: ${provider}).\n</model>`,
+				model: `<model>\nRunning model Two (id: faux-2, provider: ${provider}).\n</model>`,
 			});
 			expect(getCurrentSystemPrompt(harness.session.messages)).toBe(harness.session.systemPrompt);
 		} finally {
@@ -119,7 +136,7 @@ describe("system prompt updates", () => {
 			]);
 			await harness.session.setModel(harness.getModel("faux-2")!);
 			await harness.session.prompt("which model?");
-			const named = "You are powered by the model Two (id: faux-2";
+			const named = "Running model Two (id: faux-2";
 			expect(seen[0]?.prompt).toContain(named);
 			expect(seen[0]?.options).toBe("faux-2");
 			expect(seen[0]?.ctx).toContain(named);
@@ -417,6 +434,213 @@ describe("system prompt updates", () => {
 			expect(second.sessionManager.getSavedSystemPrompt()?.systemPrompt).toContain("Use sample V1.");
 			expect(second.sessionManager.getSavedSystemPrompt()?.systemPrompt).not.toContain("Use sample V2.");
 			second.cleanup();
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("resume keeps the saved prompt's model-section state, including its absence", async () => {
+		// A session saved by a binary that rendered no model section: neither the transcript's
+		// system message nor the persisted snapshot carries one, and the resumed session must
+		// keep it that way - the section sits at the prompt's end, so injecting one invalidates
+		// every cached token after it.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-absence-"));
+		try {
+			const first = await createHarness({ sessionManager: SessionManager.create(dir, join(dir, "sessions")) });
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			expect(first.session.systemPrompt).toContain("<model>");
+			first.cleanup();
+
+			// Age the save to a pre-model-section binary: drop the section from the system
+			// message, the snapshot's sections, its captured options, and the snapshot text.
+			rewriteSessionFile(sessionFile, (entry) => {
+				if (entry.type === "message" && entry.message?.role === "system" && entry.message.sections) {
+					const { model: _model, ...sections } = entry.message.sections;
+					entry.message.sections = sections;
+				}
+				if (entry.type === "system_prompt" && entry.sections && entry.options?.model) {
+					const { model: _sectionModel, ...sections } = entry.sections;
+					entry.sections = sections;
+					entry.systemPrompt = entry.systemPrompt?.replace(/\n*<model>[\s\S]*?<\/model>/, "");
+					entry.options.model.modelSection = false;
+				}
+				return entry;
+			});
+
+			const second = await createHarness({ sessionManager: SessionManager.open(sessionFile) });
+			try {
+				const requests: TranscriptContext[] = [];
+				second.setResponses([
+					(providerContext) => {
+						requests.push(providerContext);
+						return fauxAssistantMessage("second");
+					},
+				]);
+				await second.session.prompt("two");
+				// The replayed system messages still resolve to a prompt without a model section:
+				// none was injected on resume. (A resume also carries the tool-declaration system
+				// message the loop inserts for replay; the merged view is what the model sees.)
+				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBeUndefined();
+				expect(second.session.systemPrompt).not.toContain("<model>");
+				// The snapshot was not rewritten with a model section either.
+				expect(second.sessionManager.getSavedSystemPrompt()?.sections?.model).toBeUndefined();
+			} finally {
+				second.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("resume pins the saved model section text verbatim", async () => {
+		// A session saved by a binary whose model section rendered differently: while the model
+		// identity (verifyModel) is unchanged, the saved text is the truth the resumed session
+		// reproduces - renderer changes and models.json overrides for new sessions never
+		// rewrite existing session caches.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-pin-"));
+		try {
+			const first = await createHarness({ sessionManager: SessionManager.create(dir, join(dir, "sessions")) });
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			const legacySection = "<model>\nYou are powered by the model One (id: faux-1).\n</model>";
+			first.cleanup();
+
+			// Age the save to a binary that spelled the section differently.
+			rewriteSessionFile(sessionFile, (entry) => {
+				if (entry.type === "message" && entry.message?.role === "system" && entry.message.sections) {
+					entry.message.sections.model = legacySection;
+				}
+				if (entry.type === "system_prompt" && entry.sections && entry.systemPrompt && entry.options?.model) {
+					entry.sections.model = legacySection;
+					entry.systemPrompt = entry.systemPrompt.replace(/<model>[\s\S]*?<\/model>/, legacySection);
+					entry.options.model.modelSection = "You are powered by the model One (id: faux-1).";
+				}
+				return entry;
+			});
+
+			const second = await createHarness({ sessionManager: SessionManager.open(sessionFile) });
+			try {
+				const requests: TranscriptContext[] = [];
+				second.setResponses([
+					(providerContext) => {
+						requests.push(providerContext);
+						return fauxAssistantMessage("second");
+					},
+				]);
+				await second.session.prompt("two");
+				// The saved text survives byte-identical; the renderer never re-spells it.
+				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBe(legacySection);
+				expect(second.session.systemPrompt).toContain("You are powered by the model One (id: faux-1)");
+				expect(second.sessionManager.getSavedSystemPrompt()?.sections?.model).toBe(legacySection);
+			} finally {
+				second.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("resume of a session without captured prompt inputs does not inject the model section", async () => {
+		// A session saved by a binary that captured no prompt inputs at all rebuilds from live
+		// state on resume - but the model section stays whatever the saved prompt carried. The
+		// reported regression: restarting such a session injected the section at the prompt's
+		// end and invalidated the whole prefill cache.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-no-options-"));
+		try {
+			const first = await createHarness({ sessionManager: SessionManager.create(dir, join(dir, "sessions")) });
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			first.cleanup();
+
+			// Age the save to the pre-capture shape: no sections, no options on the snapshot.
+			rewriteSessionFile(sessionFile, (entry) => {
+				if (entry.type === "system_prompt") {
+					delete entry.sections;
+					delete entry.options;
+					entry.systemPrompt = entry.systemPrompt?.replace(/\n*<model>[\s\S]*?<\/model>/, "");
+				}
+				if (entry.type === "message" && entry.message?.role === "system" && entry.message.sections) {
+					const { model: _model, ...sections } = entry.message.sections;
+					entry.message.sections = sections;
+				}
+				return entry;
+			});
+
+			const second = await createHarness({ sessionManager: SessionManager.open(sessionFile) });
+			try {
+				const requests: TranscriptContext[] = [];
+				second.setResponses([
+					(providerContext) => {
+						requests.push(providerContext);
+						return fauxAssistantMessage("second");
+					},
+				]);
+				await second.session.prompt("two");
+				// The rebuilt prompt keeps the saved prompt's section state: no model section,
+				// in the request, in the live prompt, and in whatever was re-persisted.
+				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBeUndefined();
+				expect(second.session.systemPrompt).not.toContain("<model>");
+				expect(second.sessionManager.getSavedSystemPrompt()?.systemPrompt).not.toContain("<model>");
+			} finally {
+				second.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("resume re-renders the model section when the model identity changed", async () => {
+		// The pin is keyed by verifyModel: a section rendered for one server-side identity
+		// updates when models.json now describes a different one - that model's cache is cold
+		// anyway, so re-rendering is free and keeps the prompt truthful.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-identity-"));
+		try {
+			const first = await createHarness({ sessionManager: SessionManager.create(dir, join(dir, "sessions")) });
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			const { provider } = first.getModel("faux-1")!;
+			first.cleanup();
+
+			// Age the save to a binary that rendered for a since-retired identity.
+			rewriteSessionFile(sessionFile, (entry) => {
+				if (entry.type === "message" && entry.message?.role === "system" && entry.message.sections) {
+					entry.message.sections.model = "<model>\nRunning model Retired-Load (id: faux-1).\n</model>";
+				}
+				if (entry.type === "system_prompt" && entry.sections && entry.systemPrompt && entry.options?.model) {
+					entry.sections.model = "<model>\nRunning model Retired-Load (id: faux-1).\n</model>";
+					entry.systemPrompt = entry.systemPrompt.replace(
+						/<model>[\s\S]*?<\/model>/,
+						"<model>\nRunning model Retired-Load (id: faux-1).\n</model>",
+					);
+					entry.options.model.verifyModel = "retired-load-v7";
+					entry.options.model.modelSection = "Running model Retired-Load (id: faux-1).";
+				}
+				return entry;
+			});
+
+			const second = await createHarness({ sessionManager: SessionManager.open(sessionFile) });
+			try {
+				const requests: TranscriptContext[] = [];
+				second.setResponses([
+					(providerContext) => {
+						requests.push(providerContext);
+						return fauxAssistantMessage("second");
+					},
+				]);
+				await second.session.prompt("two");
+				// The current rendering replaces the retired identity's text.
+				const expected = `<model>\nRunning model Faux Model (id: faux-1, provider: ${provider}).\n</model>`;
+				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBe(expected);
+				expect(second.session.systemPrompt).toContain("Running model Faux Model (id: faux-1");
+				expect(second.session.systemPrompt).not.toContain("Retired-Load");
+			} finally {
+				second.cleanup();
+			}
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

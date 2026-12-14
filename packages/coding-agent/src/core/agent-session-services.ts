@@ -64,6 +64,8 @@ export interface CreateAgentSessionFromServicesOptions {
 	customTools?: ToolDefinition[];
 	/** Restore the saved system prompt on resume. Default: true. */
 	restoreSystemPrompt?: boolean;
+	/** `--no-model-section`: render no model section in the system prompt. */
+	noModelSection?: boolean;
 }
 
 /**
@@ -238,5 +240,6 @@ export async function createAgentSessionFromServices(
 		customTools: options.customTools,
 		sessionStartEvent: options.sessionStartEvent,
 		restoreSystemPrompt: options.restoreSystemPrompt,
+		noModelSection: options.noModelSection,
 	});
 }

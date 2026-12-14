@@ -175,6 +175,7 @@ import {
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
+	renderModel,
 	type SystemPromptModel,
 	type SystemPromptSections,
 } from "./system-prompt.ts";
@@ -416,6 +417,11 @@ export interface AgentSessionConfig {
 	 * to force a rebuild and resave (e.g. via /update or --update-system-prompt).
 	 */
 	restoreSystemPrompt?: boolean;
+	/**
+	 * `--no-model-section`: render no model section in the system prompt, overriding the
+	 * models.json `modelSection` field and the section a restored session pins.
+	 */
+	noModelSection?: boolean;
 }
 
 export interface ExtensionBindings {
@@ -739,6 +745,15 @@ export class AgentSession {
 	private _customSystemPromptOverride?: string;
 	/** Whether the saved system prompt should be restored on the next base-prompt commit. */
 	private _restoreSystemPrompt = true;
+	/** `--no-model-section`: render no model section, overriding models.json and the restored pin. */
+	private _noModelSection: boolean;
+	/** The restored session's pinned model section: the saved prompt's section text or its absence. */
+	private _pinnedPromptModel?: SystemPromptModel;
+	/** The live view handed to extensions, regenerated when the base options are replaced. */
+	private _livePromptOptions?: {
+		source: NormalizedBuildSystemPromptOptions;
+		view: NormalizedBuildSystemPromptOptions;
+	};
 	/** Last persisted system prompt, to avoid duplicate session entries. */
 	private _lastPersistedSystemPrompt?: string;
 	/** Effective skill set used for the prompt and runtime, restored on resume. */
@@ -775,6 +790,7 @@ export class AgentSession {
 		this._baseToolsOverride = config.baseToolsOverride;
 		this._sessionStartEvent = config.sessionStartEvent ?? { type: "session_start", reason: "startup" };
 		this._restoreSystemPrompt = config.restoreSystemPrompt ?? true;
+		this._noModelSection = config.noModelSection ?? false;
 
 		// Always subscribe to agent events for internal handling
 		// (session persistence, extensions, auto-compaction, retry logic)
@@ -1897,26 +1913,64 @@ export class AgentSession {
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
 	get systemPrompt(): string {
-		return buildSystemPrompt({
-			...(this._runSystemPromptOptions ?? this._baseSystemPromptOptions),
-			model: this._promptModel(),
-		});
+		return buildSystemPrompt(this._runSystemPromptOptions ?? this._baseSystemPromptOptions);
 	}
 
 	/** The model section's identity: always the model the next request goes to. */
 	private _promptModel(): SystemPromptModel {
 		const { id, name, provider } = this.agent.state.model;
-		return { id, name, provider };
+		const entry = this._modelRuntime.modelsJsonPromptFields(provider, id);
+		return {
+			id,
+			name,
+			provider,
+			verifyModel: entry?.verifyModel,
+			modelSection: this._noModelSection ? false : entry?.modelSection,
+		};
 	}
 
 	/**
-	 * The live base prompt options, set to name the model the next request goes to. A model switch does not rebuild
-	 * them, so `before_agent_start` and `getSystemPromptOptions()` would otherwise show the model of the last rebuild,
-	 * and a prompt an extension builds from them would send it.
+	 * The live base prompt options for extension views, with the model section naming the model the next request
+	 * goes to. A stable per-generation view: the same object every call while the base options live, so extension
+	 * mutations persist as before, but the base options themselves stay frozen - the model section sits at the
+	 * prompt's end, so re-rendering it into the base would invalidate every cached token after it on later rebuilds.
 	 */
 	private _currentBaseSystemPromptOptions(): NormalizedBuildSystemPromptOptions {
-		this._baseSystemPromptOptions.model = this._promptModel();
-		return this._baseSystemPromptOptions;
+		let live = this._livePromptOptions;
+		if (!live || live.source !== this._baseSystemPromptOptions) {
+			live = { source: this._baseSystemPromptOptions, view: { ...this._baseSystemPromptOptions } };
+			this._livePromptOptions = live;
+		}
+		live.view.model = this._promptModel();
+		return live.view;
+	}
+
+	/**
+	 * Re-render the model section for an explicit model switch: the switched-to model has no warm cache on its
+	 * server, so the patch costs nothing, and the prompt stays truthful about what will answer. A restored pin
+	 * moves with the switch: a saved absence stays absent, a saved section re-renders for the new model and the
+	 * pin's identity follows, so later rebuilds reproduce exactly what the switched-to prompt carries.
+	 */
+	private _refreshPromptModelOptions(): void {
+		const model = this._promptModel();
+		const pinned = this._pinnedPromptModel;
+		if (pinned) {
+			if (pinned.modelSection === false) {
+				model.modelSection = false;
+			} else {
+				// modelSection is a template or unset here, so the render always yields content.
+				model.modelSection = renderModel(model) as string;
+			}
+			pinned.id = model.id;
+			pinned.name = model.name;
+			pinned.provider = model.provider;
+			pinned.verifyModel = model.verifyModel;
+			pinned.modelSection = model.modelSection;
+		} else {
+			this._baseSystemPromptOptions.model = model;
+		}
+		if (pinned) this._baseSystemPromptOptions.model = pinned;
+		if (this._runSystemPromptOptions) this._runSystemPromptOptions.model = this._baseSystemPromptOptions.model;
 	}
 
 	/** Current retry attempt (0 if not retrying) */
@@ -3386,7 +3440,9 @@ export class AgentSession {
 			appendSystemPrompt,
 			selectedTools: validToolNames,
 			hiddenTools: [...this._hiddenDeclarations],
-			model: this._promptModel(),
+			// A restored session rebuilds with its pinned model section (captured.model carries
+			// the saved section text or its absence); only a fresh session renders dynamically.
+			model: captured ? captured.model : (this._pinnedPromptModel ?? this._promptModel()),
 			toolSnippets: captured ? this._mergeCapturedInputs(captured.toolSnippets, liveSnippets) : liveSnippets,
 			toolGuidelines: captured ? this._mergeCapturedInputs(captured.toolGuidelines, liveGuidelines) : liveGuidelines,
 		});
@@ -3410,8 +3466,12 @@ export class AgentSession {
 		options.selectedTools = this._applyToolLoadout(options.selectedTools).map((tool) => tool.name);
 		// The tool list and rules must match the declarations the request carries.
 		options.hiddenTools = [...this._hiddenDeclarations];
-		// The model may have changed since the options were built (setModel, cycleModel, extensions).
-		options.model = this._promptModel();
+		// The model option is deliberately NOT refreshed here: it carries the model the prompt was
+		// built with, and the model section sits at the prompt's end, so re-rendering it per turn
+		// invalidates every cached token after it. Explicit switches re-render via setModel.
+		// Callers may pass live views (extension events name the model the request goes to); the
+		// provider-facing rendering always takes the frozen base option, pin included.
+		options.model = this._baseSystemPromptOptions.model;
 		const sections = diffSystemPromptSections(
 			getCurrentSystemMessage(messages)?.sections ?? {},
 			buildSystemPromptSections(options),
@@ -3571,14 +3631,47 @@ export class AgentSession {
 				this._baseSystemPrompt = saved.systemPrompt;
 				this._setAgentSystemPrompt(this._systemPromptOverride ?? this._baseSystemPrompt, saved.sections);
 				this._effectiveSkills = saved.skills !== undefined ? saved.skills : this._resourceLoader.getSkills().skills;
+				// The model section is keyed by the model identity (verifyModel): the
+				// section sits at the prompt's end, so any change to it invalidates the
+				// whole cache after it. A saved section freezes verbatim while the
+				// identity matches - renderer changes and models.json overrides for new
+				// sessions never rewrite existing session caches. When the recorded
+				// identity differs from the current models.json entry, the server-side
+				// model changed and its cache is cold anyway: the section re-renders.
+				// A saved prompt without the section never gains one - only the manual
+				// system prompt update re-renders.
+				const savedModelSection = saved.sections?.model;
+				const currentModel = this._promptModel();
+				const savedModel = saved.options?.model;
+				let pinnedModel: SystemPromptModel;
+				if (savedModelSection === undefined) {
+					pinnedModel = { ...(savedModel ?? currentModel), modelSection: false };
+				} else if (savedModel !== undefined && savedModel.verifyModel !== currentModel.verifyModel) {
+					// currentModel.modelSection is the models.json template or unset, so the render always yields content.
+					pinnedModel = { ...currentModel, modelSection: renderModel(currentModel) as string };
+				} else {
+					pinnedModel = {
+						...(savedModel ?? currentModel),
+						modelSection: savedModelSection.replace(/^<model>\n/, "").replace(/\n<\/model>$/, ""),
+					};
+				}
+				if (this._noModelSection) pinnedModel.modelSection = false;
+				this._pinnedPromptModel = pinnedModel;
 				if (saved.options) {
 					// The snapshot's sections were built from exactly these inputs, so
 					// later rebuilds reproduce them and nothing drifts until an explicit
-					// reload. Old sessions carry no options; their rebuilds use live
-					// state and may patch prompt changes as before.
-					this._restoredPromptInputs = saved.options;
-					this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions(saved.options);
+					// reload. Sessions without captured inputs rebuild from live state
+					// and may still patch on-disk drift as before - but never the model
+					// section, which stays pinned.
+					const restoredInputs = { ...saved.options, model: pinnedModel };
+					this._restoredPromptInputs = restoredInputs;
+					this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions(restoredInputs);
 					this._hiddenDeclarations = new Set(this._baseSystemPromptOptions.hiddenTools);
+				} else {
+					this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({
+						...this._baseSystemPromptOptions,
+						model: pinnedModel,
+					});
 				}
 				return;
 			}
@@ -3641,8 +3734,9 @@ export class AgentSession {
 			this._effectiveSkills = undefined;
 		}
 		// An explicit reload deliberately refreshes from disk; the prompt built
-		// here becomes the new baseline once persisted.
+		// here becomes the new baseline once persisted, rendered dynamically.
 		this._restoredPromptInputs = undefined;
+		this._pinnedPromptModel = undefined;
 		this._commitBaseSystemPrompt(this._rebuildSystemPrompt(this.getActiveToolNames()), true);
 	}
 
@@ -4672,6 +4766,7 @@ export class AgentSession {
 		const previousModel = this.model;
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
+		this._refreshPromptModelOptions();
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -4735,6 +4830,7 @@ export class AgentSession {
 
 		// Apply model
 		this.agent.state.model = next.model;
+		this._refreshPromptModelOptions();
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
@@ -4766,6 +4862,7 @@ export class AgentSession {
 
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
+		this._refreshPromptModelOptions();
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);

@@ -28,6 +28,7 @@ export interface Args {
 	mode?: Mode;
 	name?: string;
 	noSession?: boolean;
+	noModelSection?: boolean;
 	session?: string;
 	sessionId?: string;
 	fork?: string;
@@ -99,6 +100,7 @@ const RESUME_FLAGS = new Set([
 	"--skill",
 	"--no-skills",
 	"-ns",
+	"--no-model-section",
 	"--prompt-template",
 	"--no-prompt-templates",
 	"-np",
@@ -184,6 +186,8 @@ export function parseArgs(args: string[]): Args {
 			}
 		} else if (arg === "--no-session") {
 			result.noSession = true;
+		} else if (arg === "--no-model-section") {
+			result.noModelSection = true;
 		} else if (arg === "--session" && i + 1 < args.length) {
 			result.session = args[++i];
 		} else if (arg === "--session-id" && i + 1 < args.length) {
@@ -374,6 +378,7 @@ ${chalk.bold("Options:")}
   --session-dir <dir>            Directory for session storage and lookup (overrides ${ENV_SESSION_DIR} and the sessionDir setting)
   --agent-dir <dir>              Config directory for settings, auth, and resources (overrides ${ENV_AGENT_DIR})
   --no-session                   Don't save session (ephemeral)
+  --no-model-section             Render no model section in the system prompt
   --name, -n <name>              Set session display name
   --models <patterns>            Comma-separated model patterns for Ctrl+P cycling
                                  Supports globs (anthropic/*, *sonnet*) and fuzzy matching

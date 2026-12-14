@@ -158,6 +158,19 @@
                     "minLength": 1,
                     "description": "llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification."
                   },
+                  "modelSection": {
+                    "anyOf": [
+                      {
+                        "type": "boolean",
+                        "const": false
+                      },
+                      {
+                        "type": "string",
+                        "minLength": 1
+                      }
+                    ],
+                    "description": "Rendering of the system prompt's model section for this model: false omits the section; a string replaces the default text with {name}, {id}, {provider}, and {verifyModel} substituted. Default: a neutral line naming the model, preferring verifyModel when set."
+                  },
                   "samplingParams": {
                     "type": "object",
                     "patternProperties": {
@@ -362,6 +375,19 @@
                       "type": "string",
                       "minLength": 1,
                       "description": "llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification."
+                    },
+                    "modelSection": {
+                      "anyOf": [
+                        {
+                          "type": "boolean",
+                          "const": false
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      ],
+                      "description": "Rendering of the system prompt's model section for this model: false omits the section; a string replaces the default text with {name}, {id}, {provider}, and {verifyModel} substituted. Default: a neutral line naming the model, preferring verifyModel when set."
                     },
                     "samplingParams": {
                       "type": "object",

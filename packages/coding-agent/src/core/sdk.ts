@@ -109,6 +109,11 @@ export interface CreateAgentSessionOptions {
 	 * rebuild and resave.
 	 */
 	restoreSystemPrompt?: boolean;
+	/**
+	 * `--no-model-section`: render no model section in the system prompt, overriding the
+	 * models.json `modelSection` field and the section a restored session pins.
+	 */
+	noModelSection?: boolean;
 }
 
 /** Result from createAgentSession */
@@ -493,6 +498,7 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 		extensionRunnerRef,
 		sessionStartEvent: options.sessionStartEvent,
 		restoreSystemPrompt: options.restoreSystemPrompt,
+		noModelSection: options.noModelSection,
 	});
 
 	const extensionsResult = resourceLoader.getExtensions();

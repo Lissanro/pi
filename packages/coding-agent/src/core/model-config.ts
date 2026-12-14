@@ -54,6 +54,8 @@ const ModelFieldDescriptions = {
 	maxTokens: "Maximum output tokens.",
 	verifyModel:
 		"llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification.",
+	modelSection:
+		"Rendering of the system prompt's model section for this model: false omits the section; a string replaces the default text with {name}, {id}, {provider}, and {verifyModel} substituted. Default: a neutral line naming the model, preferring verifyModel when set.",
 } as const;
 
 const ModelDefinitionSchema = Type.Object({
@@ -74,6 +76,11 @@ const ModelDefinitionSchema = Type.Object({
 		Type.Number({ exclusiveMinimum: 0, default: 16384, description: ModelFieldDescriptions.maxTokens }),
 	),
 	verifyModel: Type.Optional(Type.String({ minLength: 1, description: ModelFieldDescriptions.verifyModel })),
+	modelSection: Type.Optional(
+		Type.Union([Type.Literal(false), Type.String({ minLength: 1 })], {
+			description: ModelFieldDescriptions.modelSection,
+		}),
+	),
 	samplingParams: Type.Optional(SamplingParamsFieldSchema),
 	samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
 	headers: Type.Optional(HeadersSchema),
@@ -94,6 +101,11 @@ const ModelOverrideSchema = Type.Object({
 	),
 	maxTokens: Type.Optional(Type.Number({ exclusiveMinimum: 0, description: ModelFieldDescriptions.maxTokens })),
 	verifyModel: Type.Optional(Type.String({ minLength: 1, description: ModelFieldDescriptions.verifyModel })),
+	modelSection: Type.Optional(
+		Type.Union([Type.Literal(false), Type.String({ minLength: 1 })], {
+			description: ModelFieldDescriptions.modelSection,
+		}),
+	),
 	samplingParams: Type.Optional(SamplingParamsFieldSchema),
 	samplingParamsByThinkingLevel: Type.Optional(SamplingParamsByThinkingLevelSchema),
 	headers: Type.Optional(HeadersSchema),

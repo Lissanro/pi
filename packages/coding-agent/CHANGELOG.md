@@ -9,6 +9,7 @@
 ### Added
 
 - Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
+- Added the `modelSection` field to models.json model definitions and `modelOverrides`: custom text for the `<model>` system prompt section, with `{name}`, `{id}`, `{provider}`, and `{verifyModel}` substituted, or `false` to omit the section. Also added `--no-model-section` to render no model section at all. The section renders for new sessions and explicit model switches; a resumed session keys its saved section to the model identity (`verifyModel`): while unchanged, the saved text survives verbatim - renderer changes and models.json overrides for new sessions never rewrite existing session caches - and when verifyModel changes, the section re-renders for the new server-side model, whose cache is cold anyway. A saved prompt without the section never gains one
 
 ### Changed
 
@@ -16,6 +17,7 @@
 
 ### Fixed
 
+- Fixed a resumed session injecting the `<model>` system prompt section that its saving binary never rendered: the section sits at the prompt's end, so injecting it invalidated every cached token after it and the whole prefilled cache was lost on the first turn after a restart. A resumed session now reproduces its saved prompt verbatim - the section's text or its absence is pinned from the snapshot, and rendering changes never rewrite existing session caches. New sessions and explicit model switches render dynamically as before
 - Fixed identical `/edit` submissions creating duplicate swipes. Byte-equivalent editable messages and tool results are now consumed as successful unchanged blocks without replacements or new versions, including within multi-message edits and partial failures
 - Fixed `/edit` returning "No edits to apply" when message text contained `<|` or an unterminated tag-like sequence. Parsing now recognizes only complete known `pi_*` tags and accepts closing tags only at their section end or before a context-valid opening tag, preserving invalid closing sequences and malformed structured blocks as literal text
 - Fixed `/continue` after a failed prefill echo regenerating and permanently deleting the restored partial. Restoration now updates the message's session-entry mapping so a later attempt uses prefill continuation again, capture failure is fatal without changing the transcript, echo mismatches are non-retryable, and every regeneration fallback keeps the original recoverable as a swipe or soft deletion

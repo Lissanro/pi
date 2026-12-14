@@ -29,8 +29,9 @@ export interface BuildSystemPromptOptions {
 	/** Additional XML-wrapped prompt sections keyed by tag name. */
 	sections?: Record<string, string>;
 	/**
-	 * Model the prompt is sent to, rendered as the `model` section. Agent sessions set it from the
-	 * request's model, so it follows model switches.
+	 * Model the prompt is sent to, rendered as the `model` section. A session's prompt is frozen
+	 * text: the section renders for new sessions and explicit model switches, and a restored
+	 * session pins whatever its saved prompt carried, including its absence.
 	 */
 	model?: SystemPromptModel;
 	/** Working directory. */
@@ -46,6 +47,13 @@ export interface SystemPromptModel {
 	id: string;
 	name: string;
 	provider: string;
+	/** models.json `verifyModel`: the server-resident model identity, when one is configured. */
+	verifyModel?: string;
+	/**
+	 * models.json `modelSection`: `false` omits the section; a string replaces the default
+	 * rendering with `{name}`, `{id}`, `{provider}`, and `{verifyModel}` substituted.
+	 */
+	modelSection?: string | false;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
@@ -137,9 +145,22 @@ function buildRules(
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
 
-function renderModel({ id, name, provider }: SystemPromptModel): string {
+/** Render the model section's content: the modelSection template with placeholders substituted, the default
+ * text when unset, or undefined when the section is omitted. Exported for the restore pin, which stores rendered
+ * content and re-renders it when the model identity changes. */
+export function renderModel({ id, name, provider, verifyModel, modelSection }: SystemPromptModel): string | undefined {
+	if (modelSection === false) return undefined;
 	const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
-	return `You are powered by the model ${name} (${details}).`;
+	if (modelSection !== undefined) {
+		return modelSection
+			.replaceAll("{name}", name)
+			.replaceAll("{id}", id)
+			.replaceAll("{provider}", provider)
+			.replaceAll("{verifyModel}", verifyModel ?? "");
+	}
+	// The server-resident identity is the only reliably truthful one: one provider entry can
+	// serve anything from a toy model to a flagship, so the configured name alone says little.
+	return `Running model ${verifyModel ?? name} (${details}).`;
 }
 
 /** Build the ordered, independently replaceable sections of the structured system prompt. */
@@ -192,7 +213,8 @@ export function buildSystemPromptSections(input: BuildSystemPromptOptions): Syst
 		if (skillsPrompt) promptSections.skills = skillsPrompt;
 	}
 	// Some models (Qwen4) reason far less on agent turns when the prompt does not name them.
-	if (model) promptSections.model = renderModel(model);
+	const renderedModel = model ? renderModel(model) : undefined;
+	if (renderedModel !== undefined) promptSections.model = renderedModel;
 	promptSections.cwd = cwd.replace(/\\/g, "/");
 	for (const [name, content] of Object.entries(customSections)) {
 		if (content) promptSections[name] = content;
