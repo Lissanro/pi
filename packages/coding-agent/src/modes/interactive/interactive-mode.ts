@@ -155,6 +155,7 @@ import {
 	summarizeSwipeMessage,
 } from "../../core/swipe-list.ts";
 import { parseSwipeSelector } from "../../core/swipe-selector.ts";
+import { generateDiffString } from "../../core/tools/edit-diff.ts";
 import { withBuiltInRenderers } from "../../core/tools/renderers/index.ts";
 import type { TruncationResult } from "../../core/tools/truncate.ts";
 import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core/trust-manager.ts";
@@ -182,6 +183,7 @@ import { CompactionSummaryMessageComponent } from "./components/compaction-summa
 import { CustomEditor } from "./components/custom-editor.ts";
 import { CustomEntryComponent } from "./components/custom-entry.ts";
 import { CustomMessageComponent } from "./components/custom-message.ts";
+import { renderDiff } from "./components/diff.ts";
 import { DynamicBorder } from "./components/dynamic-border.ts";
 import { EarendilAnnouncementComponent } from "./components/earendil-announcement.ts";
 import { playArmin3d, playPiLogo3d, playRadius3d } from "./components/easter-egg-3d.lazy.ts";
@@ -8862,29 +8864,60 @@ export class InteractiveMode {
 		const target = arg === "" ? "all" : arg;
 		if (target === "undo") {
 			try {
+				const before = this.session.systemPrompt;
 				this.session.undoLastUpdate();
-				this.showStatus("Restored the prompt state from before the last /update");
+				this.showPromptChange(
+					before,
+					this.session.systemPrompt,
+					"Restored the prompt state from before the last /update",
+				);
 			} catch (error) {
 				this.showError(error instanceof Error ? error.message : String(error));
 			}
 			return;
 		}
+		const before = this.session.systemPrompt;
 		if (target === "all") {
 			this.session.reloadAllFromFiles();
-			this.showStatus("Updated system prompt and skills from current files; saved to the session");
+			this.showUpdateResult(before, "Updated system prompt and skills from current files");
 			return;
 		}
 		if (target === "system-prompt" || target === "system_prompt") {
 			this.session.reloadSystemPromptFromFiles();
-			this.showStatus("Updated system prompt from current files; saved to the session");
+			this.showUpdateResult(before, "Updated system prompt from current files");
 			return;
 		}
 		if (target === "skills") {
 			this.session.reloadSkillsFromFiles();
-			this.showStatus("Updated skills from current files; saved to the session");
+			this.showUpdateResult(before, "Updated skills from current files");
 			return;
 		}
-		this.showError(`Unknown /update target: ${arg}. Usage: /update [all|system-prompt|skills]`);
+		this.showError(`Unknown /update target: ${arg}. Usage: /update [all|system-prompt|skills|undo]`);
+	}
+
+	/**
+	 * Report the outcome of an /update: when a run is in flight the patch defers to
+	 * that run's loadout and the effective prompt is unchanged for now; otherwise the
+	 * effective prompt is diffed before/after and shown like an edit tool result.
+	 */
+	private showUpdateResult(before: string, label: string): void {
+		if (this.session.isStreaming || this.session.isCompacting) {
+			this.showStatus(`${label}; applies when the current run finishes`);
+			return;
+		}
+		this.showPromptChange(before, this.session.systemPrompt, label);
+	}
+
+	private showPromptChange(before: string, after: string, label: string): void {
+		if (before === after) {
+			this.showStatus(`${label}; no changes`);
+			return;
+		}
+		const { diff } = generateDiffString(before, after);
+		this.chatContainer.addChild(new Spacer(1));
+		this.chatContainer.addChild(new Text(renderDiff(diff), 1, 0));
+		this.showStatus(label);
+		this.ui.requestRender();
 	}
 
 	private handleSystemPromptCommand(arg: string): void {
