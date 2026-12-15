@@ -217,7 +217,7 @@ const OpenAICompletionsCompatProperties = {
 	),
 	supportsPrefillContinuation: optionalCompatBoolean({
 		description:
-			"Whether the endpoint supports llama-server return_prefill with byte-identical reasoning, text, and tool-call echo. Enables automatic continuation of interrupted assistant messages; otherwise failed attempts are retried from the last complete request boundary.",
+			"Whether the endpoint supports llama-server return_prefill with byte-identical reasoning, text, and tool-call echo. Enables continuation of interrupted assistant messages; without it /continue refuses an interrupted response (regenerate with /swipe) instead of requiring the endpoint to echo partial output.",
 		default: false,
 	}),
 	supportsFinishReason: opt(

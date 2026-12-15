@@ -153,7 +153,7 @@ Pi first clamps unsupported thinking levels, then merges model `samplingParams`,
 
 Compatibility settings should describe verified differences in the endpoint's request or response behavior. Do not enable them based only on an endpoint advertising OpenAI or Anthropic compatibility.
 
-For an endpoint that echoes `return_prefill` byte-identically (llama.cpp servers with continuation support do), set `compat.supportsPrefillContinuation: true` to resume interrupted assistant output automatically on `/continue` and retries. Leave it unset for ordinary gateways: an interrupted response is regenerated from the last complete boundary instead of requiring the endpoint to echo partial reasoning.
+For an endpoint that echoes `return_prefill` byte-identically (llama.cpp servers with continuation support do), set `compat.supportsPrefillContinuation: true` to resume interrupted assistant output automatically on `/continue` and retries. Leave it unset for ordinary gateways: `/continue` then refuses an interrupted response (use `/swipe` to regenerate it) instead of requiring the endpoint to echo partial reasoning.
 
 <a id="safe-text-replacements-pi-crystal"></a>
 

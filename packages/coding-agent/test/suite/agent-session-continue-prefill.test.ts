@@ -200,78 +200,39 @@ describe("AgentSession continue with prefill", () => {
 		}
 	});
 
-	it("starts a fresh response after a completed message, keeping the original as an earlier swipe version", async () => {
+	it("refuses to continue a completed response instead of regenerating it", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
 			compat: { supportsPrefillContinuation: true },
 		});
 		harnesses.push(harness);
-		let capturedReturnPrefill: boolean | undefined;
-		let capturedLastRole: string | undefined;
+		let requests = 0;
 		harness.setResponses([
 			fauxAssistantMessage([fauxThinking("completed reasoning"), fauxText("completed response")]),
-			(context, options) => {
-				capturedReturnPrefill = options?.returnPrefill;
-				capturedLastRole = context.messages.at(-1)?.role;
+			() => {
+				requests++;
 				return fauxAssistantMessage("fresh response");
 			},
 		]);
 		await harness.session.prompt("Hello");
-		const originalEntry = harness.sessionManager
-			.getBranch()
-			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
-		expect(originalEntry).toBeDefined();
+		const entryCount = harness.sessionManager.getEntries().length;
 
-		await harness.session.continue();
+		await expect(harness.session.continue()).rejects.toThrow(/cannot continue a completed response/i);
 
-		expect(capturedReturnPrefill).toBeFalsy();
-		expect(capturedLastRole).toBe("user");
-		// The original is set aside as an earlier version of the fresh response, not erased.
-		expect(
-			harness.session.messages
-				.filter((message) => message.role === "assistant")
-				.map((message) => getMessageText(message)),
-		).toEqual(["fresh response"]);
-		const group = harness.session.getSwipeGroup();
-		expect(group?.versions.map((entry) => getMessageText(entry.message))).toEqual([
-			"completed response",
-			"fresh response",
-		]);
-		expect(group?.currentIndex).toBe(1);
-		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
-		const originalAfterContinue = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
-		expect(originalAfterContinue).toBeDefined();
-		expect(originalAfterContinue?.deletedAt).toBeUndefined();
-
-		// The original and the fresh response are versions of one response now: /delete removes
-		// the whole version unit, and /restore brings it back with the earlier thought intact.
-		harness.session.softDeleteLastMessages(1);
-		const originalAfterDelete = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
-		expect(originalAfterDelete).toBeDefined();
-		expect(originalAfterDelete?.deletedAt).toBeDefined();
-		if (originalAfterDelete?.type === "message" && originalAfterDelete.message.role === "assistant") {
-			expect(originalAfterDelete.message.content).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({ type: "thinking", thinking: "completed reasoning" }),
-					expect.objectContaining({ type: "text", text: "completed response" }),
-				]),
-			);
-		}
-		harness.session.restoreDeletedMessages(2);
-		expect(harness.sessionManager.getEntry(originalEntry!.id)?.deletedAt).toBeUndefined();
-		expect(harness.session.messages.filter((m) => m.role === "assistant").map((m) => getMessageText(m))).toEqual([
-			"fresh response",
-		]);
+		// Regenerating is /swipe's job: no request, no new version, no soft delete.
+		expect(requests).toBe(0);
+		expect(harness.sessionManager.getEntries()).toHaveLength(entryCount);
+		expect(harness.session.getSwipeGroup()?.versions).toHaveLength(1);
+		expect(getMessageText(harness.session.messages.at(-1)!)).toBe("completed response");
 	});
 
-	it("preserves an interrupted tool call that lacks raw tokens when starting a fresh response", async () => {
+	it("refuses to continue an interrupted tool call that lacks raw tokens", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
 			compat: { supportsPrefillContinuation: true },
 		});
 		harnesses.push(harness);
-		let capturedReturnPrefill: boolean | undefined;
-		let capturedLastRole: string | undefined;
+		let requests = 0;
 		harness.setResponses([
 			fauxAssistantMessage(
 				[
@@ -280,44 +241,29 @@ describe("AgentSession continue with prefill", () => {
 				],
 				{ stopReason: "aborted" },
 			),
-			(context, options) => {
-				capturedReturnPrefill = options?.returnPrefill;
-				capturedLastRole = context.messages.at(-1)?.role;
+			() => {
+				requests++;
 				return fauxAssistantMessage("fresh response");
 			},
 		]);
 		await harness.session.prompt("write a file");
-		// A trailing harness notification stays in raw history and is stripped
-		// from the fresh request together with the interrupted assistant.
+		// A trailing harness notification stays in raw history and is stripped before the refusal.
 		harness.sessionManager.appendMessage(fauxAssistantMessage("", { stopReason: "aborted" }));
 		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
-		const originalEntry = harness.sessionManager
-			.getBranch()
-			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
-		expect(originalEntry).toBeDefined();
 
-		await harness.session.continue();
+		await expect(harness.session.continue()).rejects.toThrow(/did not preserve its raw tokens/i);
 
-		expect(capturedReturnPrefill).toBeFalsy();
-		expect(capturedLastRole).toBe("user");
-		// The partial is set aside as an earlier swipe version; the fresh response regenerates.
-		expect(
-			harness.session.messages
-				.filter((message) => message.role === "assistant")
-				.map((message) => getMessageText(message)),
-		).toEqual(["fresh response"]);
-		expect(harness.sessionManager.getEntries().filter((entry) => entry.type === "context_edit")).toHaveLength(0);
-		const preservedOriginal = originalEntry && harness.sessionManager.getEntry(originalEntry.id);
-		expect(preservedOriginal).toBeDefined();
-		expect(preservedOriginal?.deletedAt).toBeUndefined();
-		if (preservedOriginal?.type === "message" && preservedOriginal.message.role === "assistant") {
-			expect(preservedOriginal.message.content).toEqual(
-				expect.arrayContaining([
-					expect.objectContaining({ type: "thinking", thinking: "interrupted reasoning" }),
-					expect.objectContaining({ type: "toolCall", id: "call-1" }),
-				]),
-			);
-		}
+		// The partial stays on screen: nothing was regenerated or erased.
+		expect(requests).toBe(0);
+		const partial = harness.session.messages.at(-1)!;
+		expect(partial.role).toBe("assistant");
+		expect((partial as AssistantMessage).content).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ type: "thinking", thinking: "interrupted reasoning" }),
+				expect.objectContaining({ type: "toolCall", id: "call-1" }),
+			]),
+		);
+		expect(harness.session.getSwipeGroup()?.versions).toHaveLength(1);
 	});
 
 	it("continues a partial that another model produced when the selected endpoint echoes the prefill", async () => {
@@ -354,40 +300,32 @@ describe("AgentSession continue with prefill", () => {
 		expect(getMessageText(harness.session.messages.at(-1)!)).toBe("Partial response continued");
 	});
 
-	it("regenerates on a model without prefill support instead of sending the partial", async () => {
+	it("refuses to continue an interrupted response when the endpoint lacks prefill support", async () => {
 		const harness = await createHarness({ fauxApi: "openai-completions" });
 		harnesses.push(harness);
 
 		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
 		await harness.session.prompt("Hello");
 
-		let capturedReturnPrefill: boolean | undefined;
-		let capturedLastRole: string | undefined;
+		let requests = 0;
 		harness.setResponses([
-			(context, options) => {
-				capturedReturnPrefill = options?.returnPrefill;
-				capturedLastRole = context.messages.at(-1)?.role;
+			() => {
+				requests++;
 				return fauxAssistantMessage("Fresh response");
 			},
 		]);
 
-		await harness.session.continue();
+		await expect(harness.session.continue()).rejects.toThrow(/does not support prefill continuation/i);
 
-		expect(capturedReturnPrefill).toBeFalsy();
-		// The partial is set aside (not sent as a prefill); the request regenerates from the user message.
-		expect(capturedLastRole).toBe("user");
-		// The partial is not erased: it becomes an earlier swipe version of the fresh response.
-		const texts = harness.session.messages.filter((m) => m.role === "assistant").map(getMessageText);
-		expect(texts).toEqual(["Fresh response"]);
-		const group = harness.session.getSwipeGroup();
-		expect(group?.versions.map((entry) => getMessageText(entry.message))).toEqual([
+		// The refusal names the model flag, and the partial stays where it was.
+		expect(requests).toBe(0);
+		expect(harness.session.messages.filter((m) => m.role === "assistant").map(getMessageText)).toEqual([
 			"Partial response",
-			"Fresh response",
 		]);
-		expect(group?.currentIndex).toBe(1);
+		expect(harness.session.getSwipeGroup()?.versions).toHaveLength(1);
 	});
 
-	it("announces the transcript change before regenerating, so the UI drops the set-aside partial", async () => {
+	it("announces the transcript change before a queued follow-up drops the set-aside partial", async () => {
 		const harness = await createHarness({ fauxApi: "openai-completions" });
 		harnesses.push(harness);
 
@@ -397,6 +335,9 @@ describe("AgentSession continue with prefill", () => {
 		harness.session.subscribe((event) => {
 			if (event.type === "transcript_changed" || event.type === "agent_start") order.push(event.type);
 		});
+		// A queued message still needs the trailing assistant set aside: that is
+		// delivery of input the user already produced, not regeneration.
+		harness.session.agent.followUp({ role: "user", content: "Next question", timestamp: Date.now() });
 		harness.setResponses([fauxAssistantMessage("Fresh response")]);
 
 		await harness.session.continue();
@@ -404,7 +345,7 @@ describe("AgentSession continue with prefill", () => {
 		expect(order).toEqual(["transcript_changed", "agent_start"]);
 	});
 
-	it("leaves a partial that follows a completed response in place when it cannot be regenerated", async () => {
+	it("leaves a partial that follows a completed response in place when it cannot be continued", async () => {
 		const harness = await createHarness({ fauxApi: "openai-completions" });
 		harnesses.push(harness);
 
@@ -414,9 +355,9 @@ describe("AgentSession continue with prefill", () => {
 		harness.sessionManager.appendMessage(fauxAssistantMessage("Partial response", { stopReason: "length" }));
 		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
 
-		await expect(harness.session.continue()).rejects.toThrow("Cannot continue from message role: assistant");
+		await expect(harness.session.continue()).rejects.toThrow(/does not support prefill continuation/i);
 
-		// Nothing to regenerate from: the partial stays where it was, not set aside.
+		// The partial stays where it was, not set aside.
 		const partial = harness.sessionManager
 			.getBranch()
 			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "Partial response");
@@ -450,7 +391,7 @@ describe("AgentSession continue with prefill", () => {
 		expect(sent).toEqual(["Hello", "Complete response", "Next question"]);
 	});
 
-	it("keeps a model switch made after the partial when regenerating it", async () => {
+	it("swipe regeneration uses a model switch made after the partial", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
 			models: [{ id: "first" }, { id: "second" }],
@@ -459,7 +400,7 @@ describe("AgentSession continue with prefill", () => {
 
 		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
 		await harness.session.prompt("Hello");
-		// Interrupted, then the user switches models before continuing.
+		// Interrupted, then the user switches models before regenerating.
 		await harness.session.setModel(harness.getModel("second")!);
 		let requestedModel: string | undefined;
 		harness.setResponses([
@@ -469,18 +410,16 @@ describe("AgentSession continue with prefill", () => {
 			},
 		]);
 
-		await harness.session.continue();
+		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
 
 		expect(requestedModel).toBe("second");
-		const branch = harness.sessionManager.getBranch();
-		expect(branch.some((entry) => entry.type === "model_change" && entry.modelId === "second")).toBe(true);
 		const chat = harness.session.messages.filter((m) => m.role === "user" || m.role === "assistant");
 		expect(chat.map(getMessageText)).toEqual(["Hello", "Fresh response"]);
-		// The partial is soft-deleted: /restore brings it back.
-		const partial = harness.sessionManager
-			.getEntries()
-			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "Partial response");
-		expect(partial).toMatchObject({ deletedAt: expect.any(String) });
+		// The interrupted version stays reachable as the earlier swipe.
+		expect(harness.session.getSwipeGroup()?.versions.map((entry) => getMessageText(entry.message))).toEqual([
+			"Partial response",
+			"Fresh response",
+		]);
 	});
 
 	it("keeps earlier swipe versions when regenerating an interrupted version without prefill support", async () => {
@@ -491,9 +430,10 @@ describe("AgentSession continue with prefill", () => {
 		await harness.session.prompt("question");
 		harness.appendResponses([fauxAssistantMessage("partial v2", { stopReason: "aborted" })]);
 		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
-		harness.appendResponses([fauxAssistantMessage("answer v3")]);
 
-		await harness.session.continue();
+		// The endpoint cannot continue the partial, so regenerating it goes through /swipe.
+		harness.appendResponses([fauxAssistantMessage("answer v3")]);
+		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
 
 		const group = harness.session.getSwipeGroup()!;
 		expect(group.versions.map((entry) => getMessageText(entry.message))).toEqual([
@@ -820,7 +760,7 @@ describe("AgentSession continue with prefill", () => {
 		expect(getAssistantTexts(harness)).toContain("resumed");
 	});
 
-	it("regenerating without prefill support keeps the compaction and the partial", async () => {
+	it("swipe regeneration without prefill support keeps the compaction in effect", async () => {
 		// An endpoint without supportsPrefillContinuation: the partial cannot be continued.
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
@@ -844,7 +784,7 @@ describe("AgentSession continue with prefill", () => {
 			},
 		]);
 
-		await expect(harness.session.continue()).resolves.toBeUndefined();
+		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
 
 		// The compaction stays in effect: with keepRecentTokens 1 it kept only the partial, so the
 		// request is its summary alone, without the summarized history or the partial.
@@ -852,14 +792,15 @@ describe("AgentSession continue with prefill", () => {
 		expect(sent).toHaveLength(1);
 		expect(sent[0]).toContain("compact summary");
 		expect(sent).not.toContain("second question");
-		// The partial is set aside, not erased: /restore brings it back.
-		const partial = harness.sessionManager
-			.getEntries()
-			.find((entry) => entry.type === "message" && getMessageText(entry.message) === "partial response");
-		expect(partial).toMatchObject({ deletedAt: expect.any(String) });
+		// The partial is not erased.
+		expect(
+			harness.sessionManager
+				.getEntries()
+				.some((entry) => entry.type === "message" && getMessageText(entry.message) === "partial response"),
+		).toBe(true);
 	});
 
-	it("regenerating a partial the compaction kept first does not bring back the summarized history", async () => {
+	it("swipe regeneration of a partial the compaction kept first does not bring back the summarized history", async () => {
 		const harness = await createHarness({ fauxApi: "openai-completions" });
 		harnesses.push(harness);
 		const now = Date.now();
@@ -881,7 +822,7 @@ describe("AgentSession continue with prefill", () => {
 			},
 		]);
 
-		await expect(harness.session.continue()).resolves.toBeUndefined();
+		await harness.session.regenerateSwipe(harness.session.getSwipeGroup()!);
 
 		// The request carries the summary only, not the summarized history.
 		expect(sent).toHaveLength(1);

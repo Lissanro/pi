@@ -239,7 +239,7 @@ Configure delivery in [settings](docs/settings.md): `steeringMode` and `followUp
 
 ### `/continue`
 
-`/continue` resumes the session without adding a message: when the last assistant message was aborted mid-thought (or edited), it is sent back as a prefill so the model continues exactly where it stopped, instead of re-generating from scratch. The prefill is sent on the first streamed turn only; later tool loops in the same continuation are normal turns. Prefill needs an endpoint that echoes it back unchanged: set [`compat.supportsPrefillContinuation`](docs/models-configuration.md#openai-completions) for such endpoints (llama.cpp servers with continuation support). On other models, `/continue` regenerates the reply instead: the interrupted message becomes an earlier version of the regenerated response (see `/swipe`), or, when entries such as a compaction follow it, it is soft-deleted so those entries stay in effect (`/restore` brings it back).
+`/continue` resumes the session without adding a message: when the last assistant message was aborted mid-thought (or edited), it is sent back as a prefill so the model continues exactly where it stopped. The prefill is sent on the first streamed turn only; later tool loops in the same continuation are normal turns. Prefill needs an endpoint that echoes it back unchanged: set [`compat.supportsPrefillContinuation`](docs/models-configuration.md#openai-completions) for such endpoints (llama.cpp servers with continuation support). When the trailing message cannot be continued - it is complete, or it is interrupted on an endpoint without prefill support - `/continue` reports why and leaves the transcript untouched; regenerating is `/swipe`'s job. A queued message is still delivered.
 
 ### `/edit`
 
@@ -250,7 +250,7 @@ Configure delivery in [settings](docs/settings.md): `steeringMode` and `followUp
 - `/edit substring` edits every editable message whose text, thinking, tool call arguments, or tool results contain the substring; a match in a tool call or result selects the message that owns the call.
 - `/edit swipe [selector]` edits swipe versions **in place**, preserving their position: bare edits the current swipe, a selector (e.g. `2-3,8`, `-2` for the last two) edits the selected versions. The `<pi_swipe>` blocks carry the version's timestamp; never hand-edit it.
 
-Assistant blocks support `pi_reasoning_content`, `pi_content`, `pi_tool_call`, and `pi_tool_result` sections; a tool result follows its tool call and is edited with it as one unit (applying the edit updates the result entries in place, on new swipe versions, or as appended results for new messages). User blocks support plain text and `pi_image`. Deleting all sections of a block deletes the message.
+Assistant blocks support `pi_reasoning_content`, `pi_content`, `pi_tool_call`, and `pi_tool_result` sections; a tool result follows its tool call and is edited with it as one unit (applying the edit updates the result entries in place, on new swipe versions, or as appended results for new messages). User blocks support plain text and `pi_image`. Deleting all sections of a block deletes the message. The `aborted` attribute marks whether the message is finished: tagging an assistant block `aborted="true"` makes a trailing edited message continuable, so `/continue` resumes it from the edit point; leaving the attribute out (or `"false"`) keeps the original completed state, and `/continue` then refuses it.
 
 ### Swipes
 

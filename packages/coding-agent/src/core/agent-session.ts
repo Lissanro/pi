@@ -2534,7 +2534,7 @@ export class AgentSession {
 	 */
 	async regenerateSwipe(group: SwipeGroup): Promise<void> {
 		this.prepareSwipeRegeneration(group);
-		await this.continue();
+		await this.continue(undefined, { regenerate: true });
 	}
 
 	/**
@@ -3925,6 +3925,13 @@ export class AgentSession {
 	 * continuation, and runs post-run handling (retry, compaction, queued
 	 * messages) just like a regular prompt.
 	 *
+	 * An explicit continuation never regenerates a message: regeneration is
+	 * /swipe's job, so a response that cannot be continued (complete, or
+	 * interrupted on an endpoint without prefill support) makes continue() throw
+	 * with the reason and the ways forward, leaving the transcript untouched.
+	 * Internally driven attempts (retries, queued-message delivery) still fall
+	 * back to regeneration.
+	 *
 	 * When the last effective message is a continuable assistant message on an
 	 * openai-completions provider, it is captured as a prefill and removed from
 	 * the transcript (agent state + session log) before continuing. If the
@@ -3933,8 +3940,11 @@ export class AgentSession {
 	 * @param prefill Optional assistant message to continue via prefill
 	 * (openai-completions providers only). When provided, the caller is
 	 * responsible for having already removed the prefill from the transcript.
+	 * @param options.regenerate Allow regenerating the trailing response when it
+	 * cannot be continued. Only a caller whose request IS regeneration (swipe)
+	 * passes true; everything else gets the refusal.
 	 */
-	async continue(prefill?: AgentMessage): Promise<void> {
+	async continue(prefill?: AgentMessage, options?: { regenerate?: boolean }): Promise<void> {
 		if (this._isAgentRunActive) {
 			throw new Error(
 				"Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion.",
@@ -3955,7 +3965,10 @@ export class AgentSession {
 		// at birth after an earlier Esc abort.
 		this._agentRunAbortRequested = false;
 		try {
-			await this._continueOnce(prefill);
+			// The explicit attempt refuses to regenerate unless the caller asked for it;
+			// the post-run iterations below are internal (retries, queued-message delivery)
+			// and keep the regeneration fallback.
+			await this._continueOnce(prefill, { regenerate: options?.regenerate === true });
 			while (await this._handlePostAgentRun()) {
 				await this._continueOnce();
 			}
@@ -3974,8 +3987,13 @@ export class AgentSession {
 	 * trailing harness messages are stripped, a continuable assistant message is
 	 * captured as a prefill and removed from the transcript, and on failure the
 	 * original partial is restored.
+	 *
+	 * @param options.regenerate Whether a trailing assistant message that cannot
+	 * be continued may be set aside and its response regenerated. Internally
+	 * driven attempts pass true (default); the explicit continue() passes false
+	 * and throws instead.
 	 */
-	private async _continueOnce(prefill?: AgentMessage): Promise<void> {
+	private async _continueOnce(prefill?: AgentMessage, options?: { regenerate?: boolean }): Promise<void> {
 		// Strip trailing harness messages so they do not block continuation or
 		// get duplicated in the LLM context.
 		const stripped = stripTrailingHarnessMessages(this.agent.state.messages);
@@ -4018,6 +4036,13 @@ export class AgentSession {
 				this._prefillTrailingEntries = [];
 				const last = this.agent.state.messages[this.agent.state.messages.length - 1];
 				if (last?.role === "assistant" && !isHarnessMessage(last)) {
+					// An explicit continue refuses: silently replacing the response on
+					// screen with a fresh one is regeneration, and /swipe does that.
+					// A queued message is different - the trailing assistant has to be
+					// set aside so the queued input is delivered without it in context.
+					if (options?.regenerate === false && !this.agent.hasQueuedMessages()) {
+						throw new Error(this._continuationRefusal(last));
+					}
 					// A fresh response needs a user/tool-result tail. Set the
 					// assistant aside without erasing it: an earlier swipe version
 					// of the fresh response, or soft-deleted when entries follow it.
@@ -4040,8 +4065,30 @@ export class AgentSession {
 	}
 
 	/**
+	 * Why an explicit continue cannot proceed from a trailing assistant message
+	 * that is not continuable by prefill. Names the reason and both ways
+	 * forward, so the refusal is actionable instead of a generic agent error.
+	 */
+	private _continuationRefusal(message: AssistantMessage): string {
+		const ways = "Use /swipe to regenerate it, or send a new message.";
+		if (message.stopReason === "stop") {
+			return `Cannot continue a completed response. ${ways}`;
+		}
+		const model = this.agent.state.model;
+		if (
+			model.api !== "openai-completions" ||
+			(model as Model<"openai-completions">).compat?.supportsPrefillContinuation !== true
+		) {
+			return `Cannot continue an interrupted response: this endpoint does not support prefill continuation (compat.supportsPrefillContinuation in models.json). ${ways}`;
+		}
+		return `Cannot continue an interrupted tool call: the endpoint did not preserve its raw tokens. ${ways}`;
+	}
+
+	/**
 	 * Take a non-continuable trailing assistant message out of the context so
-	 * the response is generated again, without erasing it. When only harness
+	 * the response is generated again, without erasing it. Used by internally
+	 * driven attempts only (retries and queued-message delivery); an explicit
+	 * continue() refuses instead of regenerating. When only harness
 	 * messages follow it, branch at its parent like a swipe regeneration: it
 	 * stays an earlier version of the response. When other entries follow it
 	 * (a compaction, a model change), soft-delete it instead so they stay in

@@ -7,12 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-	type AgentMessage,
-	isHarnessMessage,
-	stripTrailingHarnessMessages,
-	type ThinkingLevel,
-} from "@earendil-works/pi-agent-core";
+import { type AgentMessage, isHarnessMessage, type ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
@@ -7241,8 +7236,9 @@ export class InteractiveMode {
 	 * compat.supportsPrefillContinuation, such as llama.cpp servers with
 	 * continuation support) is handled inside AgentSession.continue(): the last
 	 * assistant message is removed from the transcript and re-sent with
-	 * return_prefill, and restored if the continuation fails. On other
-	 * endpoints an interrupted message is withheld and the response regenerates.
+	 * return_prefill, and restored if the continuation fails. A response that
+	 * cannot be continued is refused with the reason, never regenerated in its
+	 * place: /swipe regenerates.
 	 */
 	private async handleContinueCommand(): Promise<void> {
 		if (this.session.isCompacting) {
@@ -7258,10 +7254,6 @@ export class InteractiveMode {
 			return;
 		}
 
-		const agent = this.session.agent;
-		const stripped = stripTrailingHarnessMessages(agent.state.messages);
-		const last = stripped[stripped.length - 1];
-
 		try {
 			this.chatContainer.clear();
 			this.renderInitialMessages();
@@ -7271,16 +7263,9 @@ export class InteractiveMode {
 			if (errorMessage.includes("No messages to continue from")) {
 				this.showStatus("No messages to continue from");
 			} else if (errorMessage.includes("Cannot continue from message role: assistant")) {
-				// A completed response needs a new message; an interrupted one on an endpoint without
-				// prefill support needs a new message too (regeneration is the fallback path above).
-				const interrupted = last?.role === "assistant" && last.stopReason !== "stop";
-				if (interrupted) {
-					this.showStatus(
-						"Interrupted response: send a message to continue, or enable prefill continuation for this endpoint (compat.supportsPrefillContinuation in models.json). A completed response just needs a new message.",
-					);
-				} else {
-					this.showStatus("Last message is from assistant. Send a message first or use /new to start fresh.");
-				}
+				this.showStatus(
+					"Last message is from assistant. Send a message first, or use /swipe to regenerate or /new to start fresh.",
+				);
 			} else {
 				this.showError(errorMessage);
 			}
@@ -7348,7 +7333,9 @@ export class InteractiveMode {
 				this.session.prepareSwipeRegeneration(group);
 				this.chatContainer.clear();
 				this.renderInitialMessages();
-				await this.session.continue();
+				// Regenerating is exactly what /swipe asks for: the trailing message
+				// may be set aside instead of refusing to continue it.
+				await this.session.continue(undefined, { regenerate: true });
 			} catch (error: unknown) {
 				const errorMessage = error instanceof Error ? error.message : String(error);
 				if (errorMessage.includes("No messages to continue from")) {
