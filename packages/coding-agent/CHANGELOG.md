@@ -8,6 +8,7 @@
 
 ### Added
 
+- Added `/update undo`: restores the prompt state (base prompt, skills, custom prompt override, and the transcript's prompt sections) captured by the most recent `/update`, by appending the reverse section patch to the transcript and persisting the restored state. Single level; a resumed session starts without captured state, where `/fork` remains the deep rollback
 - Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
 - Added the `modelSection` field to models.json model definitions and `modelOverrides`: custom text for the `<model>` system prompt section, with `{name}`, `{id}`, `{provider}`, and `{verifyModel}` substituted, or `false` to omit the section. Also added `--no-model-section` to render no model section at all. The section renders for new sessions and explicit model switches; a resumed session keys its saved section to the model identity (`verifyModel`): while unchanged, the saved text survives verbatim - renderer changes and models.json overrides for new sessions never rewrite existing session caches - and when verifyModel changes, the section re-renders for the new server-side model, whose cache is cold anyway. A saved prompt without the section never gains one
 

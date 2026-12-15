@@ -8860,6 +8860,15 @@ export class InteractiveMode {
 
 	private handleUpdateCommand(arg: string): void {
 		const target = arg === "" ? "all" : arg;
+		if (target === "undo") {
+			try {
+				this.session.undoLastUpdate();
+				this.showStatus("Restored the prompt state from before the last /update");
+			} catch (error) {
+				this.showError(error instanceof Error ? error.message : String(error));
+			}
+			return;
+		}
 		if (target === "all") {
 			this.session.reloadAllFromFiles();
 			this.showStatus("Updated system prompt and skills from current files; saved to the session");

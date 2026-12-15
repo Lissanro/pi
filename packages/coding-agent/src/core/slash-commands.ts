@@ -100,8 +100,9 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	{ name: "reload", description: "Reload keybindings, extensions, skills, prompts, themes, and context files" },
 	{
 		name: "update",
-		description: "Update the system prompt and/or skills from current files",
-		argumentHint: "[all|system-prompt|skills]",
+		description:
+			"Update the system prompt and/or skills from current files; /update undo restores the prompt state from before the last update",
+		argumentHint: "[all|system-prompt|skills|undo]",
 	},
 	{
 		name: "system-prompt",
