@@ -23,6 +23,25 @@ import {
 } from "../src/core/system-prompt.ts";
 import type { ExtensionFactory } from "../src/index.ts";
 import { createHarness } from "./suite/harness.ts";
+import { createTestResourceLoader } from "./utilities.ts";
+
+/** A resource loader whose append prompt a test mutates in place, standing in for edited files. */
+function controllableAppendLoader(): {
+	loader: ReturnType<typeof createTestResourceLoader>;
+	setAppend: (text: string | undefined) => void;
+} {
+	const stub = createTestResourceLoader();
+	let append: string | undefined;
+	return {
+		loader: {
+			...stub,
+			getAppendSystemPrompt: () => (append === undefined ? [] : [append]),
+		},
+		setAppend: (text) => {
+			append = text;
+		},
+	};
+}
 
 /** Rewrite every entry of a session JSONL file in place, as an older binary would have saved it. */
 function rewriteSessionFile(
@@ -32,7 +51,7 @@ function rewriteSessionFile(
 		message?: { role: string; sections?: Record<string, string>; toolsAdded?: unknown };
 		sections?: Record<string, string>;
 		systemPrompt?: string;
-		options?: { model?: { modelSection?: string | false } };
+		options?: { model?: { modelSection?: string | false; verifyModel?: string } };
 	}) => unknown,
 ): void {
 	const lines = readFileSync(file, "utf8")
@@ -736,6 +755,104 @@ describe("system prompt updates", () => {
 			harness.session.agent.state.messages = JSON.parse(JSON.stringify(harness.session.messages));
 			await harness.session.prompt("two");
 			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(1);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("reloadSystemPromptFromFiles applies the new prompt to the transcript immediately", async () => {
+		const { loader, setAppend } = controllableAppendLoader();
+		const dir = mkdtempSync(join(tmpdir(), "pi-prompt-update-apply-"));
+		const harness = await createHarness({
+			resourceLoader: loader,
+			sessionManager: SessionManager.create(dir, join(dir, "sessions")),
+		});
+		try {
+			harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+			await harness.session.prompt("one");
+			const before = getCurrentSystemPrompt(harness.session.messages);
+
+			setAppend("updated append");
+			harness.session.reloadSystemPromptFromFiles();
+
+			// No run in between: the transcript already replays the updated prompt,
+			// so a continuation sends it instead of rebuilding the old one.
+			const after = getCurrentSystemPrompt(harness.session.messages);
+			expect(after).toContain("updated append");
+			expect(after).not.toBe(before);
+			expect(harness.session.systemPrompt).toContain("updated append");
+			expect(harness.sessionManager.getSavedSystemPrompt()?.systemPrompt).toContain("updated append");
+
+			// The next run diffs against the already-applied sections: no duplicate patch.
+			await harness.session.prompt("two");
+			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(2);
+		} finally {
+			harness.cleanup();
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("undoLastUpdate restores the pre-update prompt on the transcript and in the session", async () => {
+		const { loader, setAppend } = controllableAppendLoader();
+		const dir = mkdtempSync(join(tmpdir(), "pi-prompt-update-undo-"));
+		const harness = await createHarness({
+			resourceLoader: loader,
+			sessionManager: SessionManager.create(dir, join(dir, "sessions")),
+		});
+		try {
+			harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+			await harness.session.prompt("one");
+			const before = getCurrentSystemPrompt(harness.session.messages);
+
+			setAppend("updated append");
+			harness.session.reloadSystemPromptFromFiles();
+			expect(getCurrentSystemPrompt(harness.session.messages)).toContain("updated append");
+
+			harness.session.undoLastUpdate();
+
+			expect(getCurrentSystemPrompt(harness.session.messages)).toBe(before);
+			expect(harness.session.systemPrompt).toBe(before);
+			expect(harness.sessionManager.getSavedSystemPrompt()?.systemPrompt).toBe(before);
+
+			// The next run diffs against the restored sections: no duplicate patch.
+			await harness.session.prompt("two");
+			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(3);
+
+			// Single level: the captured state was consumed by the first undo.
+			expect(() => harness.session.undoLastUpdate()).toThrow();
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("setCustomSystemPrompt applies to the transcript immediately", async () => {
+		const harness = await createHarness();
+		try {
+			harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+			await harness.session.prompt("one");
+			harness.session.setCustomSystemPrompt("custom base prompt");
+			expect(getCurrentSystemPrompt(harness.session.messages)).toContain("custom base prompt");
+			await harness.session.prompt("two");
+			expect(harness.session.messages.filter((message) => message.role === "system")).toHaveLength(2);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("a prompt update during a run defers to the next run's loadout", async () => {
+		const { loader, setAppend } = controllableAppendLoader();
+		const harness = await createHarness({ resourceLoader: loader });
+		try {
+			harness.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+			await harness.session.prompt("one");
+			setAppend("updated append");
+			(harness.session as unknown as { _isAgentRunActive: boolean })._isAgentRunActive = true;
+			harness.session.reloadSystemPromptFromFiles();
+			// The in-flight request keeps its context: no transcript patch while streaming.
+			expect(getCurrentSystemPrompt(harness.session.messages)).not.toContain("updated append");
+			(harness.session as unknown as { _isAgentRunActive: boolean })._isAgentRunActive = false;
+			await harness.session.prompt("two");
+			expect(getCurrentSystemPrompt(harness.session.messages)).toContain("updated append");
 		} finally {
 			harness.cleanup();
 		}

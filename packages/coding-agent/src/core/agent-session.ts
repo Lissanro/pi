@@ -758,6 +758,13 @@ export class AgentSession {
 	private _lastPersistedSystemPrompt?: string;
 	/** Effective skill set used for the prompt and runtime, restored on resume. */
 	private _effectiveSkills?: Skill[];
+	/** Prompt state before the most recent /update, for undoLastUpdate(). */
+	private _lastPromptUpdateUndo?: {
+		options: NormalizedBuildSystemPromptOptions;
+		skills: Skill[];
+		customPrompt?: string;
+		sections: Record<string, string>;
+	};
 	/** Prompt options after before_agent_start mutations for the active run. */
 	private _runSystemPromptOptions?: NormalizedBuildSystemPromptOptions;
 
@@ -3697,6 +3704,64 @@ export class AgentSession {
 	}
 
 	/**
+	 * Apply the current base prompt to the live transcript as a section patch, so the
+	 * next request of any kind sends it. Continuations (agent.continue(), including
+	 * prefill continuation) replay the transcript verbatim and never run the per-request
+	 * prompt-and-tool loadout, so a prompt left only in the base options would reach the
+	 * provider one turn late: the continuation rebuilds the provider cache with the old
+	 * prompt and the following turn invalidates it again. A run in flight keeps its
+	 * request: the patch defers to that run's loadout, which diffs against the
+	 * transcript and applies the base prompt then.
+	 */
+	private _applyPromptToTranscript(): void {
+		if (this.isStreaming || this.isCompacting) return;
+		const patch = this._preparePromptAndToolLoadout(
+			normalizeBuildSystemPromptOptions(this._currentBaseSystemPromptOptions()),
+		);
+		if (!patch) return;
+		const entryId = this.sessionManager.appendMessage(patch);
+		this._entryIdsByMessage.set(patch, entryId);
+		this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
+		this._emit({ type: "transcript_changed" });
+	}
+
+	/**
+	 * Restore the prompt state captured by the most recent /update: base options,
+	 * effective skills, custom prompt override, and the transcript's prompt sections
+	 * (via a reverse section patch). Persists the restored state so a resume keeps it.
+	 * Single level: a second call throws until the next /update re-captures state.
+	 */
+	undoLastUpdate(): void {
+		const undo = this._lastPromptUpdateUndo;
+		if (!undo) throw new Error("No /update to undo in this session.");
+		if (this.isStreaming || this.isCompacting) {
+			throw new Error("Cannot undo while a run or compaction is in progress.");
+		}
+		this._lastPromptUpdateUndo = undefined;
+		// Drop the last run's options so the prompt getter renders the restored base.
+		this._runSystemPromptOptions = undefined;
+		this._customSystemPromptOverride = undo.customPrompt;
+		this._effectiveSkills = undo.skills;
+		this._baseSystemPromptOptions = undo.options;
+		this._hiddenDeclarations = new Set(undo.options.hiddenTools);
+		this._restoredPromptInputs = undo.options;
+		this._commitBaseSystemPrompt(buildSystemPrompt(undo.options), true);
+		// When the update was applied while a run was in flight, the transcript still
+		// holds the pre-update sections and this diff is empty.
+		const patch = diffSystemPromptSections(
+			getCurrentSystemMessage(this.agent.state.messages)?.sections ?? {},
+			undo.sections,
+		);
+		if (patch) {
+			const message: SystemMessage = { role: "system", content: "", sections: patch, timestamp: Date.now() };
+			const entryId = this.sessionManager.appendMessage(message);
+			this._entryIdsByMessage.set(message, entryId);
+			this.agent.state.messages = this.sessionManager.buildSessionContext().messages;
+			this._emit({ type: "transcript_changed" });
+		}
+	}
+
+	/**
 	 * Apply the effective system prompt to the agent. Agent.state exposes
 	 * systemPrompt as a getter derived from the leading system message in
 	 * state.messages (the transcript), so the prompt is applied by replacing
@@ -3725,6 +3790,18 @@ export class AgentSession {
 	 * APPEND_SYSTEM.md / SYSTEM.md / skill contents.
 	 */
 	private reloadFromFiles(options: { systemPrompt?: boolean; skills?: boolean }): void {
+		// A merged replay never holds null (nulls delete entries), but the
+		// SystemMessage type allows them, so narrow to plain sections here.
+		const currentSections: Record<string, string> = {};
+		for (const [name, text] of Object.entries(getCurrentSystemMessage(this.agent.state.messages)?.sections ?? {})) {
+			if (text !== null) currentSections[name] = text;
+		}
+		this._lastPromptUpdateUndo = {
+			options: normalizeBuildSystemPromptOptions(this._baseSystemPromptOptions),
+			skills: [...this._resolveEffectiveSkills()],
+			customPrompt: this._customSystemPromptOverride,
+			sections: currentSections,
+		};
 		if (options.systemPrompt) {
 			this._resourceLoader.reloadSystemPrompt();
 			this._customSystemPromptOverride = undefined;
@@ -3738,6 +3815,7 @@ export class AgentSession {
 		this._restoredPromptInputs = undefined;
 		this._pinnedPromptModel = undefined;
 		this._commitBaseSystemPrompt(this._rebuildSystemPrompt(this.getActiveToolNames()), true);
+		this._applyPromptToTranscript();
 	}
 
 	/**
@@ -3769,6 +3847,7 @@ export class AgentSession {
 	setCustomSystemPrompt(text: string): void {
 		this._customSystemPromptOverride = text.length > 0 ? text : undefined;
 		this._commitBaseSystemPrompt(this._rebuildSystemPrompt(this.getActiveToolNames()), true);
+		this._applyPromptToTranscript();
 	}
 
 	/** Whether a custom base system prompt is currently in effect. */
