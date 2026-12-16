@@ -175,7 +175,6 @@ import {
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
-	renderModel,
 	type SystemPromptModel,
 	type SystemPromptSections,
 } from "./system-prompt.ts";
@@ -419,7 +418,7 @@ export interface AgentSessionConfig {
 	restoreSystemPrompt?: boolean;
 	/**
 	 * `--no-model-section`: render no model section in the system prompt, overriding the
-	 * models.json `modelSection` field and the section a restored session pins.
+	 * models.json `modelSection` field and the template a restored session froze.
 	 */
 	noModelSection?: boolean;
 }
@@ -745,10 +744,8 @@ export class AgentSession {
 	private _customSystemPromptOverride?: string;
 	/** Whether the saved system prompt should be restored on the next base-prompt commit. */
 	private _restoreSystemPrompt = true;
-	/** `--no-model-section`: render no model section, overriding models.json and the restored pin. */
+	/** `--no-model-section`: render no model section, overriding models.json and the restored template. */
 	private _noModelSection: boolean;
-	/** The restored session's pinned model section: the saved prompt's section text or its absence. */
-	private _pinnedPromptModel?: SystemPromptModel;
 	/** The live view handed to extensions, regenerated when the base options are replaced. */
 	private _livePromptOptions?: {
 		source: NormalizedBuildSystemPromptOptions;
@@ -779,6 +776,9 @@ export class AgentSession {
 		this._resourceLoader = config.resourceLoader;
 		this._customTools = config.customTools ?? [];
 		this._cwd = config.cwd;
+		// The base prompt options exist from construction on, without a model section until the
+		// first build fills it in: rebuilds reuse the frozen model section template they hold.
+		this._baseSystemPromptOptions = normalizeBuildSystemPromptOptions({ cwd: this._cwd });
 		this._modelRuntime = config.modelRuntime;
 		this._cacheWarmer = config.cacheWarmer;
 		if (this._cacheWarmer) {
@@ -1923,7 +1923,11 @@ export class AgentSession {
 		return buildSystemPrompt(this._runSystemPromptOptions ?? this._baseSystemPromptOptions);
 	}
 
-	/** The model section's identity: always the model the next request goes to. */
+	/**
+	 * The model section's live values (the model the next request goes to) with the models.json
+	 * template. Callers adopt the template only where a re-render is free: an explicit switch or a
+	 * forced update. Everywhere else the template stays frozen in the base prompt options.
+	 */
 	private _promptModel(): SystemPromptModel {
 		const { id, name, provider } = this.agent.state.model;
 		const entry = this._modelRuntime.modelsJsonPromptFields(provider, id);
@@ -1931,8 +1935,7 @@ export class AgentSession {
 			id,
 			name,
 			provider,
-			verifyModel: entry?.verifyModel,
-			modelSection: this._noModelSection ? false : entry?.modelSection,
+			template: this._noModelSection ? false : entry?.modelSection,
 		};
 	}
 
@@ -1948,35 +1951,19 @@ export class AgentSession {
 			live = { source: this._baseSystemPromptOptions, view: { ...this._baseSystemPromptOptions } };
 			this._livePromptOptions = live;
 		}
-		live.view.model = this._promptModel();
+		// The section's values are live; its template is whatever the base options froze.
+		live.view.model = { ...this._promptModel(), template: this._baseSystemPromptOptions.model?.template };
 		return live.view;
 	}
 
 	/**
-	 * Re-render the model section for an explicit model switch: the switched-to model has no warm cache on its
-	 * server, so the patch costs nothing, and the prompt stays truthful about what will answer. A restored pin
-	 * moves with the switch: a saved absence stays absent, a saved section re-renders for the new model and the
-	 * pin's identity follows, so later rebuilds reproduce exactly what the switched-to prompt carries.
+	 * Adopt the current model and its models.json template for the next request: an explicit switch or
+	 * `/update`. Both are cache-cold moments (the switched-to model has no warm cache on its server, and an
+	 * update is deliberately forced), so this is where a models.json `modelSection` edit takes effect; a
+	 * resumed session keeps the template its saved prompt froze.
 	 */
 	private _refreshPromptModelOptions(): void {
-		const model = this._promptModel();
-		const pinned = this._pinnedPromptModel;
-		if (pinned) {
-			if (pinned.modelSection === false) {
-				model.modelSection = false;
-			} else {
-				// modelSection is a template or unset here, so the render always yields content.
-				model.modelSection = renderModel(model) as string;
-			}
-			pinned.id = model.id;
-			pinned.name = model.name;
-			pinned.provider = model.provider;
-			pinned.verifyModel = model.verifyModel;
-			pinned.modelSection = model.modelSection;
-		} else {
-			this._baseSystemPromptOptions.model = model;
-		}
-		if (pinned) this._baseSystemPromptOptions.model = pinned;
+		this._baseSystemPromptOptions.model = this._promptModel();
 		if (this._runSystemPromptOptions) this._runSystemPromptOptions.model = this._baseSystemPromptOptions.model;
 	}
 
@@ -3450,9 +3437,9 @@ export class AgentSession {
 			appendSystemPrompt,
 			selectedTools: validToolNames,
 			hiddenTools: [...this._hiddenDeclarations],
-			// A restored session rebuilds with its pinned model section (captured.model carries
-			// the saved section text or its absence); only a fresh session renders dynamically.
-			model: captured ? captured.model : (this._pinnedPromptModel ?? this._promptModel()),
+			// A restored session rebuilds with its saved section template (captured.model carries
+			// it, or its absence); only a fresh session reads models.json.
+			model: captured ? captured.model : (this._baseSystemPromptOptions.model ?? this._promptModel()),
 			toolSnippets: captured ? this._mergeCapturedInputs(captured.toolSnippets, liveSnippets) : liveSnippets,
 			toolGuidelines: captured ? this._mergeCapturedInputs(captured.toolGuidelines, liveGuidelines) : liveGuidelines,
 		});
@@ -3641,32 +3628,29 @@ export class AgentSession {
 				this._baseSystemPrompt = saved.systemPrompt;
 				this._setAgentSystemPrompt(this._systemPromptOverride ?? this._baseSystemPrompt, saved.sections);
 				this._effectiveSkills = saved.skills !== undefined ? saved.skills : this._resourceLoader.getSkills().skills;
-				// The model section is keyed by the model identity (verifyModel): the
-				// section sits at the prompt's end, so any change to it invalidates the
-				// whole cache after it. A saved section freezes verbatim while the
-				// identity matches - renderer changes and models.json overrides for new
-				// sessions never rewrite existing session caches. When the recorded
-				// identity differs from the current models.json entry, the server-side
-				// model changed and its cache is cold anyway: the section re-renders.
-				// A saved prompt without the section never gains one - only the manual
-				// system prompt update re-renders.
-				const savedModelSection = saved.sections?.model;
+				// The model section is a template with live values: the template is frozen
+				// with the saved prompt, because the section sits at the prompt's end and a
+				// rewrite invalidates the whole cache after it, and because a models.json
+				// `modelSection` edit belongs to new sessions and to /update. The values
+				// substituted into the template are not frozen - they follow the model the
+				// next request goes to, so the section keeps naming the model that answers.
+				// A saved prompt without the section never gains one.
+				const savedSection = saved.sections?.model;
 				const currentModel = this._promptModel();
 				const savedModel = saved.options?.model;
-				let pinnedModel: SystemPromptModel;
-				if (savedModelSection === undefined) {
-					pinnedModel = { ...(savedModel ?? currentModel), modelSection: false };
-				} else if (savedModel !== undefined && savedModel.verifyModel !== currentModel.verifyModel) {
-					// currentModel.modelSection is the models.json template or unset, so the render always yields content.
-					pinnedModel = { ...currentModel, modelSection: renderModel(currentModel) as string };
-				} else {
-					pinnedModel = {
-						...(savedModel ?? currentModel),
-						modelSection: savedModelSection.replace(/^<model>\n/, "").replace(/\n<\/model>$/, ""),
-					};
-				}
-				if (this._noModelSection) pinnedModel.modelSection = false;
-				this._pinnedPromptModel = pinnedModel;
+				// Sessions saved before the template field existed carry the rendered section
+				// text in `modelSection` (a stored format this cast reads); it holds no values,
+				// so it re-renders byte-identically.
+				const legacyModelSection = (savedModel as { modelSection?: string | false } | undefined)?.modelSection;
+				const savedTemplate = savedModel?.template ?? legacyModelSection;
+				const pinnedModel: SystemPromptModel = {
+					...currentModel,
+					template:
+						savedSection === undefined
+							? false
+							: (savedTemplate ?? savedSection.replace(/^<model>\n/, "").replace(/\n<\/model>$/, "")),
+				};
+				if (this._noModelSection) pinnedModel.template = false;
 				if (saved.options) {
 					// The snapshot's sections were built from exactly these inputs, so
 					// later rebuilds reproduce them and nothing drifts until an explicit
@@ -3815,8 +3799,10 @@ export class AgentSession {
 		}
 		// An explicit reload deliberately refreshes from disk; the prompt built
 		// here becomes the new baseline once persisted, rendered dynamically.
+		// Dropping the frozen model section template lets the reload adopt the
+		// current models.json one - this command is the way to force that.
 		this._restoredPromptInputs = undefined;
-		this._pinnedPromptModel = undefined;
+		this._baseSystemPromptOptions.model = undefined;
 		this._commitBaseSystemPrompt(this._rebuildSystemPrompt(this.getActiveToolNames()), true);
 		this._applyPromptToTranscript();
 	}

@@ -56,7 +56,7 @@ Each `models` entry adds a model to the provider. An entry whose `id` matches an
 | `contextWindow` | number | `128000` | Context window in tokens. |
 | `maxTokens` | number | `16384` | Maximum output tokens. |
 | `verifyModel` | string |  | llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification. |
-| `modelSection` | `false \| string` |  | Rendering of the system prompt's model section for this model: false omits the section; a string replaces the default text with {name}, {id}, {provider}, and {verifyModel} substituted. Default: a neutral line naming the model, preferring verifyModel when set. |
+| `modelSection` | `false \| string` |  | Template for the system prompt's model section: false omits the section; a string replaces the default text with {model} (the identity the provider reports as resident, else the declared name), {name} (the declared name), {id}, and {provider} substituted. The template is frozen with a session's prompt; the substituted values follow the model the next request goes to. Default: a neutral line naming the model. |
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |
@@ -92,7 +92,7 @@ Each `modelOverrides` key is the ID of a built-in or extension model. Unknown ID
 | `contextWindow` | number |  | Context window in tokens. |
 | `maxTokens` | number |  | Maximum output tokens. |
 | `verifyModel` | string |  | llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification. |
-| `modelSection` | `false \| string` |  | Rendering of the system prompt's model section for this model: false omits the section; a string replaces the default text with {name}, {id}, {provider}, and {verifyModel} substituted. Default: a neutral line naming the model, preferring verifyModel when set. |
+| `modelSection` | `false \| string` |  | Template for the system prompt's model section: false omits the section; a string replaces the default text with {model} (the identity the provider reports as resident, else the declared name), {name} (the declared name), {id}, and {provider} substituted. The template is frozen with a session's prompt; the substituted values follow the model the next request goes to. Default: a neutral line naming the model. |
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
 | `headers` | object |  | Request headers. Values resolve like apiKey. |

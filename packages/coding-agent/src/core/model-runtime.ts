@@ -459,18 +459,15 @@ export class ModelRuntime implements Models {
 		return this.models.getModel(providerId, modelId);
 	}
 
-	/** The models.json fields the system prompt's model section renders; the provider override wins over the model entry. */
-	modelsJsonPromptFields(
-		providerId: string,
-		modelId: string,
-	): { verifyModel?: string; modelSection?: string | false } | undefined {
+	/** The models.json `modelSection` template for a model; the provider override wins over the model entry. */
+	modelsJsonPromptFields(providerId: string, modelId: string): { modelSection?: string | false } | undefined {
 		const provider = this.config.getProvider(providerId);
 		if (!provider) return undefined;
 		const override = provider.modelOverrides?.[modelId];
-		if (override) return { verifyModel: override.verifyModel, modelSection: override.modelSection };
+		if (override) return { modelSection: override.modelSection };
 		const entry = provider.models?.find((model) => model.id === modelId);
 		if (!entry) return undefined;
-		return { verifyModel: entry.verifyModel, modelSection: entry.modelSection };
+		return { modelSection: entry.modelSection };
 	}
 
 	getModelsOfType<TType extends ModelType>(type: TType, providerId?: string): readonly ModelTypeMap[TType][] {

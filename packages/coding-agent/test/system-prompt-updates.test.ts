@@ -51,7 +51,7 @@ function rewriteSessionFile(
 		message?: { role: string; sections?: Record<string, string>; toolsAdded?: unknown };
 		sections?: Record<string, string>;
 		systemPrompt?: string;
-		options?: { model?: { modelSection?: string | false; verifyModel?: string } };
+		options?: { model?: { name?: string; template?: string | false; modelSection?: string | false } };
 	}) => unknown,
 ): void {
 	const lines = readFileSync(file, "utf8")
@@ -612,11 +612,61 @@ describe("system prompt updates", () => {
 		}
 	});
 
-	test("resume re-renders the model section when the model identity changed", async () => {
-		// The pin is keyed by verifyModel: a section rendered for one server-side identity
-		// updates when models.json now describes a different one - that model's cache is cold
-		// anyway, so re-rendering is free and keeps the prompt truthful.
-		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-identity-"));
+	test("a frozen section template survives a models.json edit, and /update adopts the new one", async () => {
+		// The template is part of the prompt's frozen text: a models.json edit belongs to new
+		// sessions, because rewriting a resumed session's section invalidates every cached token
+		// after it. /update is the deliberate way to force the new template into a live session.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-template-"));
+		const modelsJson = (template: string) => ({
+			providers: { faux: { modelOverrides: { "faux-1": { modelSection: template } } } },
+		});
+		try {
+			const first = await createHarness({
+				modelsJson: modelsJson("Alpha serves {model}."),
+				sessionManager: SessionManager.create(dir, join(dir, "sessions")),
+			});
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			expect(first.session.systemPrompt).toContain("<model>\nAlpha serves Faux Model.\n</model>");
+			first.cleanup();
+
+			const second = await createHarness({
+				modelsJson: modelsJson("Bravo serves {model}."),
+				sessionManager: SessionManager.open(sessionFile),
+			});
+			try {
+				const requests: TranscriptContext[] = [];
+				const capture = (providerContext: TranscriptContext) => {
+					requests.push(providerContext);
+					return fauxAssistantMessage(`answer-${requests.length}`);
+				};
+				second.setResponses([capture]);
+				await second.session.prompt("two");
+				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBe(
+					"<model>\nAlpha serves Faux Model.\n</model>",
+				);
+
+				second.session.reloadSystemPromptFromFiles();
+				second.setResponses([capture]);
+				await second.session.prompt("three");
+				expect(getCurrentSystemMessage(requests[1]!.messages)!.sections?.model).toBe(
+					"<model>\nBravo serves Faux Model.\n</model>",
+				);
+			} finally {
+				second.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("resume keeps the saved section template and re-renders its values", async () => {
+		// Only the template is frozen with a session: a resumed session keeps the spelling its
+		// prompt was built with, while the values substituted into it follow the model the next
+		// request goes to. A section saved as plain rendered text (no placeholders) therefore
+		// reproduces byte-identically, and a saved template picks up the live identity.
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-section-values-"));
 		try {
 			const first = await createHarness({ sessionManager: SessionManager.create(dir, join(dir, "sessions")) });
 			first.setResponses([fauxAssistantMessage("first")]);
@@ -625,19 +675,20 @@ describe("system prompt updates", () => {
 			const { provider } = first.getModel("faux-1")!;
 			first.cleanup();
 
-			// Age the save to a binary that rendered for a since-retired identity.
+			// Age the save to a session that froze a template while models.json named the model
+			// something else. The template is what survives; the values are live.
 			rewriteSessionFile(sessionFile, (entry) => {
 				if (entry.type === "message" && entry.message?.role === "system" && entry.message.sections) {
-					entry.message.sections.model = "<model>\nRunning model Retired-Load (id: faux-1).\n</model>";
+					entry.message.sections.model = `<model>\nServing Retired-Name via ${provider}.\n</model>`;
 				}
 				if (entry.type === "system_prompt" && entry.sections && entry.systemPrompt && entry.options?.model) {
-					entry.sections.model = "<model>\nRunning model Retired-Load (id: faux-1).\n</model>";
+					entry.sections.model = `<model>\nServing Retired-Name via ${provider}.\n</model>`;
 					entry.systemPrompt = entry.systemPrompt.replace(
 						/<model>[\s\S]*?<\/model>/,
-						"<model>\nRunning model Retired-Load (id: faux-1).\n</model>",
+						`<model>\nServing Retired-Name via ${provider}.\n</model>`,
 					);
-					entry.options.model.verifyModel = "retired-load-v7";
-					entry.options.model.modelSection = "Running model Retired-Load (id: faux-1).";
+					entry.options.model.name = "Retired-Name";
+					entry.options.model.template = "Serving {model} via {provider}.";
 				}
 				return entry;
 			});
@@ -652,11 +703,10 @@ describe("system prompt updates", () => {
 					},
 				]);
 				await second.session.prompt("two");
-				// The current rendering replaces the retired identity's text.
-				const expected = `<model>\nRunning model Faux Model (id: faux-1, provider: ${provider}).\n</model>`;
+				// The frozen template survives; its value is the current model, not the retired name.
+				const expected = `<model>\nServing Faux Model via ${provider}.\n</model>`;
 				expect(getCurrentSystemMessage(requests[0]!.messages)!.sections?.model).toBe(expected);
-				expect(second.session.systemPrompt).toContain("Running model Faux Model (id: faux-1");
-				expect(second.session.systemPrompt).not.toContain("Retired-Load");
+				expect(second.session.systemPrompt).not.toContain("Retired-Name");
 			} finally {
 				second.cleanup();
 			}

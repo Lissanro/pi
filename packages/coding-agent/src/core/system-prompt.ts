@@ -29,9 +29,10 @@ export interface BuildSystemPromptOptions {
 	/** Additional XML-wrapped prompt sections keyed by tag name. */
 	sections?: Record<string, string>;
 	/**
-	 * Model the prompt is sent to, rendered as the `model` section. A session's prompt is frozen
-	 * text: the section renders for new sessions and explicit model switches, and a restored
-	 * session pins whatever its saved prompt carried, including its absence.
+	 * Model the prompt is sent to, rendered as the `model` section. Only the template is frozen
+	 * with a session's prompt (a restored session keeps whatever its saved prompt carried,
+	 * including its absence); the values substituted into it follow the live identity, so the
+	 * section always names the model that actually answers.
 	 */
 	model?: SystemPromptModel;
 	/** Working directory. */
@@ -42,18 +43,26 @@ export interface BuildSystemPromptOptions {
 	skills?: Skill[];
 }
 
-/** Identity of the model a system prompt is sent to. */
+/** Identity of the model a system prompt is sent to, plus the frozen template of its section. */
 export interface SystemPromptModel {
+	/** Model id the request addresses. */
 	id: string;
+	/** Declared display name (models.json `name`). */
 	name: string;
+	/** Provider id the request goes to. */
 	provider: string;
-	/** models.json `verifyModel`: the server-resident model identity, when one is configured. */
-	verifyModel?: string;
 	/**
-	 * models.json `modelSection`: `false` omits the section; a string replaces the default
-	 * rendering with `{name}`, `{id}`, `{provider}`, and `{verifyModel}` substituted.
+	 * Server-resident model identity observed from the provider's model catalog. One configured
+	 * provider entry can serve anything from a toy model to a flagship, so this is the only
+	 * reliably truthful name when it is known.
 	 */
-	modelSection?: string | false;
+	resident?: string;
+	/**
+	 * The section's template, frozen with the prompt: `false` omits the section, a string is
+	 * rendered with `{model}`, `{name}`, `{id}`, and `{provider}` substituted, and undefined
+	 * renders the default line.
+	 */
+	template?: string | false;
 }
 
 export type NormalizedBuildSystemPromptOptions = BuildSystemPromptOptions & {
@@ -145,22 +154,21 @@ function buildRules(
 	return rules.map((rule) => `- ${rule}`).join("\n");
 }
 
-/** Render the model section's content: the modelSection template with placeholders substituted, the default
- * text when unset, or undefined when the section is omitted. Exported for the restore pin, which stores rendered
- * content and re-renders it when the model identity changes. */
-export function renderModel({ id, name, provider, verifyModel, modelSection }: SystemPromptModel): string | undefined {
-	if (modelSection === false) return undefined;
-	const details = name === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
-	if (modelSection !== undefined) {
-		return modelSection
+/** Render the model section's content from the frozen template and the live identity, or undefined when the
+ * section is omitted. The template never changes mid-session; the substituted values always reflect the model
+ * that answers the request. */
+export function renderModel({ id, name, provider, resident, template }: SystemPromptModel): string | undefined {
+	if (template === false) return undefined;
+	const model = resident ?? name;
+	const details = model === id ? `provider: ${provider}` : `id: ${id}, provider: ${provider}`;
+	if (template !== undefined) {
+		return template
+			.replaceAll("{model}", model)
 			.replaceAll("{name}", name)
 			.replaceAll("{id}", id)
-			.replaceAll("{provider}", provider)
-			.replaceAll("{verifyModel}", verifyModel ?? "");
+			.replaceAll("{provider}", provider);
 	}
-	// The server-resident identity is the only reliably truthful one: one provider entry can
-	// serve anything from a toy model to a flagship, so the configured name alone says little.
-	return `Running model ${verifyModel ?? name} (${details}).`;
+	return `Running model ${model} (${details}).`;
 }
 
 /** Build the ordered, independently replaceable sections of the structured system prompt. */

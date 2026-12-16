@@ -71,35 +71,38 @@ describe("buildSystemPrompt", () => {
 			expect(buildSystemPrompt({ cwd: "/tmp" })).not.toContain("<model>");
 		});
 
-		test("prefers the server-resident model identity and honors modelSection overrides", () => {
-			const model = {
-				id: "secondary",
-				name: "Secondary model",
-				provider: "llama-server-secondary",
-				verifyModel: "Kimi-K3-UD-Q2_K_XL",
-			};
-			expect(buildSystemPrompt({ cwd: "/tmp", model, selectedTools: [], contextFiles: [], skills: [] })).toContain(
+		test("names the server-resident identity and honors the section template or omission", () => {
+			const model = { id: "secondary", name: "Secondary model", provider: "llama-server-secondary" };
+			const build = (overrides: Partial<typeof model> & { resident?: string; template?: string | false }) =>
+				buildSystemPrompt({
+					cwd: "/tmp",
+					model: { ...model, ...overrides },
+					selectedTools: [],
+					contextFiles: [],
+					skills: [],
+				});
+
+			// The declared name is what models.json calls the entry; the resident identity is what answers.
+			expect(build({})).toContain(
+				"<model>\nRunning model Secondary model (id: secondary, provider: llama-server-secondary).\n</model>",
+			);
+			expect(build({ resident: "Kimi-K3-UD-Q2_K_XL" })).toContain(
 				"<model>\nRunning model Kimi-K3-UD-Q2_K_XL (id: secondary, provider: llama-server-secondary).\n</model>",
 			);
+			// A resident identity that equals the addressed id drops the redundant id.
+			expect(build({ resident: "secondary" })).toContain(
+				"Running model secondary (provider: llama-server-secondary).",
+			);
 
-			const off = buildSystemPrompt({
-				cwd: "/tmp",
-				model: { ...model, modelSection: false },
-				selectedTools: [],
-				contextFiles: [],
-				skills: [],
-			});
-			expect(off).not.toContain("<model>");
+			expect(build({ template: false })).not.toContain("<model>");
 
-			const custom = buildSystemPrompt({
-				cwd: "/tmp",
-				model: { ...model, modelSection: "weights {verifyModel} on {provider} as {id}" },
-				selectedTools: [],
-				contextFiles: [],
-				skills: [],
-			});
+			const custom = build({ resident: "Kimi-K3-UD-Q2_K_XL", template: "weights {model} on {provider} as {id}" });
 			expect(custom).toContain(
 				"<model>\nweights Kimi-K3-UD-Q2_K_XL on llama-server-secondary as secondary\n</model>",
+			);
+			// The declared name stays available separately for templates that want both.
+			expect(build({ resident: "Kimi-K3-UD-Q2_K_XL", template: "{name} serves {model}" })).toContain(
+				"<model>\nSecondary model serves Kimi-K3-UD-Q2_K_XL\n</model>",
 			);
 		});
 
