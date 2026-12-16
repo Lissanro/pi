@@ -1,0 +1,124 @@
+/**
+ * Reading and probing a provider's model catalog: which model a server actually serves.
+ *
+ * A self-hosted server answers with whatever core it was started with, regardless of the model id
+ * a request addresses, so the catalog is the only place the served identity can be observed before
+ * a request. `/models` is the OpenAI-compatible listing; llama.cpp serves it at the server root and
+ * under `/v1`, and registers both to the same handler.
+ */
+
+/** Fields of a catalog entry this module reads. Entries are untrusted wire data. */
+interface CatalogEntry {
+	id?: unknown;
+	aliases?: unknown;
+	status?: { value?: unknown };
+}
+
+/** The outcome of asking a server which model it serves. */
+export type ModelCatalogProbe =
+	/** The identities the server reports as resident, most specific first. */
+	| { kind: "resident"; ids: string[] }
+	/** Reachable, but the catalog says nothing about what is served (for example a hosted catalog). */
+	| { kind: "undetermined" }
+	/**
+	 * The catalog could not be read. `retryable` distinguishes a server that is not loaded (network
+	 * failure, 5xx) from one that is up but has no catalog endpoint (4xx): the former can race the
+	 * request if an identity is assumed, the latter simply has no resident identity to report.
+	 */
+	| { kind: "unreachable"; reason: string; retryable: boolean };
+
+function catalogEntryIds(entry: CatalogEntry): string[] {
+	const ids = [entry.id, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
+	return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
+}
+
+/**
+ * The served identities from a catalog payload, or undefined when the payload does not determine
+ * them. A router marks the loaded entry with `status.value === "loaded"`; a single-model server
+ * lists the served model as its only entry; a hosted catalog lists many unrelated models and
+ * determines nothing.
+ */
+export function residentCatalogIds(payload: unknown): string[] | undefined {
+	const entries = Array.isArray((payload as { data?: unknown } | null)?.data)
+		? ((payload as { data: unknown[] }).data.filter(
+				(entry): entry is CatalogEntry => typeof entry === "object" && entry !== null,
+			) as CatalogEntry[])
+		: [];
+	const routed = entries.filter((entry) => typeof entry.status?.value === "string");
+	if (routed.length > 0) {
+		const loaded = routed
+			.filter((entry) => entry.status?.value === "loaded")
+			.flatMap((entry) => catalogEntryIds(entry));
+		return loaded.length > 0 ? loaded : undefined;
+	}
+	if (entries.length === 1) {
+		const ids = catalogEntryIds(entries[0]!);
+		return ids.length > 0 ? ids : undefined;
+	}
+	return undefined;
+}
+
+/**
+ * The display name of a served identity. A launcher without `--alias` reports the weights path as
+ * the model name, so the section names the weights rather than the mount point.
+ */
+export function residentDisplayName(id: string): string {
+	const basename = id.split(/[\\/]/u).pop() ?? id;
+	return basename.replace(/\.gguf$/iu, "") || id;
+}
+
+/** Whether a base URL points at a self-hosted server, whose catalog describes one machine's loaded core. */
+export function isSelfHostedBaseUrl(baseUrl: string): boolean {
+	let host: string;
+	try {
+		const url = new URL(baseUrl);
+		// Port 0 cannot address a listening server, so there is no catalog to read.
+		if (url.port === "0") return false;
+		host = url.hostname.toLowerCase();
+	} catch {
+		return false;
+	}
+	if (host === "localhost" || host === "[::1]" || host.endsWith(".local") || host.endsWith(".localhost")) return true;
+	if (!host.includes(".") && !host.includes(":")) return true;
+	const octets = host.split(".");
+	if (octets.length !== 4 || octets.some((octet) => !/^\d{1,3}$/u.test(octet))) return false;
+	const [a, b] = octets.map(Number) as [number, number, number, number];
+	if (a === 10 || a === 127 || (a === 192 && b === 168) || (a === 169 && b === 254)) return true;
+	if (a === 172 && b >= 16 && b <= 31) return true;
+	return a === 100 && b >= 64 && b <= 127;
+}
+
+/** Whether a catalog identity is the one a request addresses: exact id or alias first, substring second. */
+export function catalogIdMatches(residentId: string, expected: string): boolean {
+	const resident = residentId.toLowerCase();
+	const needle = expected.toLowerCase();
+	return resident === needle || resident.includes(needle);
+}
+
+/**
+ * Query a server's model catalog. Both catalog locations are tried, because a base URL carries
+ * whichever prefix its provider configured: llama.cpp answers at the root and under `/v1`,
+ * servers that only expose one of the two still answer here.
+ */
+export async function probeModelCatalog(baseUrl: string, signal: AbortSignal | undefined): Promise<ModelCatalogProbe> {
+	const trimmed = baseUrl.replace(/\/+$/u, "");
+	const urls = [...new Set([`${trimmed}/models`, `${trimmed.replace(/\/v1$/u, "")}/models`])];
+	let reason = "";
+	let retryable = false;
+	for (const url of urls) {
+		try {
+			const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+			if (!response.ok) {
+				reason = `the model catalog returned HTTP ${response.status}`;
+				if (response.status >= 500) retryable = true;
+				continue;
+			}
+			const ids = residentCatalogIds(await response.json());
+			return ids === undefined ? { kind: "undetermined" } : { kind: "resident", ids };
+		} catch (error) {
+			retryable = true;
+			reason = error instanceof Error ? error.message : String(error);
+		}
+	}
+	return { kind: "unreachable", reason: reason || "the model catalog could not be queried", retryable };
+}

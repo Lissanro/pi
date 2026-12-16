@@ -17,7 +17,8 @@ import { composeModelProvider } from "../src/core/provider-composer.ts";
 
 const PROVIDER_ID = "test-provider";
 const BASE_URL = "http://llama.local:5000/v1";
-const CATALOG_URL = "http://llama.local:5000/models";
+const CATALOG_URL = "http://llama.local:5000/v1/models";
+const ROOT_CATALOG_URL = "http://llama.local:5000/models";
 
 function fakeModel(): Model<Api> {
 	return {
@@ -163,6 +164,25 @@ describe("models.json verifyModel (resident model and response stream verificati
 		expect(events.filter((event) => event.type === "done")).toHaveLength(1);
 		expect(fetchMock).toHaveBeenCalledWith(
 			CATALOG_URL,
+			expect.objectContaining({ headers: { Accept: "application/json" } }),
+		);
+	});
+
+	test("a server that only serves the catalog at its root is still verified", async () => {
+		const fetchMock = vi.fn(async (url: string) => {
+			if (url === CATALOG_URL) return { ok: false, status: 404 } as unknown as Response;
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL.gguf" }] }),
+			} as unknown as Response;
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const { provider, model } = await setup({ verifyModel: "kimi-k3" });
+		const events = await collect(provider.stream(model, normalizeContext({ messages: [] }), undefined));
+		expect(errorMessages(events)).toHaveLength(0);
+		expect(fetchMock).toHaveBeenCalledWith(
+			ROOT_CATALOG_URL,
 			expect.objectContaining({ headers: { Accept: "application/json" } }),
 		);
 	});

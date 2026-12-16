@@ -29,6 +29,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import { classifierErrorResult, imageErrorResult } from "@earendil-works/pi-ai/utils/model-operations";
+import { catalogIdMatches, probeModelCatalog } from "./model-catalog.ts";
 import type { ModelConfig, ModelsJsonModel, ModelsJsonModelOverride, ModelsJsonProvider } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -561,71 +562,26 @@ function rawModelHeaders(
 	return Object.keys(headers).length > 0 ? headers : undefined;
 }
 
-/** Fields of a llama.cpp `/models` catalog entry that model verification reads. */
-interface LlamaCatalogEntry {
-	id?: unknown;
-	aliases?: unknown;
-	status?: { value?: unknown };
-}
-
-/** Strip the OpenAI-compatible `/v1` suffix: llama.cpp serves its model catalog at the server root. */
-function llamaServerRoot(baseUrl: string): string {
-	return baseUrl.replace(/\/+$/u, "").replace(/\/v1$/u, "") || baseUrl;
-}
-
-function catalogEntryIds(entry: LlamaCatalogEntry): string[] {
-	const ids = [entry.id, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
-	return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
-}
-
-function verifyModelMatches(residentId: string, expected: string): boolean {
-	const resident = residentId.toLowerCase();
-	const needle = expected.toLowerCase();
-	return resident === needle || resident.includes(needle);
-}
-
 /**
  * Verify that the expected model is the resident model on a llama.cpp server before the request is sent.
- * Router-mode catalogs mark the loaded entry with `status: { value: "loaded" }`; single-model servers list
- * the served model as their only catalog entry. Verification fails only while a model other than the
- * expected one is resident: an empty or undetermined catalog passes, so autoload and server-side load
- * failures surface as ordinary request outcomes instead of verification errors.
+ * Verification fails only while a model other than the expected one is resident: an undetermined catalog
+ * passes, so autoload and server-side load failures surface as ordinary request outcomes instead of
+ * verification errors.
  */
 async function verifyResidentModel(
 	model: Model<Api>,
 	expected: string,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
-	const root = llamaServerRoot(model.baseUrl);
-	let payload: unknown;
-	try {
-		const response = await fetch(`${root}/models`, { signal, headers: { Accept: "application/json" } });
-		if (!response.ok) throw new Error(`the model catalog returned HTTP ${response.status}`);
-		payload = await response.json();
-	} catch (error) {
+	const probe = await probeModelCatalog(model.baseUrl, signal);
+	if (probe.kind === "unreachable") {
 		throw new Error(
-			`model verification failed: could not query the model catalog at ${root}/models (${error instanceof Error ? error.message : String(error)})`,
+			`model verification failed: could not query the model catalog at ${model.baseUrl} (${probe.reason})`,
 		);
 	}
-	const entries = Array.isArray((payload as { data?: unknown } | null)?.data)
-		? (payload as { data: unknown[] }).data.filter(
-				(entry): entry is LlamaCatalogEntry => typeof entry === "object" && entry !== null,
-			)
-		: [];
-	const resident: string[] = [];
-	const routed = entries.filter(
-		(entry) => typeof (entry.status as { value?: unknown } | undefined)?.value === "string",
-	);
-	if (routed.length > 0) {
-		for (const entry of routed) {
-			if ((entry.status as { value: string }).value === "loaded") resident.push(...catalogEntryIds(entry));
-		}
-	} else if (entries.length === 1) {
-		resident.push(...catalogEntryIds(entries[0]!));
-	}
-	if (resident.length === 0 || resident.some((id) => verifyModelMatches(id, expected))) return;
+	if (probe.kind === "undetermined" || probe.ids.some((id) => catalogIdMatches(id, expected))) return;
 	throw new Error(
-		`model verification failed for ${model.provider}/${model.id}: expected model "${expected}" to be resident on ${root}, but the server reports [${resident.join(", ")}]`,
+		`model verification failed for ${model.provider}/${model.id}: expected model "${expected}" to be resident on ${model.baseUrl}, but the server reports [${probe.ids.join(", ")}]`,
 	);
 }
 
@@ -663,7 +619,7 @@ function withStreamModelGuard(model: Model<Api>, expected: string, options: Stre
 		onProviderStreamEvent: async (data, eventModel) => {
 			// The hook receives raw provider payloads, so the shape is a wire-format guess.
 			const reported = typeof data === "object" && data !== null ? (data as { model?: unknown }).model : undefined;
-			if (typeof reported === "string" && reported.length > 0 && !verifyModelMatches(reported, expected)) {
+			if (typeof reported === "string" && reported.length > 0 && !catalogIdMatches(reported, expected)) {
 				throw new Error(
 					`model stream mismatch for ${model.provider}/${model.id}: the server streamed model "${reported}", but "${expected}" is required; aborting without retry`,
 				);

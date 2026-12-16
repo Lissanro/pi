@@ -1,0 +1,231 @@
+import { fauxAssistantMessage, getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
+import { describe, expect, test } from "vitest";
+import { createHarness, type Harness } from "./suite/harness.ts";
+
+/** The model section the request's system messages resolve to. */
+function requestModelSection(context: TranscriptContext): string | null | undefined {
+	return getCurrentSystemMessage(context.messages)?.sections?.model;
+}
+
+/** Serve a swappable model catalog on every `/models` request; other requests keep the harness fetch. */
+function stubCatalog(initial: unknown): { set: (catalog: unknown) => void; urls: string[]; restore: () => void } {
+	const previousFetch = globalThis.fetch;
+	let catalog = initial;
+	const urls: string[] = [];
+	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+		const url = String(input);
+		if (url.endsWith("/models")) {
+			urls.push(url);
+			return Response.json(catalog);
+		}
+		return previousFetch(input, init);
+	}) as typeof globalThis.fetch;
+	return {
+		set: (next) => {
+			catalog = next;
+		},
+		urls,
+		restore: () => {
+			globalThis.fetch = previousFetch;
+		},
+	};
+}
+
+/** Point the harness model at an endpoint a catalog probe can meaningfully read. */
+async function selfHostedModel(harness: Harness): Promise<void> {
+	await harness.session.setModel({ ...harness.getModel(), baseUrl: "http://localhost:5000" });
+}
+
+describe("model section resident identity", () => {
+	test("the section names the model the server reports, not the declared one", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t-a104b-q2_k_xl.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			const { id, provider } = harness.getModel();
+			expect(requestModelSection(requests[0]!)).toBe(
+				`<model>\nRunning model Kimi-K3-2.8t-a104b-q2_k_xl (id: ${id}, provider: ${provider}).\n</model>`,
+			);
+			expect(stub.urls[0]).toContain("/models");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("a swapped substrate is named by the next request, and an unchanged one stays byte-identical", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			const capture = (context: TranscriptContext) => {
+				requests.push(context);
+				return fauxAssistantMessage(`answer-${requests.length}`);
+			};
+			harness.setResponses([capture]);
+			await harness.session.prompt("one");
+			expect(stub.urls.length).toBeGreaterThan(0);
+
+			// Nothing changed on the server: the catalog is read again before this request, and the
+			// section it carries is byte-identical, so its prefill cache survives.
+			const beforeUrls = stub.urls.length;
+			harness.setResponses([capture]);
+			await harness.session.prompt("two");
+			expect(stub.urls.length).toBeGreaterThan(beforeUrls);
+			expect(requestModelSection(requests[1]!)).toBe(requestModelSection(requests[0]!));
+			expect(requestModelSection(requests[1]!)).toContain("Kimi-K3-2.8t");
+
+			// The server now serves another core: the request that follows names it.
+			stub.set({ data: [{ id: "/mnt/neuro/models/GLM-5.2-744b.gguf" }] });
+			harness.setResponses([capture]);
+			await harness.session.prompt("three");
+			expect(requestModelSection(requests[2]!)).toContain("GLM-5.2-744b");
+			expect(harness.session.systemPrompt).toContain("GLM-5.2-744b");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("an unreachable catalog is retried until the server answers, not guessed", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		const previousFetch = globalThis.fetch;
+		let failures = 2; // both catalog locations of the first attempt
+		globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			if (String(input).endsWith("/models") && failures > 0) {
+				failures--;
+				throw new Error("connection refused");
+			}
+			return previousFetch(input, init);
+		}) as typeof globalThis.fetch;
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			expect(failures).toBe(0);
+			expect(requestModelSection(requests[0]!)).toContain("Kimi-K3-2.8t");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("a catalog that determines nothing keeps the declared identity", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "hosted-a" }, { id: "hosted-b" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			const { id, name, provider } = harness.getModel();
+			expect(requestModelSection(requests[0]!)).toBe(
+				`<model>\nRunning model ${name} (id: ${id}, provider: ${provider}).\n</model>`,
+			);
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("a continue attempt probes again and names a substrate swapped mid-run", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("partial", { stopReason: "aborted" });
+				},
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("partial continued");
+				},
+			]);
+			await harness.session.prompt("one");
+			stub.set({ data: [{ id: "/mnt/neuro/models/GLM-5.2-744b.gguf" }] });
+			await harness.session.continue();
+			expect(requests).toHaveLength(2);
+			expect(requestModelSection(requests[1]!)).toContain("GLM-5.2-744b");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("a frozen absence of the section is never probed and stays absent", async () => {
+		const harness = await createHarness({
+			modelsJson: { providers: { faux: { modelOverrides: { "faux-1": { modelSection: false } } } } },
+		});
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			expect(stub.urls).toHaveLength(0);
+			expect(requestModelSection(requests[0]!)).toBeUndefined();
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
+	test("a hosted provider's catalog is never probed and its declared identity stands", async () => {
+		const harness = await createHarness();
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/ignored.gguf" }] });
+		try {
+			const local = harness.getModel();
+			await harness.session.setModel({
+				...local,
+				id: "hosted-model",
+				name: "Hosted",
+				baseUrl: "https://openrouter.ai/api/v1",
+			});
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			expect(stub.urls).toHaveLength(0);
+			expect(requestModelSection(requests[0]!)).toContain("Running model Hosted (id: hosted-model");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+});

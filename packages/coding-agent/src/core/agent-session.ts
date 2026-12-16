@@ -144,6 +144,7 @@ import {
 	parseMessageEditsAndSwipesWithSources,
 } from "./message-edit.ts";
 import { type BashExecutionMessage, bashExecutionToText, type CustomMessage, convertToLlm } from "./messages.ts";
+import { catalogIdMatches, isSelfHostedBaseUrl, probeModelCatalog, residentDisplayName } from "./model-catalog.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
@@ -175,6 +176,7 @@ import {
 	diffSystemPromptSections,
 	type NormalizedBuildSystemPromptOptions,
 	normalizeBuildSystemPromptOptions,
+	renderModelSection,
 	type SystemPromptModel,
 	type SystemPromptSections,
 } from "./system-prompt.ts";
@@ -204,6 +206,14 @@ const runtimeStreamFunctions = new WeakMap<StreamFn, ModelRuntime>();
  * under-reserve window space, so the count uses a safe ceiling.
  */
 const COMPACTION_IMAGE_TOKENS = 4096;
+
+/**
+ * Upper bound on one catalog probe attempt. The catalog is local and answers in milliseconds; a
+ * hung server must not add its stall to every prompt. An unreachable server is probed again after
+ * RESIDENT_MODEL_RETRY_DELAY_MS, until it answers or the request is aborted.
+ */
+const RESIDENT_MODEL_PROBE_TIMEOUT_MS = 2000;
+const RESIDENT_MODEL_RETRY_DELAY_MS = 500;
 
 /** Mark `streamFn` as resolving auth through `modelRuntime` on its own. */
 export function markRuntimeStreamFunction(streamFn: StreamFn, modelRuntime: ModelRuntime): void {
@@ -746,6 +756,8 @@ export class AgentSession {
 	private _restoreSystemPrompt = true;
 	/** `--no-model-section`: render no model section, overriding models.json and the restored template. */
 	private _noModelSection: boolean;
+	/** The server-reported identity read by the last request probe, rendered into the section's values. */
+	private _residentModelIdentity?: string;
 	/** The live view handed to extensions, regenerated when the base options are replaced. */
 	private _livePromptOptions?: {
 		source: NormalizedBuildSystemPromptOptions;
@@ -808,6 +820,7 @@ export class AgentSession {
 		this._installAgentBoundaryHooks();
 		this._installHiddenDeclarationsProjection();
 		this._installAgentForcedPromptProjection();
+		this._installModelSectionProjection();
 		this._installAgentQueuedCompactStop();
 
 		this._buildRuntime({
@@ -1935,6 +1948,7 @@ export class AgentSession {
 			id,
 			name,
 			provider,
+			resident: this._residentModelIdentity,
 			template: this._noModelSection ? false : entry?.modelSection,
 		};
 	}
@@ -1954,6 +1968,50 @@ export class AgentSession {
 		// The section's values are live; its template is whatever the base options froze.
 		live.view.model = { ...this._promptModel(), template: this._baseSystemPromptOptions.model?.template };
 		return live.view;
+	}
+
+	/**
+	 * Render the model section for the request about to be sent. A self-hosted server answers with
+	 * whatever core it was started with, so its catalog is read before every request. An unreachable
+	 * catalog means the server is not loaded: assuming an identity would race the moment it comes
+	 * up, so the probe retries until it answers or the request is aborted. A reachable catalog that
+	 * determines nothing (a hosted provider, a multi-model listing) carries no served identity, and
+	 * the declared model names the request instead.
+	 */
+	private async _renderRequestModelSection(signal?: AbortSignal): Promise<string | undefined> {
+		const section = this._baseSystemPromptOptions.model;
+		const model = this.agent.state.model;
+		if (!section || section.template === false) return undefined;
+		if (!model || isVirtualModel(model) || !isSelfHostedBaseUrl(model.baseUrl)) return undefined;
+		let probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal));
+		while (probe.kind === "unreachable" && probe.retryable) {
+			// Without an abort signal there is no safe retry loop, and the prompt must not go out
+			// with an assumed identity. With an aborted one, dispatch reports the abort itself.
+			if (!signal) {
+				throw new Error(
+					`the model catalog at ${model.baseUrl} is unreachable (${probe.reason}); the served model cannot be named before the request`,
+				);
+			}
+			if (signal.aborted) return undefined;
+			await new Promise<void>((resolve) => setTimeout(resolve, RESIDENT_MODEL_RETRY_DELAY_MS));
+			probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal));
+		}
+		if (probe.kind !== "resident") {
+			// Undetermined, or a server without a catalog endpoint: the declared model names the request.
+			this._residentModelIdentity = undefined;
+			section.resident = undefined;
+			return renderModelSection(section);
+		}
+		const id = probe.ids.find((candidate) => catalogIdMatches(candidate, model.id)) ?? probe.ids[0]!;
+		this._residentModelIdentity = residentDisplayName(id);
+		section.resident = this._residentModelIdentity;
+		return renderModelSection(section);
+	}
+
+	private _catalogSignal(signal: AbortSignal | undefined): AbortSignal {
+		return signal
+			? AbortSignal.any([signal, AbortSignal.timeout(RESIDENT_MODEL_PROBE_TIMEOUT_MS)])
+			: AbortSignal.timeout(RESIDENT_MODEL_PROBE_TIMEOUT_MS);
 	}
 
 	/**
@@ -3525,6 +3583,34 @@ export class AgentSession {
 				content: forced,
 				...(current?.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),
 				timestamp: current?.timestamp ?? Date.now(),
+			};
+			return [head, ...transformed.filter((message) => message.role !== "system")];
+		};
+	}
+
+	/**
+	 * The model section's template is frozen in the transcript, but its values are read before every
+	 * request: the outgoing messages are projected with the freshly rendered section while the
+	 * transcript stays untouched. Initial prompts, later turns, and continuations all pass through
+	 * this transform, so a substrate swapped between requests is named by the very next request,
+	 * and an unchanged server leaves the prompt byte-identical. A session whose section is absent
+	 * keeps it absent and is never probed.
+	 */
+	private _installModelSectionProjection(): void {
+		const previousTransformContext = this.agent.transformContext;
+		this.agent.transformContext = async (messages, signal) => {
+			const transformed = previousTransformContext ? await previousTransformContext(messages, signal) : messages;
+			const current = getCurrentSystemMessage(transformed);
+			if (!current?.sections || !current.sections.model) return transformed;
+			const rendered = await this._renderRequestModelSection(signal);
+			if (rendered === undefined || rendered === current.sections.model) return transformed;
+			const head: SystemMessage = {
+				role: "system",
+				content: "",
+				sections: { ...current.sections, model: rendered },
+				...(current.toolsAdded ? { toolsAdded: current.toolsAdded } : {}),
+				...(current.toolsRemoved ? { toolsRemoved: current.toolsRemoved } : {}),
+				timestamp: current.timestamp ?? Date.now(),
 			};
 			return [head, ...transformed.filter((message) => message.role !== "system")];
 		};

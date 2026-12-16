@@ -171,6 +171,13 @@ export function renderModel({ id, name, provider, resident, template }: SystemPr
 	return `Running model ${model} (${details}).`;
 }
 
+/** The model section as the transcript stores it, tag included, or undefined when the section is omitted. */
+export function renderModelSection(model: SystemPromptModel | undefined): string | undefined {
+	if (!model) return undefined;
+	const content = renderModel(model);
+	return content === undefined ? undefined : `<model>\n${content}\n</model>`;
+}
+
 /** Build the ordered, independently replaceable sections of the structured system prompt. */
 export function buildSystemPromptSections(input: BuildSystemPromptOptions): SystemPromptSections {
 	const options = normalizeBuildSystemPromptOptions(input);

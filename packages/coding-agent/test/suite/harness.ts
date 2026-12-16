@@ -160,10 +160,12 @@ export async function createHarness(options: HarnessOptions = {}): Promise<Harne
 	// (localhost:0) would fail with connection-refused, which the token-count
 	// retry treats as a transient error and retries indefinitely. Return a clear
 	// 404 for /tokenize so callers fall back to the estimate, matching a provider
-	// without the endpoint. Other requests delegate to the real fetch.
+	// without the endpoint. The model catalog gets the same treatment: a 404 means this provider
+	// has no catalog to read, so the model-section probe keeps the declared identity instead of
+	// retrying an unreachable catalog. Other requests delegate to the real fetch.
 	globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
 		const url = String(input);
-		if (url.endsWith("/tokenize")) {
+		if (url.endsWith("/tokenize") || url.endsWith("/models")) {
 			return new Response("no endpoint", { status: 404 });
 		}
 		return realFetch(input, init);
