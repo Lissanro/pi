@@ -2419,6 +2419,9 @@ export class AgentSession {
 			if (entry.type !== "message") continue;
 			const message = entry.message;
 			if (message.role === "toolResult") continue;
+			// A system message at the tail is a prompt patch: prompt state, not a
+			// swipe unit. The swipeable unit sits before it.
+			if (message.role === "system") continue;
 			if (message.role === "assistant") {
 				if (isHarnessMessage(message)) {
 					const parent = entry.parentId ? this.sessionManager.getEntry(entry.parentId) : undefined;
@@ -4034,7 +4037,7 @@ export class AgentSession {
 				this._pendingPrefill = undefined;
 				this._prefillRestorePoint = undefined;
 				this._prefillTrailingEntries = [];
-				const last = this.agent.state.messages[this.agent.state.messages.length - 1];
+				const last = this._continuationTail();
 				if (last?.role === "assistant" && !isHarnessMessage(last)) {
 					// An explicit continue refuses: silently replacing the response on
 					// screen with a fresh one is regeneration, and /swipe does that.
@@ -6578,9 +6581,27 @@ export class AgentSession {
 	 * Detect the last effective assistant message that can be used as a prefill.
 	 * Returns undefined if no suitable message exists.
 	 */
-	private _detectPrefillCandidate(): AgentMessage | undefined {
+	/**
+	 * The last message ignoring trailing system messages: a section patch is prompt
+	 * state, not conversation, so continuation decisions (prefill detection, the
+	 * completed-response refusal, set-aside) look through it. Without this, a prompt
+	 * update applied while idle would hide an interrupted response from prefill
+	 * detection and turn a refusal into a silent regeneration.
+	 */
+	private _continuationTail(): AgentMessage | undefined {
 		const stripped = stripTrailingHarnessMessages(this.agent.state.messages);
-		const last = stripped[stripped.length - 1];
+		for (let i = stripped.length - 1; i >= 0; i--) {
+			if (stripped[i]!.role !== "system") return stripped[i];
+		}
+		return undefined;
+	}
+
+	/**
+	 * Detect the last effective assistant message that can be used as a prefill.
+	 * Returns undefined if no suitable message exists.
+	 */
+	private _detectPrefillCandidate(): AgentMessage | undefined {
+		const last = this._continuationTail();
 		if (!last || !this._canPrefillContinue(last)) {
 			return undefined;
 		}

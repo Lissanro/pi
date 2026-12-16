@@ -839,6 +839,37 @@ describe("system prompt updates", () => {
 		}
 	});
 
+	test("an update patch at the tail does not hide the completed response from /continue", async () => {
+		const { loader, setAppend } = controllableAppendLoader();
+		const harness = await createHarness({ resourceLoader: loader });
+		try {
+			harness.setResponses([fauxAssistantMessage("first")]);
+			await harness.session.prompt("one");
+			setAppend("updated append");
+			harness.session.reloadSystemPromptFromFiles();
+			// The patch tails the transcript; /continue must still see the completed
+			// response behind it and refuse instead of silently regenerating it.
+			await expect(harness.session.continue()).rejects.toThrow(/completed response/);
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	test("getSwipeGroup ignores a trailing update patch", async () => {
+		const { loader, setAppend } = controllableAppendLoader();
+		const harness = await createHarness({ resourceLoader: loader });
+		try {
+			harness.setResponses([fauxAssistantMessage("first")]);
+			await harness.session.prompt("one");
+			setAppend("updated append");
+			harness.session.reloadSystemPromptFromFiles();
+			// Prompt state at the tail is not a swipe unit: the unit sits before it.
+			expect(harness.session.getSwipeGroup()).toBeDefined();
+		} finally {
+			harness.cleanup();
+		}
+	});
+
 	test("a prompt update during a run defers to the next run's loadout", async () => {
 		const { loader, setAppend } = controllableAppendLoader();
 		const harness = await createHarness({ resourceLoader: loader });
