@@ -1,13 +1,13 @@
-// An MCP server's sign-in, beside the things, secrets, environments and Auth plugins (the sign-ins and their
-// flows), against a fake MCP server with its own OAuth authorization server (`oauth-server.ts`). A server answering 401
-// waits for a sign-in, started only through the server (Edit: not a Viewer, not a page naming it); the flow follows the
+// An MCP server's sign-in, beside the things, secrets, environments and Auth plugins (the sign-ins and their flows),
+// against a fake MCP server with its own OAuth authorization server (`oauth-server.ts`). A server answering 401 waits
+// for a sign-in, started only through the server (Edit: not a Viewer, not a page naming it); the flow follows the
 // server's challenge, refuses clear text off this machine and a server without a web address, and is completed by the
 // browser's return to Pi's loopback address or by the address the person pastes; `signIn` keeps the credential in
 // Secrets and the connection sends its access token. A token run out is refreshed, the rotated tokens written back to
 // Secrets; a refresh refused asks to sign in again. `signIn` refuses an attempt for another server or another flow
 // (leaving it for its own) and one at an address the server no longer has (its secret going again); signing in again
-// and out, and a new address, each take the replaced secret out of Secrets. A reload after an interrupted selection
-// keeps the committed token and removes its predecessor.
+// and out, and a new address, each take the replaced secret out of Secrets; an alias change keeps the sign-in. A reload
+// after an interrupted selection keeps the committed token and removes its predecessor.
 
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -31,7 +31,15 @@ import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { OneThing, ServerRuntime, ThingRecords } from "@earendil-works/p4/v1/server";
 import { CredentialSignIns } from "@earendil-works/p4/v1/server/auth";
 import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
-import { builtInPlugin, ids, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/p4/v1/testing";
+import {
+	builtInPlugin,
+	ids,
+	type KindServer,
+	kindServer,
+	pluginFacet,
+	standInConfig,
+	within,
+} from "@earendil-works/p4/v1/testing";
 import type { Person } from "../../../test/things/kind-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
@@ -40,6 +48,7 @@ import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
 import { McpSignIns } from "../sign-ins.ts";
 import { McpStore } from "../store.ts";
+import { serveConfigFiles } from "./config-stand-in.ts";
 import { browse, type OAuthMcp, oauthMcp } from "./oauth-server.ts";
 
 /** The secrets plugin's records' owner on the things store: its name. */
@@ -55,13 +64,21 @@ beforeEach(async () => {
 	dir = await realpath(await mkdtemp(join(tmpdir(), "p4-mcp-sign-in-")));
 	const runtime: PluginFacet<P4Principal> = {
 		name: "pi.server",
-		facet: defineFacet((host) =>
+		facet: defineFacet((host) => {
+			// This Pi's mcp.json, absent (`config-stand-in.ts`).
+			serveConfigFiles(host);
 			host.serve(ServerRuntime, {
 				// The things plugin reads the machine, Secrets the data directory, the connection the home.
 				compose: () =>
-					({ machine: { user: "ann", hostname: "test" }, dataDir: dir, home: dir }) as unknown as ServerRuntime,
-			}),
-		),
+					({
+						machine: { user: "ann", hostname: "test" },
+						config: standInConfig(),
+						dataDir: dir,
+						stateDir: dir,
+						home: dir,
+					}) as unknown as ServerRuntime,
+			});
+		}),
 	};
 	k = await kindServer({ name: mcpPlugin.name, root: ROOT, server: mcpServer }, McpServerKind, context, [
 		runtime,
@@ -276,7 +293,10 @@ describe("signing in", () => {
 		const server = await makeAs(ann, { kind: "http", url: "http://mcp.example.invalid/mcp" });
 		const attempt = await signInAs(ann, server, async () => assert.fail("no address to open"));
 		assert.ok(attempt.status === "ended");
-		assert.deepEqual(attempt.message.params, ["Signing in needs the server's address to start with https://."]);
+		assert.deepEqual(attempt.failure.said, {
+			kind: "theirs",
+			text: "Signing in needs the server's address to start with https://.",
+		});
 	});
 
 	// A page's start naming a thing is Auth's to refuse (its `credential-sign-ins.test.ts`).
@@ -457,5 +477,16 @@ describe("keeping the sign-in", () => {
 		);
 		assert.equal((await stored(server)).token, "");
 		assert.equal(await inSecrets(server, token), false);
+	});
+
+	it("keeps the sign-in through an alias change: the alias names the tools only", async () => {
+		const ann = await k.person("Ann");
+		const server = await makeAs(ann);
+		const attempt = await signedIn(ann, server);
+		await k.holding(ann, k.pi, server, (ref, ctx) => withTicks(ref, "edit")!.signIn({ attempt }, ctx));
+		const { token } = await stored(server);
+		await k.holding(ann, k.pi, server, (ref, ctx) => withTicks(ref, "edit")!.setAlias({ alias: "work" }, ctx));
+		assert.equal((await stored(server)).token, token, "the sign-in stays the thing's");
+		assert.ok(await inSecrets(server, token));
 	});
 });

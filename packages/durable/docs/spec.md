@@ -760,8 +760,11 @@ interface Conversation {
   ): Promise<Conversation>;
   compact(instructions: string | undefined, context: Context): Promise<TaskId<CompactionResult>>;
   reset(handoff: string | undefined, context: Context): Promise<void>;
-  /** `{ background: true }` also aborts background work under the conversation (section 5.4). */
-  abort(context: Context, options?: { readonly background?: boolean }): Promise<void>;
+  /**
+   * `{ background: true }` also aborts background work under the conversation (section 5.4). Resolves with the
+   * queued inputs it withdrew.
+   */
+  abort(context: Context, options?: { readonly background?: boolean }): Promise<ConversationAbortResult>;
   waitForIdle(context: Context): Promise<void>;
   /** The structural view (section 9.3) as a watch; `window` bounds its entries. */
   watch(context: Context, window?: ConversationWindow): Promise<ConversationWatch>;
@@ -1914,7 +1917,8 @@ graph, the scheduler, and submission waits, with the observers adapters attach
 (`observeDoc()`, `observeConversation()`, `observeTaskGraph()`, section 9.1). They
 advance watches and resolve waits, but run no task code: the abort signal of a task the commit newly marks
 follows in a microtask. Host `observeCommits()` observers run one microtask
-after the publication, before every wait the commit resolves and every abort it
+after the publication, after the `onRunEnd` hooks of the run ends the commit
+noted (section 8.8), before every wait the commit resolves and every abort it
 queues: those continuations are queued by the own observers, after the
 dispatch. There is no order between host listeners and watch listeners, nor
 `onWake`: they are independent observers of the commit, and a watch delivery
@@ -1925,7 +1929,8 @@ the first, and the continuations of the waits it resolves (`commit()`,
 
 ```text
 commit([.., 41, 42]) settles
-publish 41: caches, trackers, telemetry events, own observers (views advance, waits resolve)
+publish 41: caches, trackers, run ends noted (section 8.8), telemetry events, own observers (views advance, waits resolve)
+microtask: onRunEnd hooks of 41's run ends
 microtask: observeCommits() observers
 microtasks after it: wait continuations, session.commit() resolves, abort listeners
 microtasks, in no order relative to the above: watch listeners, onWake
@@ -2540,7 +2545,12 @@ background boundaries: it marks every live task that traversal ignoring the
 background flag reaches when the operation is admitted and withdraws the queued
 inputs of every conversation it reaches. It then waits until every task it
 marked is terminal and the conversation is ordinarily idle; background work
-created afterwards is neither marked nor awaited. `Conversation.waitForIdle()` waits until
+created afterwards is neither marked nor awaited. It resolves with the inputs it
+withdrew (`ConversationAbortResult`'s `withdrawn`; inputs kept with `onAbort: "keep"` are not among them),
+each its `pi.inbox` item (mode, content, entry) with its conversation, in ID
+order per conversation: the withdrawal and the marks are one
+commit, so a host that hands withdrawn inputs back to their senders misses none
+that arrived while it prepared the abort. `Conversation.waitForIdle()` waits until
 that traversal contains no live non-background task. Harness idle performs the
 same traversal from every ownerless conversation root rather than globally
 counting tasks, so ordinary work below a background owner does not block it.
@@ -3105,6 +3115,12 @@ type InboxItem =
   | { readonly id: SubmissionId; readonly mode: "write"; readonly entry: JsonObject };
 
 type InboxState = { items: InboxItem[] };
+
+/** A queued input `Conversation.abort()` withdrew, with its conversation. */
+type WithdrawnInput = Exclude<InboxItem, { mode: "write" }> & { readonly conversationId: ConversationId };
+
+/** What `Conversation.abort()` resolves with: the queued inputs it withdrew in its commit. */
+type ConversationAbortResult = { readonly withdrawn: readonly WithdrawnInput[] };
 ```
 
 | field | value |
@@ -3597,6 +3613,10 @@ signatures compatible across task versions is the task author's
 responsibility. Hooks run in extension order off the line; a crash before the
 consuming commit may rerun them. Abort errors always propagate.
 
+`onRunEnd` is the exception: an observer the Harness calls after the commit
+that ended a run, with a `RunEndApi`, never rerun and never awaited (section
+8.8). The rest of this section is about the hooks a task asks.
+
 | hook | composition | ordinary throw |
 |---|---|---|
 | `beforeRequest` | replacement chain | report, continue |
@@ -3607,6 +3627,7 @@ consuming commit may rerun them. Abort errors always propagate.
 | `afterTool` | result replacement chain | report, continue |
 | `afterTools` | all run; requested tasks concatenated in extension order | report, continue |
 | `afterRun` | all observers; requested tasks concatenated in extension order | report, continue |
+| `onRunEnd` | all observers, called by no task after the run's end (section 8.8) | report, continue |
 | `beforeCompact` | first decision wins | report, continue |
 
 Hooks use task memos for durable first-writer-wins decisions. There is no public
@@ -3621,6 +3642,8 @@ interface HookApi extends DocumentReader {
   readonly conversationId: ConversationId;
   /** The current `HarnessOptions.models`, read at each access. */
   readonly models: Models;
+  /** As `TaskRuntime.agent()` (section 5.1): the conversation's agent as the asking task's phase resolved it. */
+  agent(context: Context): Promise<Agent>;
   memo<T extends JsonValue>(name: string, context: Context): Promise<T | undefined>;
   memo<T extends JsonValue>(name: string, candidate: T, context: Context): Promise<T>;
   /** As `TaskRuntime.readSignal()` (section 5.7), in the asking task. */
@@ -3672,6 +3695,8 @@ interface GenerationHooks {
   ): HookResult<{ readonly tasks: readonly HookTask[] }>;
   /** After a run answered: the tasks to run before it ends (section 8.3). */
   afterRun(run: RunSummary, api: HookApi, context: Context): HookResult<{ readonly tasks: readonly HookTask[] }>;
+  /** Observe-only: every run's end, once, after the commit that ended it; never awaited (section 8.8). */
+  onRunEnd(end: RunEnd, api: RunEndApi, context: Context): void | Promise<void>;
 }
 
 /** What an `onYield` task completes with to continue the run. */
@@ -3690,6 +3715,49 @@ type RunSummary = {
   /** The run's last entry: the answer; for a `terminate` round its newest result, or the reset of its handoff. */
   readonly last: EntryId;
 };
+
+/** How a run ended, for `onRunEnd` (section 8.8). */
+type RunEnd =
+  /** It answered, and its inputs settled `done`: how, as for `afterRun`. */
+  | (RunSummary & {
+      readonly kind: "answered";
+      /** The generation whose commit ended the run; unique per run end. */
+      readonly taskId: TaskId;
+      /** Set when the run answered and the tasks it then waited for (`onYield`, `afterRun`) did not finish. */
+      readonly cut?: RunCut;
+    })
+  | {
+      /** It ended without an answer; `reason` and `detail` are those of `pi.live.runFailure` (section 8.2). */
+      readonly kind: "unanswered";
+      readonly reason: RunFailureReason;
+      readonly detail?: string;
+      readonly taskId: TaskId;
+      /** `pi.live.run.first`; absent for a run that has none. */
+      readonly first?: EntryId;
+      /**
+       * The conversation's newest entry when the run ended: what the ending commit appended for the run included,
+       * what it placed for a later run not. Absent only in a conversation without entries.
+       */
+      readonly last?: EntryId;
+    };
+
+/** How the after-answer tasks of a run that answered were cut short: aborted, its task faulted or orphaned, or cut off. */
+type RunCut = "aborted" | "faulted" | "orphaned" | "restart_limit";
+
+/** What an `onRunEnd` hook may use: committed reads of the run's conversation; no task runs it. */
+interface RunEndApi extends DocumentReader {
+  readonly conversationId: ConversationId;
+  readonly models: Models;
+  now(): number;
+  entry(id: EntryId, context: Context): Promise<EntryRecord | undefined>;
+  entry<D extends JsonValue>(token: Entry<D>, id: EntryId, context: Context): Promise<TypedEntry<D> | undefined>;
+  entries(
+    query: Omit<EntryQuery, "conversationId">,
+    limit: number,
+    cursor: Cursor | undefined,
+    context: Context,
+  ): Promise<Page<EntryRecord, Cursor>>;
+}
 
 /** A task a hook asks for, built by `hookTask(task, input)`, which types `input` by the task. */
 type HookTask = { readonly task: AnyTask; readonly input: JsonValue };
@@ -3950,7 +4018,7 @@ interface ConversationHandle {
    * appended entries carry the task's `byTaskId`. Rejects once the invocation is aborted or ended.
    */
   admit(tx: Tx, submission: SubmissionDraft): Promise<SubmissionId>;
-  abort(context: Context): Promise<void>;
+  abort(context: Context): Promise<ConversationAbortResult>;
   waitForIdle(context: Context): Promise<void>;
 }
 
@@ -4029,6 +4097,8 @@ type NestedToolExecutionResult = {
   readonly diagnostics: readonly ToolDiagnostic[];
   readonly usage?: Usage;
   readonly durationMs?: number;
+  /** What the call acted on: its tool's `subject()` of its recorded final arguments, for callers that list calls (below). */
+  readonly subject?: JsonObject;
 };
 
 type ToolRegistration<
@@ -4042,6 +4112,8 @@ type ToolRegistration<
   prepareArguments?(args: unknown): Static<TParameters>;
   /** Schema of `structuredOutput`; omitted, programs get the bounded output, collapsed (section 7.3). */
   readonly structuredOutputSchema?: object;
+  /** What a call acts on, for a caller listing its nested calls: a small object from its final arguments (below). */
+  subject?(args: Static<TParameters>): JsonObject;
   /** Who may call the tool; default both. */
   readonly callers?: readonly ("model" | "tools")[];
   readonly outputLimits?: {
@@ -4108,6 +4180,40 @@ schema-less tool's output as `structuredOutput`, but an interrupted or aborted
 call, whose result is built from its slot, then has none of them. Programs
 never get the partial output of an interrupted or aborted call. Nothing bounds how
 deeply calls nest; `callers` keeps a tool from being called by tools at all.
+
+**Subjects.** A caller that lists its nested calls, as code mode does in its
+result's `details`, keeps each call's arguments only cut for display (code mode:
+200 characters of their JSON), so a call whose arguments start with a long
+value (`write`'s content before its path) loses what it acted on; and even whole,
+the listed arguments are the request, which `prepareArguments` and `beforeTool`
+may change. A tool says what such a list should keep by declaring
+`subject(args)`: a small object from the call's recorded final arguments (after
+`prepareArguments`, validation, and `beforeTool`, as the intent stores them,
+whatever `execute` or `cancel` later does to the object it gets; a park of such
+a tool stores that copy, so the woken run gets it too), such as the path a file
+tool acts on; `write` and `edit` declare `{ path }`. It must be pure
+and fast. It is called outside the result commit when a nested call that reached
+intent settles, whatever its ending (done, an error result, a throw, an invalid
+park, interrupted, cut off `restartLimit` times, aborted while running or
+parked), once per settling attempt: an abort that wins before the result commit,
+or a crash between the call and the commit, settles again and calls it again.
+Only the committed result keeps a value, as the nested result's `subject`,
+stored with it and kept whole, and a stored result is never computed again (a
+keyed replay reads it). A call that never reached intent (unavailable, invalid,
+blocked, aborted at its gate) has none, and neither does a model-issued call,
+whose arguments its assistant entry keeps whole; none is computed when the tool
+no longer resolves or on an attempt that skips the hooks (past `restartLimit`,
+the last abort attempt), and a result synthesized for a faulted or orphaned task
+has none. Its compact JSON may have at most 1,024 characters (characters, not
+bytes): every listed call of a script keeps its subject whole and a script's
+calls are not bounded in number, so each stays small, with room for a long file
+path (1,024 is macOS's `PATH_MAX`) and its JSON quoting. A longer subject, a
+value that is not strict JSON, or a throw is dropped, never cut (a cut would not
+be JSON): the nested result gets a `warn` diagnostic `subject_dropped` saying
+why, and the Harness reports the tool's bug as an `extension_error` naming the
+tool's extension (section 10.1), as it does a tool's invalid
+`structuredOutput`. A stored result written before
+subjects existed has none; readers treat it as absent.
 
 The nested call's result does not go into its receipt, which stays
 `{ kind: "nested" }`. Its terminal commit writes the result as `result` into
@@ -4718,6 +4824,30 @@ with all four, and `createCodingTools({ images })`, the same with an image
 processor for `read`. They use only `api.env`; nothing installs them
 automatically.
 
+A tool's `path` is placed by `env.absolutePath()` as written: a leading `@`,
+Unicode spaces (U+00A0, U+2000-U+200A, U+202F, U+205F, U+3000) and the
+Unicode form are kept, since a name may really hold them (`会議　メモ.md`).
+`write` creates or replaces exactly that file, even when a file spelled
+otherwise exists. `read` and `edit` need an existing file and try, in order,
+the path as written, then its variants (a narrow no-break space before AM/PM
+as in macOS screenshot names, the NFD form, a curly apostrophe, NFD with a
+curly apostrophe), then the path with its Unicode spaces as plain ones and
+that path's variants; the first that `exists()` wins, so a model that typed
+`Screenshot 2024-01-01 at 10.00.00 AM.png` with a plain space still reads the
+file macOS named with U+202F, and one that typed U+00A0 for a plain space
+still finds it. Only the given spelling is varied (a `file://` URL's decoded
+path, each spelling written back as a URL), never the working or home folder
+it is placed in, and each spelling is placed only once the ones before
+it named nothing. An entry named as written wins even when it cannot be
+opened (a folder, a dangling link), so the tool fails on it rather than
+touching another file, and an `exists()` that fails (a file where a folder was
+expected, a lost link) ends the lookup with its error. A path with no other
+spelling is not looked up, and without a match the tool works on the path as
+written, so the error names it. On a match by another spelling, the tool's
+messages and `edit`'s patch name that spelling. NFD is only looked up, never
+written. A file URL's forms are written back name by name, percent-encoded, so
+a `%`, `\`, `?`, `#` or tab in a name stays part of it.
+
 `read` returns an image file, detected by content, as one image block with an
 `info` diagnostic (code `image`) saying its type and what was done to it, so
 programs get a bare `ImageContent`. An image must be read whole: unlike text,
@@ -5044,6 +5174,15 @@ document (`outputDir`) before writing to it, under fixed names (`output.txt`,
 `image-<n>.<ext>`): a rerun after a crash overwrites them instead of adding new
 ones.
 
+The extension's `afterTool` hook says where a tool only scripts reach is: a
+model-issued call (no `parent`) that fails `tool_unavailable` while the agent
+offers `codemode` and not the called tool, which is among its `callable` tools,
+gets the diagnostic "Tool X is not available as a direct tool call: call it from a
+codemode script, as `await tools.X(args)`". Models make such calls, since the
+`codemode` section names those tools. Nested calls, internal tools
+(`pi.codemode.*`), and a tool the next request offers (installed during the run)
+keep their message.
+
 With `models` (default on), scripts get the model catalog
 (`models.getModelsOfType`, `getAvailableOfType`, `getModelOfType`; journaled
 globals, configured `headers` removed) and `models.classify()` and
@@ -5062,11 +5201,14 @@ received generated images and showed none gets a note in its result. The tool's
 declaration carries the Lark grammar of the script source as
 `constrainedSampling`, which pi-ai applies for models that support it.
 
-The result's \`details\` list the script's tool calls in call order
-(\`CodemodeToolDetails\`: id, name, cut arguments, status \`ok\`/\`error\`/
-\`cancelled\`, duration, cut error), written once with the result; a call still
-running or not yet launched when the script ended is \`cancelled\`. While the
-script runs, UIs show its nested calls from \`pi.live.nestedTools\`.
+The result's `details` list the script's tool calls in call order
+(`CodemodeToolDetails`: id, name, cut arguments, status `ok`/`error`/
+`cancelled`, duration, cut error, and the call's `subject` whole when its
+result has one, section 7.3), written once with the result; a call still
+running or not yet launched when the script ended is `cancelled`, without a
+subject. A timed-out script's list takes each subject from its call's stored
+result, copied out of the transaction that reads it. While the
+script runs, UIs show its nested calls from `pi.live.nestedTools`.
 
 Three documents, two of them scoped to the code mode call's task:
 
@@ -5287,8 +5429,11 @@ type LiveState = {
      * tool-calling answer. A run started before it was recorded may lack it and gets its answer instead.
      */
     first?: EntryId;
-    /** The run answered and waits for the tasks its `afterRun` hooks asked for, listed once created (section 8.3). */
-    afterRun?: { tasks?: TaskId[] };
+    /**
+     * The run answered and waits for the tasks its `afterRun` hooks asked for, listed once created (section 8.3).
+     * `summary` is how it answered, which its end reports (section 8.8); a run held by an earlier version has none.
+     */
+    afterRun?: { tasks?: TaskId[]; summary?: RunSummary };
     /**
      * The answer's entry and the tasks an `onYield` hook asked for, while they decide whether it stands (section
      * 8.3); the inputs stay open meanwhile.
@@ -5420,7 +5565,7 @@ type CompactionStatus = {
 | version | `4` |
 | scope/history/fork | conversation, `latest`, `initial` |
 | `initial()` | `{}` |
-| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); from versions 1 to 3: a pending `generation.retry` and each `compactions` status's `retry` get `from` set to their `at` (the start is unknown: a backoff shown as due); `run.first`, `run.afterRun`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
+| `migrate()` | from version 1: `reason` of each `compactions` status and of `compactionFailure` renamed `trigger`; from versions 1 and 2: `run.turns` set to `0` where it is missing (section 3.6); from versions 1 to 3: a pending `generation.retry` and each `compactions` status's `retry` get `from` set to their `at` (the start is unknown: a backoff shown as due); `run.first`, `run.afterRun` and its `summary`, `run.yield`, `runFailure.first`, and the parked slot statuses are additions and need no step |
 | checkpoint | complete base whenever nothing runs: `generation` absent and no `running` tool or nested slot |
 | view mount | `docs["pi.live"]` |
 | created | with every Harness conversation (section 2.2) |
@@ -5705,8 +5850,8 @@ The run's inputs live in `pi.live.run`, not in the task input.
     steer, no follow-up, and no reset.
     When the phase's agent selects an `afterRun` hook and no continuation
     applies, the commit instead appends the answer, settles the run's inputs
-    `done`, keeps `run` with `inputs: []` and `afterRun: {}`, removes
-    `generation`, applies no boundary, and moves to `finish` with
+    `done`, keeps `run` with `inputs: []` and `afterRun: { summary }`, removes
+    `generation`, applies no boundary, and moves to `finish` with that summary,
     `{ reason: "answer", first, answer, last }`: `first` is `run.first`, or the
     answer when the run has none, and `answer` and `last` are the answer.
   - `toolUse` with at least one tool call: the commit appends the assistant
@@ -5849,8 +5994,9 @@ because the terminal record keeps it; the call is read from the assistant
 entry. A nested call (section 7.3) carries its call, since no entry holds it,
 and settles differently: its result commit records the result's `usage`
 (section 8.6), writes its result for programs to the caller's
-`NestedCallDoc` (section 7.3), marks its nested slot `done` with its
-summary, appends no entry, and ends with `{ kind: "nested" }`; `control` does
+`NestedCallDoc` (section 7.3), with the tool's `subject()` of the call's
+final arguments when it reached intent (section 7.3, "Subjects"), marks its
+nested slot `done` with its summary, appends no entry, and ends with `{ kind: "nested" }`; `control` does
 not apply.
 Below, `{ entryId }` is a model-issued call's result.
 
@@ -6242,6 +6388,87 @@ fails with `model_error`. A threshold generation sends its request anyway
 when the compaction completed (it found nothing to compact or was declined),
 and fails with `model_error` when it failed, faulted, was orphaned, or was
 aborted directly (section 8.3).
+
+### 8.8 Run ends
+
+A run ends in exactly one commit: the one that removes `pi.live.run` without
+handing it to another generation. That commit settles the run's inputs (they
+are already `done` for a run held for its after-run tasks), records
+`runFailure` when it did not answer, and notes the run's `RunEnd`. Every
+ending:
+
+| ending | `RunEnd` | written by |
+|---|---|---|
+| a final answer, also once `onYield` tasks let it stand | `answered`, `answer` | generation (`request`, `poll`, `yield`) |
+| a round whose calls, or an `afterTools` task, all asked to terminate | `answered`, `terminate` | generation (`tools`, `afterTools`) |
+| either of those held for `afterRun` tasks, once they are terminal or there were none | as at the answer | generation (`finish`, `drain`) |
+| a held or yielding run aborted, faulted, orphaned, or cut off `restartLimit` times | as at the answer, with `cut` | generation's abort handler or limit; scheduler cleanup (section 5.4) |
+| `model_error`, `no_model`, `nothing_to_answer`, `interrupted`, `restart_limit`, `turn_limit`, `reset` | `unanswered` | generation (sections 8.3, 8.5) |
+| `aborted` | `unanswered` | generation's abort handler; scheduler cleanup for one cut off `restartLimit` times |
+| `faulted`, `orphaned` | `unanswered` | scheduler cleanup (section 5.4) |
+
+Not run ends: an `onYield` continuation, the hand-over of a run from a tool
+round to the next generation (also after a handoff), and a reset or write
+placed while idle. A run whose generation is blocked does not end until it is
+aborted, as `orphaned`.
+
+`onRunEnd` hooks observe ends. The Harness calls them once for each run end,
+with its `RunEnd`, in the process whose Session published the ending commit:
+
+- **When:** one microtask after that commit's publication, before its host
+  observers (`observeCommits()`), before the waits it resolves continue
+  (`Submission.wait()`, `commit()`), and before any later commit is published.
+  A later run of the conversation, also one the ending commit started, runs no
+  phase before then, so its first hook (`beforeRequest`) comes after the end
+  of the run before it, and ends of one conversation come in the order the
+  runs ended.
+- **Whose:** the hooks of the extensions the conversation selects as of the
+  ending commit (its stored `pi.agent` extensions), resolved against the
+  registry and settings when they are called, in extension order. Every
+  end of the commit is resolved before any hook is called: a registry
+  callback (the snapshot, or its `installed()` and `extension()` lookups) or
+  the settings callback that throws then is reported once as a `host_error`,
+  and that commit's ends are called for no hook.
+- **How:** each hook is started at once and never awaited, so a slow or hanging
+  hook delays neither the next hook, nor a later end, nor the run, idle waits,
+  or close. A throw or a rejection is reported as an `extension_error` with
+  the extension and the conversation, and ignored; a rejection once its
+  context aborted (at close) is not reported, a synchronous throw always is.
+  The hook gets a `RunEndApi`
+  of committed reads, and the Harness's context, whose signal aborts when
+  close begins. It returns nothing and changes nothing: work that must be
+  durable is a task, as `afterRun` asks for.
+- **Exactly once while the process lives, at most once overall:** a run ends
+  in one commit, and the Harness calls the hooks iff that commit is published.
+  Nothing is stored for the call. A commit that fails before it is durable,
+  or is never published because the Session failed, calls nothing. A process
+  that stops (crash, eviction, reset) after the ending commit is stored and
+  before that microtask calls nothing, and no later process calls it for that
+  run. A commit admitted before close is published during close and calls its
+  hooks, with a context already aborted.
+- **Crash, close, and restart:** a run cut off by a crash or a close did not
+  end; it ends in the process that reopens and runs it (answered after a
+  resend or retry, `interrupted`, `restart_limit`, ...), which calls the hooks
+  once.
+- **Continue and successor runs:** a continue starts a new run with its own
+  end, whose `first` is the failed run's; the failed run's end was reported
+  when it failed. A run the ending commit starts (a queued input, or
+  `afterFailedRun: "continue"`) has its own end, reported after the first.
+- **Reset:** a queued reset placed at a tool round ends the run `unanswered`
+  with reason `reset`; its `last` is the run's newest entry before the reset.
+
+`RunEnd.taskId` is the generation that held the run when it ended, unique per
+run end. `first` and `last` bound the run's history for
+`api.entries({ minEntryId: first, maxEntryId: last })`, which also holds
+entries of others, such as display-only writes. A held run reports the
+summary it recorded when it answered. One held by an earlier version, which
+recorded none, takes it from its generation's checkpoint: in `finish`, the
+whole summary, which `finish` also records when it creates the tasks; in
+`drain`, only the answer, so the end reports reason `answer` with the answer
+as its last entry, also for a `terminate` round (the checkpoint keeps no
+more). A held outcome (section 5.5) keeps no checkpoint: such an older held run whose
+generation faults while work it owns is still live ends, in the scheduler's
+final commit, with neither, so `unanswered` with reason `faulted`.
 
 
 ## 9. Document observation and Chord
@@ -6637,8 +6864,14 @@ const resumed = await conversation.watch(context, transcript.resume);
 
 A window whose `before` lies past the newest entry the client has does not
 continue it: after a stall, an overflow, or a reconnect, the entries in between
-become a gap. While the client keeps up there is never one: the window only
-appends, and its splice removes entries the client already holds.
+become a gap, one per run of missing entries (a gap that ends at the newest
+known ID widens). While the client keeps up there is never one: the window only
+appends, and its splice removes entries the client already holds. An empty
+window only says that entries reach its `before`: past `newest` it opens or
+widens the gap up to it; at or before `newest` it changes nothing, since it may
+be an older value after which entries came. A window's `before` also shows that
+no entry lies between it and the window's first entry, so a gap keeps no IDs a
+window showed to hold none.
 `fillGap()` loads `pageSize` entries from the gap's start and shrinks it, or
 removes it once nothing is missing; `loadEarlier()` loads the page before the
 oldest entry held, and the `earlier` item disappears once a page reaches the
@@ -6648,12 +6881,19 @@ the entry after it.
 
 `items` is a plain array. A merge costs O(items), never re-sorts or
 re-fetches, and one that adds nothing returns the previous `items` array; with
-the same `docs` and `conversation` it returns the previous view itself.
-Concurrent `loadEarlier()` calls, and concurrent `fillGap()` calls for one gap,
-share one load, also when one passes a gap descriptor that has shrunk since; a
-load that rejects, or whose loader throws, is not kept, so the next call loads
+the same `docs` and `conversation` it returns the previous view itself. An item
+that stays keeps its object (an entry, the `earlier` marker, a gap whose bounds
+stay), so a renderer may key a gap's state by its item.
+Concurrent `loadEarlier()` calls share one load. Concurrent `fillGap()` calls
+resolving to the same start (the gap's `after`; a stale descriptor resolves to
+the gap it became) share one load, even if a window changed the gap's upper
+bound while the load was under way (what a widened gap misses past that page
+stays a gap, loaded next); a gap whose start moved loads on its own. A stale
+descriptor loads only a gap that overlaps what it stood for, never a neighbour.
+A load that
+rejects, or whose loader throws, is not kept, so the next call loads
 again. A page without a next cursor, or without items, ends the range: the gap
-closes, or the transcript's start is reached. An empty window adds nothing.
+closes, or the transcript's start is reached. An empty window adds no entries.
 `loadEarlier()` before the first merge rejects; after the start is reached, and
 `fillGap()` for a gap that is gone, return the current view.
 Keeping the scroll position when items are inserted above is the renderer's
@@ -7129,9 +7369,11 @@ views keep it.
   (`missing_task`), older than the task (`task_too_old`), or newer without a
   `migrate` (`migration_failed`);
 - `task_error`: a task's own `runtime.report()`, or a failure running it;
-- `extension_error`: hooks, wrappers, system prompt sections, and a tool's
-  invalid structured output, with the task that ran them, or for a wrapper
-  outside a task the conversation whose agent was resolved;
+- `extension_error`: hooks, wrappers, system prompt sections, a tool's
+  invalid structured output, and a nested call's dropped subject (a tool's
+  `subject()` threw or gave one too long or not strict JSON), with the task
+  that ran them, or for a wrapper outside a task the conversation whose agent
+  was resolved;
 - `host_error`: a host callback, by its `HarnessOptions` name: `now`,
   `settings`, `registry`, `env`, `models` for provider calls such as cancelling
   a deferred response, `setTimer`, `onWake`, or `telemetry` for a telemetry
@@ -7344,6 +7586,12 @@ These are contracts, not invitations to add defensive machinery:
 - **Missing after-run tasks:** an after-run task whose definition is uninstalled
   stays blocked, and so does its run: the conversation is busy until Stop
   orphans the task.
+- **Run ends are not redelivered:** an `onRunEnd` hook is called by the process
+  that published the run's end, or by none: a crash right after the ending
+  commit loses the call. Keep in its state only what that process's memory
+  holds anyway; durable work at a run's end is a task, and a durable record of
+  why the newest run failed is `pi.live.runFailure`. The Harness never awaits
+  the hook: it delays nothing, and nothing waits for it.
 - **Fix loops:** a follow-up an after-run task submits starts a run with a fresh
   turn budget, which asks `afterRun` again; `maxTurns` does not bound the loop,
   the extension does, for example with a counter in its own document.

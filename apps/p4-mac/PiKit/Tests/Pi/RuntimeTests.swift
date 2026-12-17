@@ -209,6 +209,17 @@ import Testing
 			FileManager.default.fileExists(atPath: first.directory.appending(path: "kept").path(percentEncoded: false)))
 	}
 
+	@Test func `The key of a manifest read in several pieces is its sha256, the name copies already have`() throws {
+		// Over a piece and no multiple of it: a last piece that is short.
+		var files = Fixture.files
+		for index in 0..<1_000 { files["p4/node_modules/many/\(index).js"] = "\(index)" }
+		try fixture.write(files)
+		let size = try #require(
+			try fixture.payload.appending(path: "MANIFEST").resourceValues(forKeys: [.fileSizeKey]).fileSize)
+		try #require(size > hashPieceSize && size % hashPieceSize != 0)
+		#expect(try fixture.copy().key == (try fixture.key))
+	}
+
 	@Test func aNewPayloadsCopyLeavesTheOtherCopiesAlone() throws {
 		let old = try fixture.copy()
 		var files = Fixture.files
@@ -221,64 +232,25 @@ import Testing
 		#expect(try String(contentsOf: new.node, encoding: .utf8) == "a newer node")
 	}
 
-	@Test func aRemovedCopyIsGoneAndItsKeyIsCopiedAnew() throws {
-		let first = try fixture.copy()
-		try Data("kept".utf8).write(to: first.directory.appending(path: "kept"))
-		let root = fixture.root
-		try bounded { try removeRuntimeCopy(first.key, from: root) }
-		#expect(try fixture.copies() == [])
-		let again = try fixture.copy()
-		#expect(again == first)
-		#expect(
-			!FileManager.default.fileExists(atPath: again.directory.appending(path: "kept").path(percentEncoded: false))
-		)
-	}
-
-	@Test(arguments: ["../outside", "Current", String(repeating: "A", count: 64)])
-	func aKeyThatIsNoKeyIsNotRemoved(key: String) throws {
-		let outside = fixture.root.deletingLastPathComponent().appending(path: "outside", directoryHint: .isDirectory)
-		try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
-		_ = try fixture.copy()
-		let root = fixture.root
-		#expect(throws: RuntimeCopyError.notAKey(key)) {
-			try bounded { try removeRuntimeCopy(key, from: root) }
-		}
-		#expect(FileManager.default.fileExists(atPath: outside.path(percentEncoded: false)))
-		let none = fixture.folder.appending(path: "no-root", directoryHint: .isDirectory)
-		#expect(throws: RuntimeCopyError.notAKey(key), "also without a root") {
-			try bounded { try removeRuntimeCopy(key, from: none) }
-		}
-	}
-
-	@Test func aCopyWithAReadOnlyFolderIsRemoved() throws {
-		let copy = try fixture.copy()
-		try #require(chmod(copy.directory.appending(path: "node/bin").path(percentEncoded: false), 0o555) == 0)
-		let root = fixture.root
-		try bounded { try removeRuntimeCopy(copy.key, from: root) }
-		#expect(try fixture.copies() == [])
-	}
-
 	@Test func aPayloadReplacedWhileItIsCopiedLeavesNothingUnderTheKeyItWasReadAs() throws {
-		// The manifest as the copy read it before waiting for the lock; the app replaced meanwhile (an update).
-		let read = try Data(contentsOf: fixture.payload.appending(path: "MANIFEST"))
+		// The manifest's key as the copy read it before waiting for the lock; the app replaced meanwhile (an update).
+		let key = SHA256.hash(data: try Data(contentsOf: fixture.payload.appending(path: "MANIFEST")))
 		var files = Fixture.files
 		files["build.json"] = #"{ "commit": "def456", "committedAt": "2026-12-02T15:04:05Z", "node": "v26.13.1" }"#
 		try fixture.write(files)
 		let (payload, root) = (fixture.payload, fixture.root)
 		#expect(throws: RuntimeCopyError.changed) {
-			try bounded { try copyRuntime(manifest: read, from: payload, into: root) }
+			try bounded { try copyRuntime(key: key, from: payload, into: root) }
 		}
 		#expect(try fixture.copies() == [])
 		#expect(try fixture.copy().build.commit == "def456", "the next copy is the payload as it is then")
 	}
 
 	@Test func whatACrashLeftInAStagingFolderIsClearedByTheNextCopy() throws {
-		// A copy that stopped half done, and a removal that stopped half done.
-		for name in [".staging-copy", ".staging-removal"] {
-			let folder = fixture.root.appending(path: name, directoryHint: .isDirectory)
-			try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-			try Data("half".utf8).write(to: folder.appending(path: "half"))
-		}
+		// A copy that stopped half done.
+		let folder = fixture.root.appending(path: ".staging-copy", directoryHint: .isDirectory)
+		try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+		try Data("half".utf8).write(to: folder.appending(path: "half"))
 		let copy = try fixture.copy()
 		#expect(try fixture.copies() == [copy.key])
 	}
@@ -390,7 +362,7 @@ import Testing
 	}
 }
 
-/// Runs `work` (a copy, a removal) on a thread of its own and returns what it gave, failing the test unless it ended
+/// Runs `work` (a copy) on a thread of its own and returns what it gave, failing the test unless it ended
 /// within 30 s: a runtime lock left held (`flock`) would block the test's own thread, which the suite's time limit
 /// cannot end (README, "How the tests are written").
 ///

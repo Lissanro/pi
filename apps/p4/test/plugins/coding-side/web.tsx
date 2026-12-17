@@ -4,7 +4,9 @@
 // page (a history step on a desktop), `replace` with another; `other` has no piece. The tool card of `side_open`
 // (written by `test/plugins/transcript-answer`'s `call`) opens `notes` at the call's `what` through `useSessionSide`,
 // and says so when there is no side pane to open (a session's own view). Both cards' results show in place, right after
-// their call: the tests write calls with no answer after them. Both entries count their mounts on the page.
+// their call: the tests write calls with no answer after them. Both entries count their mounts on the page. The
+// controls that open with the focus (`go`, a card's open) are buttons, so a press on one in a pane not focused is that
+// open alone, as for any control inside a pane.
 
 import { defineFacet, type SessionId, type ThingId, Translations } from "@earendil-works/p4/v1";
 import { DescriptionIcon, plugin, type RouteShape } from "@earendil-works/p4/v1/web";
@@ -106,38 +108,34 @@ export default defineFacet((_host, self) => {
 		sidePart({
 			token: NOTES,
 			title: messages.message("notes"),
-			Icon: DescriptionIcon,
+			icon: DescriptionIcon,
 			component: NotesPane,
 			route: pages,
 		}),
 		sidePart({
 			token: OTHER,
 			title: messages.message("other"),
-			Icon: DescriptionIcon,
+			icon: DescriptionIcon,
 			component: OtherPane,
 		}),
 	]);
 	toolCard(self, "side_open", {
 		describe: (call) => ({
-			label: {
-				kind: "tool",
-				verb: messages.message("opened"),
-				object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
-			},
+			kind: "tool",
+			verb: messages.message("opened"),
+			object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
 		}),
 		hasResult: () => "inline",
-		Result: ({ call }) => <OpenResult what={call.args.kind === "object" ? String(call.args.value.what) : ""} />,
+		result: ({ call }) => <OpenResult what={call.args.kind === "object" ? String(call.args.value.what) : ""} />,
 	});
 	toolCard(self, "thing_open", {
 		describe: (call) => ({
-			label: {
-				kind: "tool",
-				verb: messages.message("opened"),
-				object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
-			},
+			kind: "tool",
+			verb: messages.message("opened"),
+			object: call.args.kind === "object" ? String(call.args.value.what) : undefined,
 		}),
 		hasResult: () => "inline",
-		Result: ({ call }) => <ThingResult what={call.args.kind === "object" ? String(call.args.value.what) : ""} />,
+		result: ({ call }) => <ThingResult what={call.args.kind === "object" ? String(call.args.value.what) : ""} />,
 	});
 	self.contribute(Translations, messages.translations);
 });

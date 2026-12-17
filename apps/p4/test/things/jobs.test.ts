@@ -22,6 +22,9 @@ import {
 	callerKeyOf,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	editor,
+	method,
+	obj,
 	type P4Principal,
 	type PluginFacet,
 	type PluginName,
@@ -40,10 +43,13 @@ import {
 	ThingCleanups,
 	ThingRecords,
 	thingServer,
+	workspaceServer,
 } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, within } from "@earendil-works/p4/v1/testing";
+import { CLEANUP_RERUNS, type RunningCalls, ThingCalls } from "../../src/things/calls.ts";
 import { KindHooks, ThingsStore } from "../../src/things/contract.server.ts";
 import type { CleanupSource } from "../../src/things/contract.ts";
+import { FIRST_DELAY } from "../../src/things/jobs.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { eventually } from "../until.ts";
@@ -60,8 +66,8 @@ const label = (key: string) => ({ namespace: "test", key, params: [] });
 /** A kind whose `deleted` and `workspaceGone` hooks do as `behaviour` says, recording each call. */
 const Fragile = testNames.thing("fragile", { version: 1, ticks: { use: { label: label("use") } } });
 
-/** What the hooks do now: hang until their run is cut off, take a while whatever happens, throw, or clear. */
-let behaviour: "hang" | "slow" | "throw" | "clear" = "clear";
+/** What the hooks do now: hang until cut off, wait for the test even across an abort, throw, or clear. */
+let behaviour: "hang" | Promise<void> | "throw" | "clear" = "clear";
 /**
  * The things `deleted` was called for, the workspaces `workspaceGone` was, the persons a `PersonsRemoved` step was
  * asked about.
@@ -71,11 +77,11 @@ const calls: string[] = [];
 const told: string[] = [];
 const signedOut: string[] = [];
 
-/** Does as `behaviour` says (deaf to the abort when slow: the store attempt it runs on drains for as long). */
+/** Does as `behaviour` says (deaf to the abort while gated: the store attempt it runs on drains for as long). */
 async function behave(ctx: Context): Promise<void> {
 	if (behaviour === "throw") throw new Error("not yet");
-	if (behaviour === "slow") await new Promise((resolve) => setTimeout(resolve, 1_000));
-	if (behaviour === "hang") await untilAborted(ctx);
+	if (behaviour === "hang") return untilAborted(ctx);
+	if (behaviour !== "clear") await behaviour;
 }
 
 const facet = () =>
@@ -146,6 +152,7 @@ async function crashedFiveTimes(
 		w = await open(ids.workspace(w.path), more);
 		if (crash < 5) await again(w, crash + 1);
 	}
+	await eventually(() => w.errors.some(({ kind }) => kind === "job_interrupted"), Boolean);
 	return w;
 }
 
@@ -156,11 +163,14 @@ const reached = (list: readonly string[], count: number) =>
 		(now) => now >= count,
 	);
 
-/** For a while nothing more is added to `list` (it has `count` entries) and job `job` has one run: it waits. */
+/** The host, its registries and SQLite run in this process: let the current work's microtasks settle. */
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+
+/** After a crash limit, a reload or a hook call, nothing more runs and the job is still pending. */
 async function waiting(w: World, job: string, list: readonly string[], count: number): Promise<void> {
-	await new Promise((resolve) => setTimeout(resolve, 300));
-	assert.equal(list.length, count);
-	assert.equal(w.runs(job), 1);
+	await turn();
+	assert.equal(list.length, count, "nothing more runs while the run waits");
+	assert.equal(w.runs(job), 1, "the run waits for the calls beside it");
 }
 
 /** Job `job` has no run left in `w`. */
@@ -182,7 +192,7 @@ async function removed(w: World) {
 /** `calls` has `count` entries. */
 const called = (count: number) => reached(calls, count);
 
-/** Nothing more is called for a while: the retire run waits. */
+/** Nothing more is called: the retire run waits. */
 const waits = (w: World, count: number) => waiting(w, "pi.things.retire", calls, count);
 
 /** A removed thing whose `deleted` hangs, cut off by five crashes: the world of the start that chained its run. */
@@ -243,19 +253,27 @@ describe("a removed thing's delete (`pi.things.retire`)", () => {
 		const reported = t.mock.method(console, "error", () => {});
 		behaviour = "throw";
 		const w = await open();
+		// The real 1 s and 2 s backoffs run in pending-makes.test.ts. Let each failure commit before advancing.
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const thing = await removed(w);
-		await called(2);
+		await turn();
+		assert.equal(calls.length, 1);
+		t.mock.timers.tick(FIRST_DELAY);
+		await turn();
+		assert.equal(calls.length, 2);
 		assert.ok(
 			reported.mock.calls.some((call) =>
 				String(call.arguments[0]).includes(`the retirement of ${Fragile.name} ${thing}`),
 			),
 		);
 		behaviour = "clear";
+		t.mock.timers.tick(2 * FIRST_DELAY);
+		t.mock.timers.reset();
 		await eventually(
 			() => w.runs("pi.things.retire"),
 			(count) => count === 0,
 		);
-		assert.ok(calls.every((each) => each === thing));
+		assert.deepEqual(calls, [thing, thing, thing]);
 	});
 
 	it("is never given up: five crashes, then no sixth run until new code: a reload of the kind's plugin", async () => {
@@ -273,7 +291,10 @@ describe("a removed thing's delete (`pi.things.retire`)", () => {
 	it("after five crashes, a reload of another kind's plugin is no new code for it: still no sixth run", async () => {
 		const { w } = await retireCrashedFiveTimes();
 		// The board's plugin composes new registry entries for every kind, Fragile's contribution unchanged.
+		const hooks = await w.host.registry(KindHooks, context);
+		const before = hooks.value;
 		await w.reload(BOARD_PATH, context);
+		await until(hooks, (now) => now !== before, within("the board hooks reloaded", context));
 		await waits(w, 5);
 	});
 
@@ -306,7 +327,10 @@ describe("a removed thing's delete (`pi.things.retire`)", () => {
 		const w = await crashedFiveTimes(first, (_next, run) => reached(cleanings, run), [hanging, unrelated]);
 		await waiting(w, "pi.things.retire", cleanings, 5);
 		// Another owner's cleanup, holding no record of the thing, reloaded: not what the retirement runs.
+		const cleanups = await w.host.registry(ThingCleanups, context);
+		const before = cleanups.value;
 		await w.reload(other, context, cleanup(other, async () => {}).facet);
+		await until(cleanups, (now) => now !== before, within("the other cleanup reloaded", context));
 		await waiting(w, "pi.things.retire", cleanings, 5);
 		// The owner's corrected cleanup is new code: the run goes on and clears.
 		await w.reload(
@@ -405,7 +429,7 @@ describe("a workspace's removal (`pi.things.remove`) and its telling (`pi.things
 		const w = await crashedFiveTimes(first, async () => {});
 		// Started again in this process: nothing more is cleared.
 		const left = w.rows("workspaces").length;
-		await new Promise((resolve) => setTimeout(resolve, 300));
+		await turn();
 		assert.equal(w.rows("workspaces").length, left);
 		assert.ok(left > 1);
 		assert.equal(w.runs("pi.things.remove"), 1);
@@ -529,7 +553,7 @@ describe("the steps for removed persons (`pi.things.sign-out`)", () => {
 });
 
 describe("a reload of the things plugin while a store job runs", () => {
-	it("a question asked meanwhile is answered by the next World alone, and a thing held across it stays live", async () => {
+	it("a question asked meanwhile is answered by the next World alone, and a thing held across it stays live", async (t) => {
 		const w = await open();
 		const store = await w.host.get(ThingsStore, {}, context);
 		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
@@ -550,17 +574,22 @@ describe("a reload of the things plugin while a store job runs", () => {
 		(await held.state.watch(context)).start(async (call) => {
 			if (call.kind === "value") states.push(call.value.kind);
 		});
-		behaviour = "slow";
+		const gate = Promise.withResolvers<void>();
+		t.after(() => gate.resolve());
+		behaviour = gate.promise;
 		await removed(w);
 		await called(1);
 		await w.reload("pi.things", context);
 		// The delete still runs: asked now, the question is the next store's World's alone (5 computes at depth 5).
 		const computes = w.count(thingsPlugin.id("world-computes"));
-		const asked = await w.host.get(
+		const asking = w.host.get(
 			Gives,
 			{ workspace: at, callerKey: callerKeyOf({ kind: "person", person: ada }) },
 			context,
 		);
+		// Let the question reach the host before the old job can drain and its replacement run.
+		setImmediate(gate.resolve);
+		const asked = await asking;
 		await eventually(
 			() => w.runs("pi.things.retire"),
 			(count) => count === 0,
@@ -570,5 +599,413 @@ describe("a reload of the things plugin while a store job runs", () => {
 		assert.ok(!states.includes("failed"), states.join(","));
 		asked.release();
 		held.release();
+	});
+});
+
+/**
+ * What the ledger's calls wrote, as a kind's store would hold it: each thing's rows (its `deleted` clears them), each
+ * workspace's rows a kind keeps for it (`workspaceGone` clears them) and the workspace kind's own rows (its `deleted`
+ * clears them); the hooks' calls in order; what a call waits for before it writes, and how many calls entered.
+ */
+const LEDGER = {
+	rows: new Set<string>(),
+	here: new Set<string>(),
+	own: new Set<string>(),
+	deleted: [] as string[],
+	gone: [] as string[],
+	ownDeleted: [] as string[],
+	gate: undefined as Promise<void> | undefined,
+	/** Opens the gate a case closed (a case that failed opens it after it, so its world closes at once). */
+	open: undefined as (() => void) | undefined,
+	entered: 0,
+	/** Which `deleted` call throws (1-based; 0: none). */
+	throwOn: 0,
+	/** Whether the ledger's `making` throws (its make refused after it started). */
+	refuse: false,
+	/** Runs inside the thing's `deleted`, after it cleared, on the call it is set for (1-based). */
+	during: undefined as { readonly run: number; readonly fn: (thing: string) => Promise<void> } | undefined,
+};
+
+/** A kind whose one method waits for `LEDGER.gate`, then writes under its thing and workspace. */
+const Ledger = testNames.thing("ledger", {
+	version: 1,
+	methods: { write: method() },
+	ticks: { use: { label: label("use"), gives: ["write"] } },
+});
+
+/** A workspace kind whose `deleted` clears the rows the ledger's calls wrote for the workspace itself. */
+const Ledgers = testNames.workspace("ledgers", { leaf: false, make: { atLeast: editor }, input: obj({}) });
+
+const LEDGER_PLUGIN = ids.plugin("ledger");
+
+const ledgerFacet = () =>
+	defineFacet((host) => {
+		thingServer(host, Ledger, {
+			making: async () => {
+				if (LEDGER.refuse) throw new Error("not this one");
+			},
+			implement: ({ thing, workspace }) => ({
+				write: async () => {
+					LEDGER.entered++;
+					await LEDGER.gate;
+					LEDGER.rows.add(thing);
+					LEDGER.here.add(workspace);
+					LEDGER.own.add(workspace);
+					return null;
+				},
+			}),
+			deleted: async (thing) => {
+				LEDGER.deleted.push(thing);
+				if (LEDGER.deleted.length === LEDGER.throwOn) throw new Error("not yet");
+				LEDGER.rows.delete(thing);
+				if (LEDGER.during?.run === LEDGER.deleted.length) await LEDGER.during.fn(thing);
+			},
+			workspaceGone: async (workspace) => {
+				LEDGER.gone.push(workspace);
+				LEDGER.here.delete(workspace);
+			},
+		});
+		workspaceServer(host, Ledgers, {
+			deleted: async (workspace) => {
+				LEDGER.ownDeleted.push(workspace);
+				LEDGER.own.delete(workspace);
+			},
+		});
+	});
+
+/** The ledger's earlier version: `pair` writes twice (removed since: the ledger serves it by a replacement). */
+const LedgerPair = testNames.thing("ledger", {
+	version: 1,
+	methods: { pair: method(), write: method() },
+	ticks: { use: { label: label("use"), gives: ["pair", "write"] } },
+});
+
+/** What the ledger's replacement of `pair` waits for between its two writes, and whether it got there. */
+const PAIR = { gate: undefined as Promise<void> | undefined, between: false };
+
+/**
+ * The ledger at version 2 (`pair` removed): an older holder's `pair` is a replacement writing through `write` twice,
+ * waiting for `PAIR.gate` between (each write as `write` does: under its thing).
+ */
+const LedgerV2 = LedgerPair.evolve((e) => e.removeMethod("pair").changeTick("use", { gives: ["write"] }));
+
+const ledgerPairFacet = () =>
+	defineFacet((host) => {
+		workspaceServer(host, Ledgers, {});
+		thingServer(host, LedgerV2, {
+			implement: ({ thing }) => ({
+				write: async () => {
+					LEDGER.rows.add(thing);
+					return null;
+				},
+			}),
+			accepts: {
+				1: {
+					methods: {
+						pair: {
+							call: async (_args, ctx, current) => {
+								await current.write!(ctx);
+								PAIR.between = true;
+								await PAIR.gate;
+								await current.write!(ctx);
+								return null;
+							},
+						},
+					},
+				},
+			},
+			deleted: async (thing) => {
+				LEDGER.deleted.push(thing);
+				LEDGER.rows.delete(thing);
+			},
+		});
+	});
+
+describe("running calls beside a retirement or a telling (target §22)", () => {
+	afterEach(() => {
+		LEDGER.open?.();
+		LEDGER.open = undefined;
+		LEDGER.rows.clear();
+		LEDGER.here.clear();
+		LEDGER.own.clear();
+		LEDGER.deleted.length = 0;
+		LEDGER.gone.length = 0;
+		LEDGER.ownDeleted.length = 0;
+		LEDGER.gate = undefined;
+		LEDGER.entered = 0;
+		LEDGER.throwOn = 0;
+		LEDGER.refuse = false;
+		LEDGER.during = undefined;
+		PAIR.gate = undefined;
+		PAIR.between = false;
+	});
+
+	/** A world with the ledger (on `at` if given), a ledger workspace in Pi and `count` ledgers made in it. */
+	async function ledgers(count: number, at?: WorkspaceId, facet = ledgerFacet()) {
+		const w = await open(at, [{ name: LEDGER_PLUGIN, facet }]);
+		const store = await w.host.get(ThingsStore, {}, context);
+		const space = await store.makeWorkspace(
+			{ kind: Ledgers.name, workspace: await piOf(w), name: "Books", input: {}, by: BY },
+			context,
+		);
+		const things: ThingId[] = [];
+		for (let i = 0; i < count; i++)
+			things.push(
+				await store.make({ kind: Ledger.name, name: `l${i}`, workspace: space, input: {}, by: BY }, context),
+			);
+		const calls = (await w.host.registry(ThingCalls, context)).value;
+		return { w, store, space, things, calls };
+	}
+
+	/**
+	 * A call on each of `things` held by the server in `space`, each waiting for `LEDGER.gate` (closed now): what opens
+	 * it, and the calls' ends (a call refused once its thing went still runs its handler, counted, until it ends).
+	 */
+	async function held(w: World, space: WorkspaceId, things: readonly ThingId[]) {
+		const gate = Promise.withResolvers<void>();
+		LEDGER.gate = gate.promise;
+		LEDGER.open = () => gate.resolve();
+		const ends: Promise<unknown>[] = [];
+		for (const thing of things) {
+			const ref = await w.host.get(Ledger.contract, { workspace: space, thing }, context);
+			ends.push(ref.write!(context).catch(() => null));
+		}
+		await eventually(
+			() => LEDGER.entered,
+			(entered) => entered === things.length,
+		);
+		return { open: () => gate.resolve(), ended: () => Promise.all(ends) };
+	}
+
+	/** A call counted under `thing` and `space` from the test, as a call admitted on it is (its end returned). */
+	function counted(calls: RunningCalls, thing: string, space: string) {
+		const gate = Promise.withResolvers<void>();
+		const end = calls.run(
+			thing,
+			space,
+			async () => {
+				await gate.promise;
+				LEDGER.rows.add(thing);
+			},
+			undefined,
+			undefined,
+		);
+		return { open: () => gate.resolve(), end };
+	}
+
+	it("no call beside it: one run, no rerun", async () => {
+		const { w, store, space, things, calls } = await ledgers(1);
+		const reruns = w.count(CLEANUP_RERUNS);
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await settled(w, "pi.things.retire");
+		assert.deepEqual(LEDGER.deleted, things);
+		assert.equal(w.count(CLEANUP_RERUNS) - reruns, 0);
+		assert.equal(calls.size, 0);
+	});
+
+	it("a call beside the run writing after it: no rerun while it runs; the rerun after it removes its write", async () => {
+		const { w, store, space, things, calls } = await ledgers(1);
+		const [thing] = things;
+		const reruns = w.count(CLEANUP_RERUNS);
+		const call = await held(w, space, things);
+		await store.remove({ workspace: space, thing: thing! }, context);
+		await reached(LEDGER.deleted, 1);
+		await waiting(w, "pi.things.retire", LEDGER.deleted, 1);
+		call.open();
+		await call.ended();
+		await settled(w, "pi.things.retire");
+		assert.deepEqual(LEDGER.deleted, [thing, thing], "the delete runs again after the call beside it");
+		assert.equal(LEDGER.rows.has(thing!), false);
+		assert.equal(w.count(CLEANUP_RERUNS) - reruns, 1);
+		assert.equal(calls.size, 0);
+	});
+
+	it("a call that starts after the run's mark and ends during the run: run again", async () => {
+		const { w, store, space, things } = await ledgers(1);
+		const calls = (await w.host.registry(ThingCalls, context)).value;
+		LEDGER.during = {
+			run: 1,
+			fn: async (thing) => {
+				const brief = counted(calls, thing, space);
+				brief.open();
+				await brief.end;
+			},
+		};
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 2, "a call started after the run's mark is run again for");
+		assert.equal(LEDGER.rows.size, 0);
+	});
+
+	it("calls in two rounds: three runs", async () => {
+		const { w, store, space, things, calls } = await ledgers(1);
+		const call = await held(w, space, things);
+		let second: ReturnType<typeof counted> | undefined;
+		LEDGER.during = {
+			run: 2,
+			fn: async (thing) => {
+				second = counted(calls, thing, space);
+			},
+		};
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await reached(LEDGER.deleted, 1);
+		call.open();
+		await reached(LEDGER.deleted, 2);
+		await waiting(w, "pi.things.retire", LEDGER.deleted, 2);
+		second!.open();
+		await second!.end;
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 3);
+		assert.equal(LEDGER.rows.size, 0);
+	});
+
+	it("a rerun that throws is tried again after the backoff, then done", async (t: TestContext) => {
+		t.mock.method(console, "error", () => {});
+		const { w, store, space, things } = await ledgers(1);
+		const call = await held(w, space, things);
+		LEDGER.throwOn = 2;
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await reached(LEDGER.deleted, 1);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		call.open();
+		await call.ended();
+		await turn();
+		assert.equal(LEDGER.deleted.length, 2);
+		t.mock.timers.tick(FIRST_DELAY);
+		t.mock.timers.reset();
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 3);
+		assert.equal(LEDGER.rows.size, 0);
+	});
+
+	it("the kind's plugin reloads while the rerun waits: the old code's call is still waited for", async () => {
+		const { w, store, space, things } = await ledgers(1);
+		const call = await held(w, space, things);
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await reached(LEDGER.deleted, 1);
+		// A reload drains the old attempt's call: it ends once the call does.
+		const reloaded = w.reload(LEDGER_PLUGIN, context, ledgerFacet());
+		call.open();
+		await call.ended();
+		await reloaded;
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 2);
+		assert.equal(LEDGER.rows.size, 0);
+	});
+
+	it("the kind's plugin reloads before the delete, its old code's call draining: still waited for", async () => {
+		const { w, store, space, things } = await ledgers(1);
+		const call = await held(w, space, things);
+		const reloaded = w.reload(LEDGER_PLUGIN, context, ledgerFacet());
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await reached(LEDGER.deleted, 1);
+		call.open();
+		await call.ended();
+		await reloaded;
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.rows.size, 0);
+		assert.equal(LEDGER.deleted.length, 2);
+	});
+
+	it("a restart while the rerun waits: the run at the start is the last (the counts start empty)", async () => {
+		const { w: first, store, space, things, calls } = await ledgers(1);
+		// Counted as an admitted call is, but outside the host: the crash doesn't wait for it to end.
+		const call = counted(calls, things[0]!, space);
+		await store.remove({ workspace: space, thing: things[0]! }, context);
+		await reached(LEDGER.deleted, 1);
+		await first.crash(context);
+		const w = await open(ids.workspace(first.path), [{ name: LEDGER_PLUGIN, facet: ledgerFacet() }]);
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 2);
+		// The crashed process's call, which a real crash ends with it.
+		call.open();
+		await call.end;
+	});
+
+	it("20 deletes at once, each with a call beside it: each waits for its own, all done, no entry left", async () => {
+		const { w, store, space, things, calls } = await ledgers(20);
+		const call = await held(w, space, things);
+		for (const thing of things) await store.remove({ workspace: space, thing }, context);
+		await reached(LEDGER.deleted, 20);
+		call.open();
+		await call.ended();
+		await settled(w, "pi.things.retire");
+		for (const thing of things) assert.equal(LEDGER.deleted.filter((each) => each === thing).length, 2);
+		assert.equal(LEDGER.rows.size, 0);
+		assert.equal(calls.size, 0);
+	});
+
+	it("a removed workspace: its own `deleted` and its telling run again after a call on a thing held in it", async () => {
+		const { w, store, space, things, calls } = await ledgers(1);
+		const call = await held(w, space, things);
+		await store.removeWorkspace({ workspace: space }, context);
+		await reached(LEDGER.gone, 1);
+		await reached(LEDGER.ownDeleted, 1);
+		await reached(LEDGER.deleted, 1);
+		call.open();
+		await call.ended();
+		await settled(w, "pi.things.gone");
+		await settled(w, "pi.things.retire");
+		await settled(w, "pi.things.remove");
+		assert.deepEqual(LEDGER.gone, [space, space], "the telling runs again after a call held in the workspace");
+		assert.deepEqual(LEDGER.ownDeleted, [space, space], "the workspace's delete runs again after a call held in it");
+		assert.deepEqual([LEDGER.rows.size, LEDGER.here.size, LEDGER.own.size], [0, 0, 0]);
+		assert.equal(calls.size, 0);
+	});
+
+	it("a refused make's undo: one run, no rerun", async () => {
+		const { w, store, space } = await ledgers(0);
+		const reruns = w.count(CLEANUP_RERUNS);
+		LEDGER.refuse = true;
+		await assert.rejects(
+			store.make({ kind: Ledger.name, name: "refused", workspace: space, input: {}, by: BY }, context),
+		);
+		await settled(w, "pi.things.retire");
+		assert.equal(LEDGER.deleted.length, 1);
+		assert.equal(w.count(CLEANUP_RERUNS) - reruns, 0);
+	});
+
+	it("a thing moved out of a removed workspace keeps its data: no delete runs for it", async () => {
+		const { w, store, space, things } = await ledgers(1);
+		const [thing] = things;
+		const call = await held(w, space, things);
+		call.open();
+		await call.ended();
+		const pi = await piOf(w);
+		await store.move({ workspace: pi, from: space, thing: thing! }, context);
+		await store.removeWorkspace({ workspace: space }, context);
+		await settled(w, "pi.things.remove");
+		await settled(w, "pi.things.gone");
+		await settled(w, "pi.things.retire");
+		assert.deepEqual(LEDGER.deleted, []);
+		assert.equal(LEDGER.rows.has(thing!), true);
+	});
+
+	it("an older holder's replacement writing after the clear: the run again removes it", async () => {
+		const reruns = (w: World) => w.count(CLEANUP_RERUNS);
+		const { w, store, space, things } = await ledgers(1, undefined, ledgerPairFacet());
+		const [thing] = things;
+		const before = reruns(w);
+		const old = await w.host.get(LedgerPair.contract, { workspace: space, thing: thing! }, context);
+		const go = Promise.withResolvers<void>();
+		LEDGER.open = () => go.resolve();
+		PAIR.gate = go.promise;
+		const pair = old.pair!(context).catch(() => null);
+		await eventually(
+			() => PAIR.between,
+			(between) => between,
+		);
+		assert.equal(LEDGER.rows.has(thing!), true);
+		await store.remove({ workspace: space, thing: thing! }, context);
+		await eventually(
+			() => LEDGER.rows.has(thing!),
+			(has) => !has,
+		);
+		go.resolve();
+		await pair;
+		await settled(w, "pi.things.retire");
+		assert.deepEqual(LEDGER.deleted, [thing, thing], "the delete runs again after the replacement beside it");
+		assert.equal(LEDGER.rows.size, 0);
+		assert.equal(reruns(w) - before, 1);
 	});
 });

@@ -32,6 +32,7 @@ import {
 } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { catalogOf } from "../../src/things/makes.ts";
+import { OPEN_POLICY } from "./policies.ts";
 
 const testNames = plugin("test");
 
@@ -55,7 +56,6 @@ const label = (key: string) => ({ namespace: "test", key, params: [] });
  */
 export const Board = testNames.thing("board", {
 	version: 1,
-	views: [ids.view("test.board"), ids.view("test.board.full")],
 	make: { atLeast: editor },
 	state: { title: str(), notes: obj({ text: str() }) },
 	methods: {
@@ -206,13 +206,11 @@ export const Defaults = testNames.thing("defaults", {
 });
 
 /**
- * A kind one per place, stacking (instructions' shape): every one on the path applies, a place holds at most one; made
- * as Defaults is.
+ * An additive kind (instructions' shape): every one on the path applies, any number per place; made as Defaults is.
  */
 export const Guide = testNames.thing("guide", {
 	version: 1,
 	make: { atLeast: { people: editor, agents: admin } },
-	onePerPlace: true,
 	ticks: { use: { label: label("use"), atLeast: viewer } },
 });
 
@@ -316,7 +314,7 @@ export const spacesFacet = spacesFacetOf({ session: true });
 export const SPACES: PluginFacet<P4Principal> = { name: SPACES_PLUGIN, facet: spacesFacet };
 
 /** No kinds and no workspace kinds: the make catalog of an index tested without kinds' data (`makes` empty). */
-export const NO_CATALOG = () => catalogOf(new Map(), new Map());
+export const NO_CATALOG = () => catalogOf(new Map(), new Map(), OPEN_POLICY);
 
 /**
  * What the fixed things' fixtures record and how a test steers them (`FIXED_FACET`): each hook's calls (`making` and

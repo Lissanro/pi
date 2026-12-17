@@ -1,10 +1,6 @@
-// Workspaces on the session's worker (target §6, "Mentions"): a workspace's mention, read as the session's agents, never
-// as the sender. Readable while the agents have a role there (its `Locate` as them answers its path: present at the
-// place); else unavailable, saying a person can give them one. Its block carries the workspace's id, kind (in agent
-// form), name and path from the root (stored names: the root reads "Root"); its content what a session working there
-// gets: the session defaults in effect there (`inEffectAt`: the location as its machine's name and id and its folder,
-// the model), how to work in its folder (`pi__sessions__session__edit` with that location) and where its things are
-// listed. Nothing is held: each call opens what it reads for its own scope, released when it settles.
+// Workspaces on the session's worker (target §6, "Mentions"): a workspace's mention, read as the agents.
+// Never read as the sender. Readable while the agents have a role there; else unavailable, its id and why (a person
+// can give them one), no name. Nothing is held: each call opens what it reads for its own scope, released when it settles.
 
 import {
 	agentKind,
@@ -31,7 +27,7 @@ import { type Availability, type Expanded, mentionExpander } from "./contract.wo
 const READABLE: Availability = { kind: "readable" };
 const UNAVAILABLE: Availability = { kind: "unavailable" };
 
-/** A workspace the agents have no role in: why, and what would make it readable (no id, no name). */
+/** A workspace the agents have no role in: why, and what would make it readable (no name). */
 const NO_ROLE: Expanded = {
 	kind: "unavailable",
 	reason: "this session's agents have no role in this workspace; a person can give them one",
@@ -40,6 +36,7 @@ const NO_ROLE: Expanded = {
 /** Registers workspaces on the worker. */
 export function workspaceExpander(self: FacetSelf): void {
 	mentionExpander(self, WorkspaceMention, {
+		ids: ({ workspace }) => [["workspace", workspace]],
 		available: async ({ workspace }, _at, ctx) =>
 			(await pathTo(workspace, ctx)) === undefined ? UNAVAILABLE : READABLE,
 		expand: async ({ workspace }, at, _budget, ctx) => {
@@ -57,7 +54,6 @@ export function workspaceExpander(self: FacetSelf): void {
 			return {
 				kind: "expanded",
 				attributes: [
-					["workspace", workspace],
 					["kind", agentKind(place.kind)],
 					["name", place.name],
 					["path", path.map((row) => row.name).join(" › ")],
@@ -133,15 +129,19 @@ async function defaultsText(workspace: WorkspaceId, at: DefaultsAt, ctx: Ctx<P4P
 	];
 }
 
-/** The name of `machine` among the machines the agents are let in on at `workspace`; `undefined` when not among them. */
+/**
+ * The name of `machine` among the machines the agents are let in on at `workspace`; `undefined` when not among them.
+ */
 async function machineName(
 	workspace: WorkspaceId,
 	machine: string,
 	ctx: Ctx<P4Principal>,
 ): Promise<string | undefined> {
 	try {
-		const rows = (await ctx.get(Machines, { workspace })).machines.value;
-		return rows.find((row) => row.machine === machine)?.name;
+		// A list: followed for one look, then let go.
+		const watch = await (await ctx.get(Machines, { workspace })).machines.watch(ctx);
+		await watch.stop();
+		return watch.value.rows.find((row) => row.machine === machine)?.name;
 	} catch (error) {
 		if (isChordError(error, "forbidden")) return undefined;
 		throw error;

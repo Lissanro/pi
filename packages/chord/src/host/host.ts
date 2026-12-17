@@ -37,7 +37,7 @@ import { binaryCodec, type Codec, type Compression, type Link, type PartLimits }
 import { linkLimits, type WireAddress } from "../link/internal.ts";
 import type { Registry, RegistryValue } from "../registries/index.ts";
 import type { RegistryValueSource } from "../registries/internal.ts";
-import { type RegistryContribution, type RegistryError, RegistryRecord } from "../registries/internal.ts";
+import { type RegistryContribution, type RegistryError, RegistryRecord, usable } from "../registries/internal.ts";
 import {
 	type HoldRequest,
 	HostLink,
@@ -300,6 +300,13 @@ export type LinkOptions<P extends Principal = Principal> = {
 	readonly limits?: PartLimits;
 };
 
+/**
+ * What `accept` takes: `LinkOptions`, and the web origin the entry point admitted the link from (`admittedOrigin`: the
+ * HTTP component's links endpoint gives its upgrade's `request.origin`), which every call arriving on the link reads as
+ * `ctx.admittedOrigin`; none: a link no entry point admitted (IPC, memory).
+ */
+export type AcceptOptions<P extends Principal = Principal> = LinkOptions<P> & { readonly admittedOrigin?: string };
+
 /** What `host.get` and `host.hold` take besides the type, the params and the context. */
 export type GetOptions = {
 	/**
@@ -390,9 +397,10 @@ export interface Host<P extends Principal = Principal, R extends JsonValue = Jso
 	hold<C extends Contract>(Type: C, params: ParamsOf<C>, context: Context, options?: HoldOptions<C>): Reference<C>;
 	/**
 	 * A link from a child: this host serves its remote types over it, every hold and call arriving on it acting as
-	 * `principal`. `context` is the parent of the work arriving on it (its cancellation is dropped).
+	 * `principal`, its calls seeing `admittedOrigin` as `ctx.admittedOrigin`. `context` is the parent of the work arriving
+	 * on it (its cancellation is dropped).
 	 */
-	accept(link: Link, options: LinkOptions<P>, context: Context): void;
+	accept(link: Link, options: AcceptOptions<P>, context: Context): void;
 	/**
 	 * This host's parent link: remote types not served here and not routed are held over it, every such reference held
 	 * again on a new one; holds arriving on it may name whom they act for. Throws while the previous one is open; once
@@ -439,6 +447,13 @@ export interface Host<P extends Principal = Principal, R extends JsonValue = Jso
 	 * `not_ready` at once.
 	 */
 	registry<C, V>(R: Registry<C, V>, context: Context, options?: GetOptions): Promise<RegistryValue<V>>;
+	/**
+	 * Registry `R`'s composed value as `R`'s version sees it, synchronously, for code outside objects: the value
+	 * `host.registry` would resolve with at this moment when it is usable, else `undefined` (before the publication, also
+	 * before `load`; without a provider; before a first good `compose`; a version not served here; after `close`). It
+	 * waits for nothing: a component's first render reads it.
+	 */
+	usableRegistry<C, V>(R: Registry<C, V>): RegistryValue<V> | undefined;
 	/**
 	 * Runs `fn` with a call context for code outside objects (a Durable tool, a CLI): the host's principal (or
 	 * `options.principal`; an explicit `undefined` runs anonymous), this host's incarnation, `context`'s telemetry and signal, `ctx.get`. When `fn` settles or
@@ -1019,10 +1034,10 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 	/**
 	 * The commit (slice 7b §3), one batch: the served types become the staged ones (an unchanged plugin's stay as
 	 * they were), the removed plugins' registry providers go and the reloaded ones' are replaced, their facet
-	 * contributions replaced by plugin, every changed registry composed once; a removed type's presence list goes.
-	 * Then each object takes its fate (`#startFates`), host-lifetime objects of new types start, and the publication
-	 * wakes the requests waiting for the names the reload serves. Every step after the batch is contained per item
-	 * (`#containedStep`): the commit stands, so a reload never rejects halfway after it.
+	 * contributions replaced by plugin, every changed served registry composed once; a removed type's presence list
+	 * goes. Then each object takes its fate (`#startFates`), host-lifetime objects of new types start, and the
+	 * publication wakes the requests waiting for the names the reload serves. Every step after the batch is contained
+	 * per item (`#containedStep`): the commit stands, so a reload never rejects halfway after it.
 	 */
 	#commit(plan: ReloadPlan<P>, context: Context): readonly StartedFate[] {
 		const { staged, changed, removed } = plan;
@@ -1269,7 +1284,7 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 		return this.#hold(Type, params, this.#own(), context, options).reference as Reference<C>;
 	}
 
-	accept(link: Link, options: LinkOptions<P>, context: Context): void {
+	accept(link: Link, options: AcceptOptions<P>, context: Context): void {
 		this.#assertOpen();
 		this.#link(link, "child", options, context);
 	}
@@ -1387,20 +1402,28 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 			await awaitWithContext(this.#publication.promise, waiting.context);
 			this.#assertOpen();
 			const value = this.registryRecord(R.name).value(R.version);
-			// Its values are the composition as `R`'s version has it, `V`.
-			const usable = (): boolean => {
+			const check = (): boolean => {
 				const start = value.start();
-				if (start.kind === "value" || start.last !== undefined) return true;
+				if (usable(start)) return true;
 				last = start.error;
 				return false;
 			};
-			if (!usable()) await untilUsable(value, usable, waiting.context);
+			if (!check()) await untilUsable(value, check, waiting.context);
+			// Its values are the composition as `R`'s version has it, `V`.
 			return value as RegistryValue<V>;
 		} finally {
 			clearTimeout(deadline);
 			this.#routing.signal.removeEventListener("abort", closing);
 			waiting.release();
 		}
+	}
+
+	usableRegistry<C, V>(R: Registry<C, V>): RegistryValue<V> | undefined {
+		// What `registry` would answer now: nothing before its publication's wait ends, nor once the host closed.
+		if (!this.#published || this.#state === "closed") return undefined;
+		const value = this.registryRecord(R.name).value(R.version);
+		// Its values are the composition as `R`'s version has it, `V`.
+		return usable(value.start()) ? (value as RegistryValue<V>) : undefined;
 	}
 
 	exportHostData(address: Address, context: Context): AsyncIterableIterator<ArchivePart> {
@@ -1777,14 +1800,19 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 	}
 
 	/**
-	 * The path a remote reference of `Type` with `params` acting as `principal` goes over now: `ref.retry()` places a
-	 * reference failed for a part past the limits anew (a route may have forgotten its old path). Throws as
-	 * `Destination.reference` does, and `unavailable` for a type placed here now.
+	 * Where a remote reference of `Type` with `params` acting as `principal` goes now, its path and the address its
+	 * holds name, both from one placement: `ref.retry()` places a reference failed for a part past the limits anew
+	 * with its own contract (a route may have forgotten its old path, its `hostAddress` may compute another address).
+	 * Throws as `Destination.reference` does, and `unavailable` for a type placed here now.
 	 */
-	pathOf(Type: Contract, params: ParamsOf<Contract>, principal: Principal | undefined): Path {
+	placementOf(
+		Type: Contract,
+		params: ParamsOf<Contract>,
+		principal: Principal | undefined,
+	): Extract<Placed, { readonly kind: "path" }> {
 		// A retry has no context of its own: its admission checks count on none.
 		const placed = this.#destination.reference(Type, params, principal, BACKGROUND_CONTEXT);
-		if (placed.kind === "path") return placed.path;
+		if (placed.kind === "path") return placed;
 		throw new ChordError({ code: "unavailable", message: `${Type.name} is placed here now` });
 	}
 
@@ -1965,16 +1993,16 @@ export class ChordHost<P extends Principal = Principal, R extends JsonValue = Js
 	#link(
 		link: Link,
 		role: LinkRole,
-		options: LinkOptions<Principal>,
+		options: AcceptOptions<Principal>,
 		context: Context,
 		opened?: (incarnation: string) => void,
 	): HostLink {
-		const { principal, trusted = false, codec = binaryCodec } = options;
+		const { principal, trusted = false, codec = binaryCodec, admittedOrigin } = options;
 		const limits = linkLimits(trusted, options.limits);
 		const made = new HostLink(
 			this,
 			link,
-			{ role, principal, trusted, codec, limits, ...(opened === undefined ? {} : { opened }) },
+			{ role, principal, admittedOrigin, trusted, codec, limits, ...(opened === undefined ? {} : { opened }) },
 			this.#counted(withoutAbortSignal(context)),
 		);
 		if (!made.open) return made;

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
+
+### Changed
+
+- `DEFAULT_AGENT_IDENTITY` sets `client: "pi-agent-core"`, so agent requests end their `User-Agent` in `pi-agent-core`. It overrides a `client` set on the `Models` identity; pass `identity.client` to `Agent` to set your own
+
 ### Fixed
 
 - Fixed prefill continuation rejecting assistant messages with tool calls. Echo verification checks raw-token prefixes and accepts a completed call name when the interrupted prefill had not received one

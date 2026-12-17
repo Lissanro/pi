@@ -43,6 +43,7 @@ function mark(target: SessionId, value: EpochMs): Promise<unknown> {
 	return s.n.host.root(
 		async (ctx) => {
 			const marks = await ctx.get(MyMarks, {}, { readyTimeout: 500 });
+			// `set` as a page reads it from `held.plain`: given by no tick.
 			return markRead(marks, target, value, ctx).then(
 				() => undefined,
 				(failure: unknown) => failure,

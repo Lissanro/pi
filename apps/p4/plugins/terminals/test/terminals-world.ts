@@ -1,5 +1,5 @@
-// The Terminals pane's page tests' world (test code): a page on a session whose location is a folder of the case's
-// own on This device (its terminals plain `/bin/sh`), read by the owner, with the server restarted under it (the page
+// The Terminals pane's page tests' world (test code): a page on a session whose location is a folder of the case's own
+// on This device (its terminals plain `/bin/sh`), read by the owner, with the server restarted under it (the page
 // signed in again on the next server's origin: a restart listens on a new port) or a copy of the plugin to edit and
 // apply; and the helpers the pane's cases share (the pane's piece, typing into the shown terminal, what its screen
 // shows, the attach sockets opened).
@@ -37,6 +37,8 @@ import {
 import { recordHistory } from "../../../test/page-tools.ts";
 import { starterOpensWith } from "../../../test/starter-coding.ts";
 import { BY } from "../../../test/things/kind-server.ts";
+import { closeTerminalTest } from "./kept-terminals.ts";
+
 /**
  * The Terminals pane's part (`TerminalsPane.part`, `contract.web.ts`), spelled out: that module reaches `/v1/web`,
  * which Node can't load outside a page.
@@ -152,10 +154,10 @@ export async function terminalsWorld(viewport: Viewport, options: WorldOptions =
 		},
 		close: async () => {
 			try {
-				await page.close(context);
+				// After a restart the page still owns the original server, not its successor.
+				const resources = server === page.server ? [page] : [page, server];
+				await closeTerminalTest(made.path[0]!, ...resources);
 			} finally {
-				// After a restart the page's server is stopped already; the next one is closed here.
-				if (server !== page.server) await server.close(context);
 				await rm(dir, { recursive: true, force: true });
 			}
 		},

@@ -1,7 +1,7 @@
 // A call's step (`call-step.ts`): its input, from arguments kept only cut (a settled script's long call) their cut
-// text whatever its card would make of whole ones, else its card's, else its arguments as JSON; and the lines an opened
-// step says after its parts (`stepLines`), every place, part, status and output against its table, a call's pictures
-// counting as its output (`outputShown`).
+// text whatever its card would make of whole ones, else its card's, else its arguments as JSON; its output in its
+// card's `outputLanguage` unless it failed; and the lines an opened step says after its parts (`stepLines`), every
+// place, part, status and output against its table, a call's pictures counting as its output (`outputShown`).
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -14,6 +14,7 @@ import {
 	type StepPlace,
 	stepInput,
 	stepLines,
+	stepOutput,
 } from "../call-step.ts";
 import type { CallStatus, ToolCall, ToolCard } from "../contract.web.ts";
 
@@ -53,6 +54,26 @@ describe("a call's step input", () => {
 	});
 });
 
+describe("a call's step output", () => {
+	const READ: ToolCard = { outputLanguage: () => "ts" };
+	const read: ToolCall = { ...CALL, name: "read", output: "export const a = 1;\n" };
+
+	it("is its text in its card's output language, plain without one", () => {
+		assert.deepEqual(stepOutput(READ, read), { code: "export const a = 1;", language: "ts" });
+		assert.deepEqual(stepOutput(undefined, read), { code: "export const a = 1;" });
+		assert.deepEqual(stepOutput({ outputLanguage: () => undefined }, read), { code: "export const a = 1;" });
+	});
+
+	it("is a failure's error in words, never in the language", () => {
+		for (const status of ["error", "interrupted"] as const)
+			assert.deepEqual(
+				stepOutput(READ, { ...read, status, output: "ENOENT: no such file" }),
+				{ code: "ENOENT: no such file" },
+				"a failure's error in no language",
+			);
+	});
+});
+
 /** A row of `stepLines`' table: each of its cells the values it holds (`ANY`: every one), and the lines it says. */
 type Row = {
 	readonly place: readonly StepPlace[];
@@ -65,7 +86,7 @@ type Row = {
 const PLACES: readonly StepPlace[] = ["run", "script"];
 const PARTS: readonly StepPart[] = ["none", "own", "reused"];
 const STATUSES: readonly CallStatus[] = ["pending", "running", "parked", "done", "error", "interrupted", "cancelled"];
-const OUTPUTS: readonly StepOutputShown[] = ["shown", "none", "declined"];
+const OUTPUTS: readonly StepOutputShown[] = ["shown", "none"];
 const OVER: readonly CallStatus[] = ["done", "error", "interrupted", "cancelled"];
 const UNDER_WAY: readonly CallStatus[] = ["pending", "running"];
 
@@ -77,11 +98,10 @@ const QUIET: StepLines = { status: undefined, note: undefined };
 /** `stepLines`' table, row by row as its doc comment writes it. */
 const TABLE: readonly Row[] = [
 	{ place: PLACES, part: PARTS, status: ["parked"], output: OUTPUTS, lines: WAITING },
-	{ place: PLACES, part: ["none"], status: UNDER_WAY, output: ["none", "declined"], lines: RUNNING },
+	{ place: PLACES, part: ["none"], status: UNDER_WAY, output: ["none"], lines: RUNNING },
 	{ place: PLACES, part: ["none"], status: UNDER_WAY, output: ["shown"], lines: QUIET },
 	{ place: PLACES, part: ["own", "reused"], status: UNDER_WAY, output: OUTPUTS, lines: QUIET },
 	{ place: PLACES, part: PARTS, status: OVER, output: ["shown"], lines: QUIET },
-	{ place: PLACES, part: PARTS, status: OVER, output: ["declined"], lines: QUIET },
 	{ place: PLACES, part: ["own"], status: OVER, output: ["none"], lines: QUIET },
 	{ place: ["run"], part: ["none"], status: OVER, output: ["none"], lines: { status: undefined, note: "noOutput" } },
 	{
@@ -134,10 +154,9 @@ describe("an opened step's lines", () => {
 			height: null,
 		};
 		const image: ToolCall = { ...CALL, name: "read", output: "", images: [picture] };
-		assert.equal(outputShown(undefined, image, null), "shown", "a picture alone is the output");
-		assert.deepEqual(stepLines("run", "done", "none", outputShown(undefined, image, null)), QUIET);
-		assert.equal(outputShown(undefined, CALL, { code: "ls" }), "shown");
-		assert.equal(outputShown(undefined, CALL, null), "none");
-		assert.equal(outputShown({ output: () => null }, CALL, null), "declined");
+		assert.equal(outputShown(image, null), "shown", "a picture alone is the output");
+		assert.deepEqual(stepLines("run", "done", "none", outputShown(image, null)), QUIET);
+		assert.equal(outputShown(CALL, { code: "ls" }), "shown");
+		assert.equal(outputShown(CALL, null), "none");
 	});
 });

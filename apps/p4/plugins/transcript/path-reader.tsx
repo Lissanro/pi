@@ -1,5 +1,5 @@
-// The path reader of a shown conversation (`PathMentions`, `path-mentions.ts`): the first mention type in plugin order
-// with a `PathReader`, rendered once beside the transcript's rows, its reports taken as the conversation's reader.
+// The path reader of a shown conversation: the first mention type in plugin order with a `PathReader`,
+// rendered once beside the rows.
 
 import type { JsonValue } from "@earendil-works/p4/v1";
 import type { MentionWhere } from "@earendil-works/p4/v1/mentions";
@@ -21,7 +21,7 @@ export function ConversationPathReader({
 }) {
 	const types = useMentionTypes();
 	const entry =
-		types === undefined ? undefined : [...types.values()].find((item) => item.value.page.PathReader)?.value;
+		types === undefined ? undefined : [...types.values()].find((item) => item.value.page.pathReader)?.value;
 	const type = entry?.type.name;
 	const report = useMemo(
 		() => (read: PathRead<JsonValue> | undefined) =>
@@ -30,6 +30,6 @@ export function ConversationPathReader({
 	);
 	// A reader gone (its plugin removed or reloaded without one) reads nothing more.
 	useEffect(() => () => report(undefined), [report]);
-	const PathReader = entry?.page.PathReader;
+	const PathReader = entry?.page.pathReader;
 	return PathReader === undefined ? null : <PathReader report={report} where={where} />;
 }

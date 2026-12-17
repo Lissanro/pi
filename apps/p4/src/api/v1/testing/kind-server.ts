@@ -1,11 +1,6 @@
-// A kind's tests' server (`/v1/testing`'s `kindServer`; testing.md, "What runs where: the tiers"): the kind's server facet
-// beside the things plugin's on a test host (`thingsHost`: a SQLite store, counted work), the places test plugin's
-// (`Place`: the workspaces a case makes) and the facets the kind needs beside it, with what
-// a kind's cases set up there: people put into a workspace, workspaces with a session's agent put in, things of the
-// kind, ticks given or withheld, a thing held by one caller or several at once, the counted work, a reload of the
-// kind's facet, and the kind's harness part (its worker facet, built as a session's worker builds it) given real
-// references held as the session's worker: its things, and the session's `Workspace` (this tier serves no agent thing:
-// a part reading `agent` is tested with `testHarness`).
+// A kind's tests' server (`/v1/testing`'s `kindServer`; testing.md, "What runs where: the tiers").
+// The kind's harness part gets real references held as the session's worker, but this tier serves no agent thing: a
+// part reading `agent` is tested with `testHarness`.
 
 import assert from "node:assert/strict";
 import type { TestedPlugin } from "@earendil-works/chord/plugins";
@@ -36,6 +31,7 @@ import {
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { callerKey, Gives } from "@earendil-works/p4/v1/server";
 import {
 	type HarnessPart,
 	type HeldThing,
@@ -118,7 +114,8 @@ export type KindServer<K extends ThingKind> = {
 	/**
 	 * Runs `fn` with session `session`'s agent holding `things` in `workspace`: the part the kind's harness part gives
 	 * for them and the session's objects (`workspace`'s `Workspace` held as the worker; no agent thing: reading it, or
-	 * waiting for a give, throws), and the held things.
+	 * waiting for a give, throws), and the held things, in the order given, each with its depth as the holding counts it
+	 * (how far above `workspace` it lives).
 	 */
 	giving<T>(
 		at: { readonly session: SessionId; readonly workspace: WorkspaceId },
@@ -224,19 +221,24 @@ export async function kindServerOn<K extends ThingKind>(
 			const entry = contributed.flatMap(({ value }) => value).find(({ kind }) => kind === Kind.name);
 			if (entry === undefined) throw new Error(`${Kind.name}: the worker facet contributes no harness part`);
 			const principal: P4Principal = { kind: "worker", session };
+			// Each thing's depth from the server's one answer for the session's agents there, as the holding reads it.
+			const depths = await answersOf(host, workspace, principal, context);
 			return host.root(
 				async (ctx) => {
 					const held: HeldThing<K>[] = [];
 					for (const thing of idList) {
+						// A thing the worker isn't let in on is refused here, as a holding never gets it.
 						const ref = await get(ctx, workspace, thing);
+						const depth = depthOf(depths, thing);
 						// A kind's contract is remote, so its reference has `granted`; the holding reads it the same
 						// way.
 						const granted = (ref as unknown as { readonly granted: ReadonlySet<string> }).granted;
 						held.push({
-							// `K` is one kind: `IdOfEither<K>` is its `IdOf`, which TypeScript can't resolve for a generic `K`.
+							// `K` is one kind: `IdOfEither<K>` is its `IdOf`, which TypeScript can't resolve for a
+							// generic `K`.
 							thing: thing as IdOfEither<K>,
 							workspace,
-							depth: 0,
+							depth,
 							kind: Kind.name,
 							implements: Kind.info.interface?.name ?? NO_KIND,
 							ref,
@@ -244,7 +246,8 @@ export async function kindServerOn<K extends ThingKind>(
 						});
 					}
 					const objects = await workerObjects(workspace, ctx);
-					// The registry's part takes any kind's held things; these are its kind's (a kind this helper serves has a part).
+					// The registry's part takes any kind's held things; these are its kind's (a kind this helper serves
+					// has a part).
 					return fn(entry.part!(held as unknown as readonly HeldThing[], objects), ctx, held);
 				},
 				context,
@@ -323,7 +326,10 @@ export async function refused(promise: Promise<unknown>, code = "forbidden", key
 	});
 }
 
-/** A refusal's message key: its details are the refusal's own, `{ message }` as the plugin built it (a message as data). */
+/**
+ * A refusal's message key: its details are the refusal's own, `{ message }` as the plugin built it (a message as
+ * data).
+ */
 export function messageKey(error: ChordError): string | undefined {
 	return (error.details as { readonly message?: { readonly key?: string } } | undefined)?.message?.key;
 }
@@ -358,4 +364,29 @@ export async function workerObjects(workspace: WorkspaceId, ctx: Ctx<P4Principal
 			throw new Error("kind-server: this tier has no harness to give a part (testHarness has one)");
 		},
 	};
+}
+
+/**
+ * What `principal` is given in `workspace` now: the server's one snapshot of its answers (`Gives`, as the sessions
+ * plugin's `AgentThings` serves a worker), held for the question and released.
+ */
+async function answersOf(
+	host: ThingsHost["host"],
+	workspace: WorkspaceId,
+	principal: P4Principal,
+	context: Context,
+): Promise<Readonly<Record<string, { readonly depth: number }>>> {
+	const gives = await host.get(Gives, { workspace, callerKey: callerKey(principal) }, context);
+	try {
+		return gives.answers.value;
+	} finally {
+		await gives.release();
+	}
+}
+
+/** `thing`'s depth in `answers`; one missing there (given only after they were read) throws, never a guessed depth. */
+function depthOf(answers: Readonly<Record<string, { readonly depth: number }>>, thing: string): number {
+	const answer = answers[thing];
+	if (answer === undefined) throw new Error(`kindServer.giving: ${thing} isn't given to the session's agents there`);
+	return answer.depth;
 }

@@ -32,8 +32,9 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { thingServer, type WorkspaceHooks, workspaceServer } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
-import { ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
+import { ids, within } from "@earendil-works/p4/v1/testing";
+import { ThingKinds, ThingsStore, WorkspaceKinds } from "../../src/things/contract.server.ts";
+import { FIRST_DELAY } from "../../src/things/jobs.ts";
 import { PendingMakesRun } from "../../src/things/pending-makes.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
@@ -70,7 +71,8 @@ async function open(on: World): Promise<void> {
 }
 
 beforeEach(async () => {
-	await open(await world(context));
+	// The only reload of the store must cut off a making hook held past the drain bound.
+	await open(await world(context, [], { reloadDrainTimeout: 5 }));
 	MADE.making.length = 0;
 	MADE.made.length = 0;
 	MADE.deleted.length = 0;
@@ -334,8 +336,27 @@ describe("a crash loop", () => {
 	});
 });
 
+/** The first failure committed, while the case holds the retry on its clock. */
+async function failedOnce() {
+	const pending = await until(
+		store.madePending,
+		(rows) => rows[0]?.attempts === 1,
+		within("first made failure", context),
+	);
+	// Let the job that committed the state arm its timer before the clock moves.
+	await new Promise((resolve) => setImmediate(resolve));
+	return pending;
+}
+
+/** Pass the job's first backoff on the case's clock. */
+function retry(t: TestContext): void {
+	t.mock.timers.tick(FIRST_DELAY);
+	t.mock.timers.reset();
+}
+
 describe("`made`", () => {
-	it("is tried again with backoff until it succeeds, its attempts and last error kept meanwhile", async () => {
+	// The store jobs' real 1 s and 2 s backoffs. Other retries advance the clock after the failure committed.
+	it("is tried again with backoff until it succeeds, its attempts and last error kept meanwhile (slow)", async () => {
 		MADE.madeFails = 2;
 		const thing = await seeded();
 		await eventually(
@@ -352,13 +373,13 @@ describe("`made`", () => {
 		);
 	});
 
-	it("waits while its kind's plugin is gone, and runs once it is back", async () => {
+	/** A seed whose first try failed and whose next try is waiting on the missing plugin. */
+	async function waitingForPlugin(t: TestContext): Promise<ThingId> {
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		MADE.madeFails = 1;
 		const thing = await seeded();
-		await eventually(
-			() => MADE.calls,
-			(n) => n === 1,
-		);
+		await failedOnce();
+		assert.equal(MADE.calls, 1);
 		// Gone: its next try waits for it, and runs no hook.
 		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload(
@@ -366,10 +387,21 @@ describe("`made`", () => {
 			context,
 			defineFacet(() => {}),
 		);
+		await until(
+			await w.host.registry(ThingKinds, context),
+			(kinds) => !kinds.has(Seeded.name),
+			within("the seed kind gone", context),
+		);
+		retry(t);
 		await eventually(
 			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
 		);
+		return thing;
+	}
+
+	it("waits while its kind's plugin is gone, and runs once it is back", async (t) => {
+		const thing = await waitingForPlugin(t);
 		assert.deepEqual([MADE.calls, MADE.made], [1, []]);
 		assert.equal(store.madePending.value.length, 1);
 		await w.reload(SPACES_PLUGIN, context, spacesFacet);
@@ -384,23 +416,7 @@ describe("`made`", () => {
 	});
 
 	it("reads the thing again after waiting for its plugin: removed meanwhile, its hook never starts", async (t) => {
-		MADE.madeFails = 1;
-		const thing = await seeded();
-		await eventually(
-			() => MADE.calls,
-			(n) => n === 1,
-		);
-		// Its kind's plugin goes: the next try waits for it, at the kind's own `made`.
-		const waits = w.count(thingsPlugin.id("made-waits"));
-		await w.reload(
-			SPACES_PLUGIN,
-			context,
-			defineFacet(() => {}),
-		);
-		await eventually(
-			() => w.count(thingsPlugin.id("made-waits")),
-			(n) => n > waits,
-		);
+		const thing = await waitingForPlugin(t);
 		// The removal commits; its abort of the waiting run has not come (held), as after a commit not yet followed.
 		t.mock.method(PendingMakesRun.prototype, "removed", () => {});
 		await store.remove({ workspace: pi, thing }, context);
@@ -413,23 +429,8 @@ describe("`made`", () => {
 		assert.deepEqual([MADE.calls, MADE.made], [1, []]);
 	});
 
-	it("waiting for its plugin, ends when the thing is removed", async () => {
-		MADE.madeFails = 1;
-		const thing = await seeded();
-		await eventually(
-			() => MADE.calls,
-			(n) => n === 1,
-		);
-		const waits = w.count(thingsPlugin.id("made-waits"));
-		await w.reload(
-			SPACES_PLUGIN,
-			context,
-			defineFacet(() => {}),
-		);
-		await eventually(
-			() => w.count(thingsPlugin.id("made-waits")),
-			(n) => n > waits,
-		);
+	it("waiting for its plugin, ends when the thing is removed", async (t) => {
+		const thing = await waitingForPlugin(t);
 		// Its removal aborts the waiting `made`: nothing pending is left behind, waiting for a plugin forever.
 		await store.remove({ workspace: pi, thing }, context);
 		await eventually(
@@ -482,8 +483,115 @@ describe("`made`", () => {
 	});
 });
 
+describe("a `made` running when its thing is removed (target §22)", () => {
+	it("is counted: the thing's `deleted` runs again after it settles, and what it wrote late goes", async (t) => {
+		const wrote = new Set<string>();
+		const deleted: string[] = [];
+		const entered = Promise.withResolvers<void>();
+		const gate = Promise.withResolvers<void>();
+		const Slow = testNames.thing("slow", { version: 1, ticks: {} });
+		// Its `made` doesn't heed the removal's abort (a native step under way): it writes once its step is done.
+		const slow = defineFacet((host) =>
+			thingServer(host, Slow, {
+				implement: () => ({}),
+				made: async ({ thing }) => {
+					entered.resolve();
+					await gate.promise;
+					wrote.add(thing);
+				},
+				deleted: async (thing) => {
+					deleted.push(thing);
+					wrote.delete(thing);
+				},
+			}),
+		);
+		// A world with the slow kind in place of the case's; the case's own is closed with it.
+		const first = w;
+		t.after(() => first.close(context));
+		await open(await world(context, [{ name: "test-slow", facet: slow }]));
+		const thing = await store.make({ kind: Slow.name, name: "s", workspace: pi, input: {}, by: BY }, context);
+		await entered.promise;
+		await store.remove({ workspace: pi, thing }, context);
+		await eventually(
+			() => deleted.length,
+			(n) => n === 1,
+		);
+		gate.resolve();
+		await eventually(
+			() => w.runs("pi.things.retire"),
+			(n) => n === 0,
+		);
+		assert.deepEqual(deleted, [thing, thing], "the delete runs again after the made beside it");
+		assert.equal(wrote.size, 0);
+	});
+});
+
+describe("a `made` retried after its thing moved out of a removed workspace (target §4's rule)", () => {
+	it("writes its thing's rows, and per-workspace rows only as updates: the gone workspace's row stays gone", async (t) => {
+		t.mock.method(console, "error", () => {});
+		// The kind's store: rows keyed by its thing, and per-workspace rows (one there before the make, as a call on
+		// another of its things would have put it) that `workspaceGone` clears.
+		const own = new Set<string>();
+		const here = new Map<string, number>();
+		const entered = Promise.withResolvers<void>();
+		const fail = Promise.withResolvers<void>();
+		const told = Promise.withResolvers<void>();
+		let tries = 0;
+		const Mover = testNames.thing("mover", { version: 1, ticks: {} });
+		const mover = defineFacet((host) =>
+			thingServer(host, Mover, {
+				implement: () => ({}),
+				made: async ({ thing, workspace }) => {
+					if (++tries === 1) {
+						entered.resolve();
+						await fail.promise;
+						throw new Error("try again");
+					}
+					own.add(thing);
+					// The rule: a per-workspace row is updated only while it is there, never put back.
+					const count = here.get(workspace);
+					if (count !== undefined) here.set(workspace, count + 1);
+				},
+				workspaceGone: async (workspace) => {
+					here.delete(workspace);
+					told.resolve();
+				},
+			}),
+		);
+		const first = w;
+		t.after(() => first.close(context));
+		await open(await world(context, [{ name: "test-mover", facet: mover }]));
+		const team = await store.makeWorkspace(
+			{ kind: TestArea.name, name: "Team", workspace: pi, input: {}, by: BY },
+			context,
+		);
+		here.set(team, 0);
+		const thing = await store.make({ kind: Mover.name, name: "m", workspace: team, input: {}, by: BY }, context);
+		await entered.promise;
+		await store.move({ workspace: pi, from: team, thing }, context);
+		await store.removeWorkspace({ workspace: team }, context);
+		// The workspace's kinds told it went (its row cleared), then the `made` fails once and is tried again.
+		await told.promise;
+		t.mock.timers.enable({ apis: ["setTimeout"] });
+		fail.resolve();
+		await failedOnce();
+		retry(t);
+		for (const job of ["pi.things.made", "pi.things.remove", "pi.things.gone", "pi.things.retire"])
+			await eventually(
+				() => w.runs(job),
+				(n) => n === 0,
+			);
+		// Its `made` succeeded for the thing that lives on; the workspace that went has no row again.
+		assert.deepEqual(
+			[own.has(thing), here.has(team)],
+			[true, false],
+			"a made after the move puts no workspace row back",
+		);
+	});
+});
+
 describe("`made` and the code that reads its stored input", () => {
-	it("waits, reported, while the kind's new code can't read its stored input; runs when code that can is back", async () => {
+	it("waits, reported, while the kind's new code can't read its stored input; runs when code that can is back", async (t) => {
 		const Path = obj({ path: str() });
 		const Folder = obj({ folder: str() });
 		const declared = (input: typeof Path | typeof Folder) =>
@@ -507,18 +615,22 @@ describe("`made` and the code that reads its stored input", () => {
 			);
 		await w.close(context);
 		await open(await world(context, [{ name: "test-upgraded", facet: facetOf(1) }]));
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const made = await store.make(
 			{ kind: ids.kind("test.upgraded"), name: "u", workspace: pi, input: { path: "/p" }, by: BY },
 			context,
 		);
-		await eventually(
-			() => store.madePending.value.map(({ attempts }) => attempts),
-			(attempts) => attempts[0] === 1,
-		);
+		await failedOnce();
 		fail = false;
 		// Version 2's input is `{ folder }`: the pending `{ path }` is no input of its; it waits, and is reported.
 		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload("test-upgraded", context, facetOf(2));
+		await until(
+			await w.host.registry(ThingKinds, context),
+			(kinds) => kinds.get(ids.kind("test.upgraded"))?.value.input === Folder,
+			within("the new input registered", context),
+		);
+		retry(t);
 		await eventually(
 			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
@@ -563,14 +675,17 @@ describe("a workspace kind's `made`", () => {
 		);
 	});
 
-	it("is tried again after a throw, its attempts kept meanwhile", async () => {
+	it("is tried again after a throw, its attempts kept meanwhile", async (t) => {
 		await studioWorld();
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		FIXED.studioMadeFails = 1;
 		const made = await studio(pi);
-		await eventually(
-			() => store.madePending.value.map(({ thing, attempts }) => `${thing} ${attempts}`),
-			(pending) => pending.join() === `${made} 1`,
+		const pending = await failedOnce();
+		assert.deepEqual(
+			pending.map(({ thing, attempts }) => [thing, attempts]),
+			[[made, 1]],
 		);
+		retry(t);
 		await eventually(
 			() => FIXED.studioMade.length,
 			(n) => n > 0,
@@ -702,17 +817,21 @@ describe("a workspace kind's `made`", () => {
 			sent.push(workspace);
 		});
 		const team = await make(TestArea.name, pi);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const child = await make(After.name, team);
-		await eventually(
-			() => store.madePending.value[0]?.attempts,
-			(attempts) => attempts === 1,
-		);
+		await failedOnce();
 		// Its plugin goes: the next try waits for it.
 		await w.reload(
 			"test-after",
 			context,
 			defineFacet(() => {}),
 		);
+		await until(
+			await w.host.registry(WorkspaceKinds, context),
+			(kinds) => !kinds.has(After.name),
+			within("the workspace kind gone", context),
+		);
+		retry(t);
 		await eventually(
 			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n === 1,
@@ -741,7 +860,7 @@ describe("a workspace kind's `made`", () => {
 	});
 
 	// Astra, ERNDL-1408 round 1.
-	it("stores no workspace input; a thing kind of the same name never runs its `made`; the workspace kind's next code does", async () => {
+	it("stores no workspace input; a thing kind of the same name never runs its `made`; the workspace kind's next code does", async (t) => {
 		const name = testNames.id("samename");
 		const First = testNames.workspace("samename", {
 			input: obj({ address: str() }),
@@ -768,15 +887,13 @@ describe("a workspace kind's `made`", () => {
 		);
 		await open(await world(context, [{ name: "test-samename", facet: first }]));
 		await until(await w.host.registry(WorkspaceKinds, context), (kinds) => kinds.has(ids.kind(name)), context);
+		t.mock.timers.enable({ apis: ["setTimeout"] });
 		const marker = "UNIQUE_INPUT_NOT_FOR_MADE";
 		const made = await store.makeWorkspace(
 			{ kind: ids.kind(name), workspace: pi, name: "x", input: { address: marker }, by: BY },
 			context,
 		);
-		await eventually(
-			() => store.madePending.value[0]?.attempts,
-			(n) => n === 1,
-		);
+		await failedOnce();
 		// On disk, the pending `made` says what it is of and nothing of the workspace's input.
 		const db = new DatabaseSync(w.path, { readOnly: true });
 		const rows = db
@@ -799,6 +916,12 @@ describe("a workspace kind's `made`", () => {
 				thingServer(host, Other, { implement: () => ({}), made: async (args) => void seen.push(args) }),
 			),
 		);
+		await until(
+			await w.host.registry(ThingKinds, context),
+			(kinds) => kinds.has(Other.name),
+			within("the thing kind registered", context),
+		);
+		retry(t);
 		await eventually(
 			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > 0,

@@ -1,18 +1,13 @@
-// How the page names things and agents (decision 65: never by an id): a kind by its title (a thing kind's or a
-// workspace kind's page entry), a thing by its name and a workspace by its name, the root by its own word
-// (`useNames`: its stored name, "Root", is for agents and logs), a kind's icon (`useKindIcon`, its page entry's), and
-// a session's agent by the session's name under the hidden-names rule (decision 96): only a reader present in that
-// session learns it, everyone else reads "an agent" (`useAgentName`). That rule is `Workspace`'s admission, so an agent
-// is named through a hold of the session's `Workspace`: Chord shares one wire hold per session among every component
-// holding it, keeps the last values while it loads again, and shows a denial as its state.
+// How the page names kinds, things and workspaces: never by an id.
+// The root is named by its own word: its stored name, "Root", is for agents and logs.
 
-import { type KindName, PI_WORKSPACE, type SessionId, type WorkspaceId } from "@earendil-works/p4/v1";
-import { DescriptionIcon, useHeld, useLive, useMessages, useRegistry, useWatch } from "@earendil-works/p4/v1/web";
+import { type KindName, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/p4/v1";
+import { DescriptionIcon, useMessages, useRegistry } from "@earendil-works/p4/v1/web";
 import { type ComponentType, useCallback, useMemo } from "react";
 import { messages } from "./messages.ts";
 import { useMessageText } from "./texts.ts";
-import { ThingPages, WorkspacePages } from "./thing-page.ts";
-import { Pi, Workspace } from "./workspace.ts";
+import { ThingPages, useWorkspace, WorkspacePages } from "./thing-page.ts";
+import { Pi } from "./workspace.ts";
 
 /** How the page names a kind and a thing. */
 export type Names = {
@@ -50,21 +45,12 @@ export function useNames(): Names {
  */
 export function usePlaceAt(): (workspace: WorkspaceId, name: string) => string {
 	const names = useNames();
-	const pi = useWatch(useLive(useHeld(Workspace, { workspace: PI_WORKSPACE }))?.info)?.workspace;
+	const hold = useWorkspace(PI_WORKSPACE, INFO);
+	const pi = hold.kind === "ready" ? hold.held.data.info.workspace : undefined;
 	return useCallback(
 		(workspace: WorkspaceId, name: string) => (workspace === pi ? names.place(Pi.name, name) : name),
 		[names, pi],
 	);
-}
-
-/**
- * Session `session`'s name where the reader is present in it (its `Workspace` live, or loading again after it was),
- * else "an agent" (while it first loads, denied or ended). The session is held while the component is mounted.
- */
-export function useAgentName(session: SessionId): string {
-	const { t } = useMessages(messages);
-	const live = useLive(useHeld(Workspace, { workspace: session }));
-	return useWatch(live?.info)?.name ?? t("anAgent");
 }
 
 /** A kind's icon (a thing kind's or a workspace kind's), a page's default while none is registered. */
@@ -73,7 +59,10 @@ export function useKindIcon(): (kind: KindName) => ComponentType {
 	const workspaces = useRegistry(WorkspacePages);
 	// One function while the registries stay: lists memoize their rows on it.
 	return useCallback(
-		(kind: KindName) => things?.get(kind)?.value.Icon ?? workspaces?.get(kind)?.value.Icon ?? DescriptionIcon,
+		(kind: KindName) => things?.get(kind)?.value.icon ?? workspaces?.get(kind)?.value.icon ?? DescriptionIcon,
 		[things, workspaces],
 	);
 }
+
+/** What a place's name is read from. */
+const INFO = ["info"] as const;

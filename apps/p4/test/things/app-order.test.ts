@@ -3,8 +3,11 @@
 // deepest row whose Opens with names a registered app, holding below (an inert row counting), an Opens with naming an
 // unregistered app passed over and a view Opens with never drawing, rooted at the top of the run naming it (a view or
 // an unregistered app passes, another registered app ends it). `?app=`'s root: that run's top where the path picks the
-// same app, else none. Where a move to a place from an app goes (`appOfMove`): the app the target's path picks, from
-// any app (the switcher's view of a place in another app ends at the next move), else the app it moves from.
+// same app, else none. Where a move or a link from an app goes (`appOfLink`): a workspace's own
+// registered Opens with's app, else the drawing app (none of its own, one naming a view or an unregistered app, a
+// thing). Where an arrival address lands (`arrivalOf`): `?from=` by that rule, an unregistered one naming none; with
+// the Settings face, `from`'s declared Settings piece, else the generic face; an app outright where registered (else
+// none, its piece dropped); a view and nothing named as they are; the path its rows' ids.
 // Home: `?app=` where registered, the install's default where registered, the first app, else none;
 // loading while the apps, or (with no registered choice) the install's default, are.
 
@@ -13,26 +16,27 @@ import { describe, it } from "node:test";
 import { ids } from "@earendil-works/p4/v1/testing";
 import "@earendil-works/p4/v1";
 import type { KindName, PathRow } from "@earendil-works/p4/v1";
-import { appOfMove, type RegisteredApp, type RegisteredApps } from "@earendil-works/p4/v1/web";
-import { pickApp, pickHomeApp } from "../../src/things/app-order.ts";
+import type { RegisteredApp, RegisteredApps } from "@earendil-works/p4/v1/web";
+import type { RouteOf } from "../../src/api/v1/web/route.ts";
+import { appOfLink, arrivalOf, pickApp, pickHomeApp } from "../../src/things/app-order.ts";
 
 /** An app with id `id`. */
 function app(id: string): RegisteredApp {
 	return {
-		app: ids.view(id),
+		id: ids.view(id),
 		title: { namespace: "test", key: id, params: [] },
-		Icon: () => null,
-		View: () => null,
+		icon: () => null,
+		component: () => null,
 		route: undefined,
-		settings: undefined,
-		frame: undefined,
+		settingsPiece: undefined,
+		chrome: undefined,
 		listed: true,
 	};
 }
 
 /** The apps as the registry composes them, in plugin order. */
 function registered(...apps: readonly RegisteredApp[]): RegisteredApps {
-	return { byId: new Map(apps.map((value) => [value.app, { value, plugin: "test" }])), first: apps[0] };
+	return { byId: new Map(apps.map((value) => [value.id, { value, plugin: "test" }])), first: apps[0] };
 }
 
 /** A path row. */
@@ -68,7 +72,7 @@ const BLOG = [opening(row("pi", PI), "pi.coding.app"), opening(row("blog", TEAM)
 
 /** What a pick names: an app with its root, `none` or `loading`. */
 function named(pick: ReturnType<typeof pickApp>): string {
-	return pick.kind === "app" ? `${pick.app.app}@${pick.root ?? "-"}` : pick.kind;
+	return pick.kind === "app" ? `${pick.app.id}@${pick.root ?? "-"}` : pick.kind;
 }
 
 /** `?app=<id>`. */
@@ -79,7 +83,10 @@ const NO_FACE = { kind: "none" } as const;
 describe("which app draws a target", () => {
 	it("takes each step over the ones after it", () => {
 		assert.equal(named(pickApp(asked("test.global"), PATH, APPS)), "test.global@-");
-		assert.equal(named(pickApp({ kind: "view", view: ids.view("pi.notes.notes") }, PATH, APPS)), "none");
+		assert.equal(
+			named(pickApp({ kind: "view", view: ids.view("pi.markdown-documents.document") }, PATH, APPS)),
+			"none",
+		);
 		assert.equal(named(pickApp(NO_FACE, PATH, APPS)), "pi.coding.app@pi");
 		assert.equal(named(pickApp(NO_FACE, [row("pi", PI), row("f", TEAM)], APPS)), "none");
 	});
@@ -103,14 +110,14 @@ describe("which app draws a target", () => {
 	it("passes over an Opens with naming an unregistered app, and never draws by a view Opens with", () => {
 		const gone = [opening(row("pi", PI), "acme.board.app"), opening(row("f", TEAM), "gone.app"), row("s", SESSION)];
 		assert.equal(named(pickApp(NO_FACE, gone, APPS)), "acme.board.app@pi");
-		const view = [row("pi", PI), opening(row("f", TEAM), "pi.notes.notes", "view")];
+		const view = [row("pi", PI), opening(row("f", TEAM), "pi.markdown-documents.document", "view")];
 		assert.equal(named(pickApp(NO_FACE, view, APPS)), "none");
 	});
 
 	it("roots an app at the top of the run naming it: a view or an unregistered app passes, another app ends it", () => {
 		const run = [
 			opening(row("pi", PI), "pi.coding.app"),
-			opening(row("f", TEAM), "pi.notes.notes", "view"),
+			opening(row("f", TEAM), "pi.markdown-documents.document", "view"),
 			opening(row("g", TEAM), "gone.app"),
 			opening(row("w", PROJECT), "pi.coding.app"),
 			row("s", SESSION),
@@ -140,38 +147,111 @@ describe("which app draws a target", () => {
 	});
 });
 
-describe("where a move from an app goes", () => {
-	const S2 = row("s2", SESSION);
-	const BLOG_BOARD = opening(row("blog", TEAM), "acme.board.app");
-	const PI_CODING = opening(row("pi", PI), "pi.coding.app");
-	/** `?app=<app>`: a place's Opens with, the switcher's view, or a move. */
-	const opened = (app: RegisteredApp) => ({ kind: "app", app: app.app }) as const;
+describe("where a move or a link from an app goes", () => {
+	const opened = (app: RegisteredApp) => ({ kind: "app", app: app.id }) as const;
+	const lab = { kind: "workspace", workspace: ids.workspace("lab") } as const;
+	const robot = { kind: "thing", workspace: ids.workspace("lab"), thing: ids.thing("robot") } as const;
+	const opensBoard = { kind: "app", app: BOARD.id } as const;
 
-	// A place opens in its own app (no sticky pick: Mario, "that pick logic is hard to figure out"); the switcher's view of a place in another app lasts until the
-	// next move.
-	it("Coding through Pi's Opens with, a click on blog (it opens with Board): Board", () => {
-		assert.deepEqual(appOfMove(opened(CODING), [PI_CODING, BLOG_BOARD], APPS), opened(BOARD));
+	// One rule for moves and links; only workspaces open with an app.
+	it("a workspace whose own Opens with names a registered app opens in that app", () => {
+		assert.deepEqual(appOfLink(opened(CODING), lab, opensBoard, APPS), opened(BOARD));
 	});
 
-	it("Board through blog's Opens with, to Pi (it opens with the coding app): Coding, no \"can't show\"", () => {
-		assert.deepEqual(appOfMove(opened(BOARD), [PI_CODING], APPS), opened(CODING));
+	it("a workspace with none of its own stays in the drawing app, whatever its path inherits", () => {
+		assert.deepEqual(appOfLink(opened(BOARD), lab, null, APPS), opened(BOARD));
 	});
 
-	it("Board from the switcher at Family, a move to Pi: Coding (the view in Board ends at the next move)", () => {
-		assert.deepEqual(appOfMove(opened(BOARD), [PI_CODING], APPS), opened(CODING));
+	it("an own Opens with naming a view or an unregistered app passes: the move stays", () => {
+		assert.deepEqual(
+			appOfLink(opened(BOARD), lab, { kind: "view", view: ids.view("pi.markdown-documents.document") }, APPS),
+			opened(BOARD),
+		);
+		assert.deepEqual(appOfLink(opened(BOARD), lab, { kind: "app", app: ids.view("gone.app") }, APPS), opened(BOARD));
 	});
 
-	it("Coding from the switcher at blog/S, its sibling S2 under blog: Board, blog's own app", () => {
-		assert.deepEqual(appOfMove(opened(CODING), [row("pi", PI), BLOG_BOARD, S2], APPS), opened(BOARD));
+	it("a thing stays in the drawing app, which shows it as it chooses", () => {
+		assert.deepEqual(appOfLink(opened(CODING), robot, opensBoard, APPS), opened(CODING));
+	});
+});
+
+describe("where an arrival address lands", () => {
+	const pi = row("pi", PI);
+	const lab = row("lab", TEAM);
+	const labBoard = opening(lab, "acme.board.app");
+	const target = { kind: "workspace", workspace: lab.workspace } as const;
+	const robot = { kind: "thing", workspace: lab.workspace, thing: ids.thing("robot") } as const;
+	const WITH_SETTINGS: RegisteredApp = { ...app("acme.herd.app"), settingsPiece: ["~settings"] };
+	const WITH = registered(CODING, BOARD, WITH_SETTINGS);
+	/** An arrival address's route. */
+	const at = (fields: Partial<RouteOf<"at">> = {}): RouteOf<"at"> => ({
+		kind: "at",
+		target,
+		face: NO_FACE,
+		from: undefined,
+		piece: [],
+		...fields,
+	});
+	/** The route `at` lands at over `rows`, as its full address's parts. */
+	const lands = (arrival: RouteOf<"at">, rows: readonly PathRow[]) => {
+		const { path, face, piece, stray } = arrivalOf(arrival, rows, WITH);
+		return { path, face, piece, stray };
+	};
+	const coding = { kind: "app", app: CODING.id } as const;
+	const board = { kind: "app", app: BOARD.id } as const;
+	const herd = { kind: "app", app: WITH_SETTINGS.id } as const;
+
+	it("from an app: the place's own registered app, else the app it was made in", () => {
+		assert.deepEqual(lands(at({ from: CODING.id }), [pi, lab]), {
+			path: ["pi", "lab"],
+			face: coding,
+			piece: [],
+			stray: false,
+		});
+		assert.deepEqual(lands(at({ from: CODING.id }), [pi, labBoard]).face, board);
+		assert.deepEqual(lands(at({ target: robot, from: CODING.id }), [pi, labBoard]).face, coding);
 	});
 
-	it("an app named by `?app=` stays where nothing on the path picks one (a view and an unregistered app pass)", () => {
-		const path = [
-			row("pi", PI),
-			opening(row("f", TEAM), "pi.notes.notes", "view"),
-			opening(row("g", TEAM), "gone.app"),
-		];
-		assert.deepEqual(appOfMove(opened(CODING), path, APPS), opened(CODING));
+	it("from an app no plugin registers: nothing named, the page resolving the target's defaults", () => {
+		assert.deepEqual(lands(at({ from: ids.view("gone.app") }), [pi, labBoard]).face, NO_FACE);
+	});
+
+	it("a Settings face from an app: its declared Settings piece in it, else the generic face", () => {
+		const settings = { kind: "settings" } as const;
+		assert.deepEqual(lands(at({ face: settings, from: WITH_SETTINGS.id }), [pi, labBoard]), {
+			path: ["pi", "lab"],
+			face: herd,
+			piece: ["~settings"],
+			stray: false,
+		});
+		assert.deepEqual(lands(at({ face: settings, from: CODING.id }), [pi, lab]).face, settings);
+		assert.deepEqual(lands(at({ face: settings }), [pi, lab]).face, settings);
+	});
+
+	it("an app outright with its piece where registered, else nothing named and no piece", () => {
+		assert.deepEqual(lands(at({ face: board, piece: ["x"] }), [pi, lab]), {
+			path: ["pi", "lab"],
+			face: board,
+			piece: ["x"],
+			stray: false,
+		});
+		assert.deepEqual(lands(at({ face: { kind: "app", app: ids.view("gone.app") }, piece: ["x"] }), [pi, lab]), {
+			path: ["pi", "lab"],
+			face: NO_FACE,
+			piece: [],
+			stray: false,
+		});
+	});
+
+	it("a view, and nothing named, as they are, with their piece", () => {
+		const view = { kind: "view", view: ids.view("pi.markdown-documents.document") } as const;
+		assert.deepEqual(lands(at({ face: view, piece: ["n"] }), [pi, lab]).face, view);
+		assert.deepEqual(lands(at({ piece: ["n"] }), [pi, labBoard]), {
+			path: ["pi", "lab"],
+			face: NO_FACE,
+			piece: ["n"],
+			stray: false,
+		});
 	});
 });
 

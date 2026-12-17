@@ -1,9 +1,6 @@
-// Who is who (data model F, decisions 68, 102, 110): persons with the owner flag, global groups with who manages them
-// (target §10: owners, a workspace, a sign-in provider, a plugin), and who is in which group from which
-// source, and the invite links that bring people in (their writes are `invites.ts`'s). The tables, and the writes on
-// persons and groups the store runs inside its transactions (`PeopleWrites`); what goes with a source when it goes is
-// the cleanup's (`cleanup.ts`). The machine owner's person is made at the store's first start and marked
-// (`pi.things.owner`): the person the owner link signs in as.
+// Who is who (target §10): the tables of persons, groups, members and invites, and the writes on persons and groups.
+// The machine owner's person is made at the store's first start and marked (`pi.things.owner`): the person the owner
+// link signs in as, who stays an owner. Owners give others the flag and take it, so several persons may have it.
 
 import {
 	and,
@@ -17,6 +14,7 @@ import {
 	ManagedByKey,
 	type P4Principal,
 	PersonId,
+	PluginName,
 	query,
 	SourceKey,
 	type StoreSelf,
@@ -24,6 +22,7 @@ import {
 	type TableOf,
 	type ThingId,
 	type Tx,
+	uuidv7,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import type { Reads } from "./caches.ts";
@@ -103,6 +102,14 @@ export const GroupMembers = thingsPlugin.table("group-members", {
 	indexes: { by_person: ["person"], by_source: ["sourceKey"], by_setter: ["byKey", "sourceKey"] },
 });
 
+/** A verified scope still enrolls this subject. A person may be enrolled by more than one scope. */
+export const PluginPeople = thingsPlugin.table("plugin-people", {
+	version: 1,
+	columns: { plugin: PluginName, provider: str(), scope: str(), subject: str(), person: PersonId },
+	key: ["plugin", "provider", "scope", "subject"],
+	indexes: { by_subject: ["plugin", "provider", "subject"], by_person: ["person"] },
+});
+
 /** The machine's owner (row `owner`): the person the store made at its first start, whom the owner link signs in as. */
 export const OwnerMark = thingsPlugin.table("owner", {
 	version: 1,
@@ -153,9 +160,22 @@ export const NO_TARGET = "" as ThingId;
 /** An invite link's id (`<invite>.<secret>` is the link): made by `InviteWrites.create`. */
 export type InviteId = Brand<string, "pi.things.invite">;
 
+const ENROLLMENT = "enrollment/";
+const ENROLLMENT_KEY = sourceKey({ kind: "provider", name: ENROLLMENT });
+
+/** The lifecycle source of people imported by a plugin's roster, not people it made for other reasons. */
+export function enrollmentSource(plugin: PluginName): Source {
+	return { kind: "provider", name: ENROLLMENT + plugin };
+}
+
+/** The plugin managing a roster-created person, as recorded on the person's row. */
+export function enrollmentPlugin(madeBy: SourceKey): PluginName | undefined {
+	return madeBy.startsWith(ENROLLMENT_KEY) ? (madeBy.slice(ENROLLMENT_KEY.length) as PluginName) : undefined;
+}
+
 /** A new person's id: the one place a person's id is made. */
 function newPerson(): PersonId {
-	return crypto.randomUUID() as PersonId;
+	return uuidv7() as PersonId;
 }
 
 /** The people tables, as the store's factory opened them. */
@@ -163,6 +183,7 @@ export type PeopleTables = {
 	readonly persons: TableOf<typeof Persons>;
 	readonly groups: TableOf<typeof Groups>;
 	readonly groupMembers: TableOf<typeof GroupMembers>;
+	readonly enrollments: TableOf<typeof PluginPeople>;
 	readonly owner: TableOf<typeof OwnerMark>;
 	readonly invites: TableOf<typeof Invites>;
 };
@@ -173,6 +194,7 @@ export function openPeopleTables(self: StoreSelf<P4Principal>): PeopleTables {
 		persons: self.table(Persons),
 		groups: self.table(Groups),
 		groupMembers: self.table(GroupMembers),
+		enrollments: self.table(PluginPeople),
 		owner: self.table(OwnerMark),
 		invites: self.table(Invites),
 	};
@@ -196,32 +218,45 @@ export class PeopleWrites {
 	}
 
 	/**
-	 * The owner's person, made once, at the store's first start, named after the machine's user `user` (capitalised;
-	 * "Owner" for an empty one; people rename it), marked as the machine's owner (the owner link signs in as them);
-	 * answers them when it made them now (their Admin row at Pi is written in the same transaction).
+	 * The machine's owner, the person the `owner` mark names: found, or made now at the store's first start, named after
+	 * the machine's user `user` (capitalised; "Owner" for an empty one; people rename it), with the owner flag, and
+	 * marked (the owner link signs in as them; their Admin row at Pi is the store's, written in the same transaction).
 	 */
-	async ensureOwner(tx: Tx, user: string): Promise<PersonId | undefined> {
-		const owners = await this.#owners(tx, 1);
-		if (owners.items.length > 0) return undefined;
+	async ensureOwner(tx: Tx, user: string): Promise<{ readonly kind: "found" | "made"; readonly person: PersonId }> {
+		const marked = await tx.get(this.#t.owner, { mark: "owner" });
+		if (marked !== undefined) return { kind: "found", person: marked.person };
 		const person = newPerson();
 		const name = user === "" ? "Owner" : `${user[0]!.toUpperCase()}${user.slice(1)}`;
 		tx.put(this.#t.persons, { person, name, owner: 1, madeBy: THINGS, madeByKey: sourceKey(THINGS) });
 		tx.put(this.#t.owner, { mark: "owner", person });
-		return person;
+		return { kind: "made", person };
+	}
+
+	/**
+	 * Gives person `person` the owner flag or takes it (`AllPeople.setOwner`, target §10); answers whether it changed
+	 * (their row at Pi goes with it: the store's).
+	 */
+	async setOwner(tx: Tx, { person, owner }: { person: PersonId; owner: boolean }): Promise<boolean> {
+		const row = await tx.get(this.#t.persons, { person });
+		const flag = owner ? 1 : 0;
+		// No person: the write's check refuses it in the commit step.
+		if (row === undefined || row.owner === flag) return false;
+		tx.update(this.#t.persons, { person }, { owner: flag });
+		return true;
 	}
 
 	/** Renames person `person` (target §10: their own rename, `Person.renamePerson`); refused for none. */
 	async renamePerson(tx: Tx, { person, name }: { person: PersonId; name: string }): Promise<null> {
 		const row = await tx.get(this.#t.persons, { person });
 		if (row === undefined) throw invalid("args", `things: no person ${person}`);
-		tx.put(this.#t.persons, { ...row, name });
+		tx.update(this.#t.persons, { person }, { name });
 		return null;
 	}
 
 	/** Makes a group managed by `managedBy`; answers its id. */
 	async makeGroup(tx: Tx, { name, managedBy }: { name: string; managedBy: ManagedBy }): Promise<GroupId> {
 		// A group's id is made here.
-		const group = crypto.randomUUID() as GroupId;
+		const group = uuidv7() as GroupId;
 		tx.put(this.#t.groups, { group, name, managedBy, managedByKey: managedByKey(managedBy) });
 		return group;
 	}
@@ -298,12 +333,6 @@ export class PeopleWrites {
 		return null;
 	}
 
-	/** The first `count` persons with the owner flag (index `by_owner`). */
-	#owners(tx: Tx, count: number) {
-		const owners = query(Persons).where((p) => eq(p.owner, 1));
-		return tx.page(this.#t.persons, owners, count);
-	}
-
 	/** Throws (`invalid`) unless person `person` exists. */
 	async #mustBePerson(tx: Tx, person: PersonId): Promise<void> {
 		if ((await tx.get(this.#t.persons, { person })) === undefined)
@@ -329,12 +358,52 @@ export function addToGroupRefusal(
 }
 
 /**
- * Throws unless person `person` exists in `c` and is not an owner (`ownerNotRemoved`): an owner, the caller included, is
- * never removed nor signed out by another (target §10; one's own sign-ins end on `/me`).
+ * Throws unless person `person` exists in `c`, and for taking the owner flag (`owner: false`), unless they are not the
+ * machine's owner `machineOwner` (`machineOwnerStays`): the owner link signs in as them, so they stay an owner, and
+ * since no owner is removed from the Pi there is always one (`AllPeople.setOwner`'s check, target §10).
+ */
+export function setOwnerRefusal(
+	c: Pick<Reads, "persons">,
+	{ person, owner }: { readonly person: PersonId; readonly owner: boolean },
+	machineOwner: PersonId,
+): void {
+	const row = c.persons.get({ person });
+	if (row === undefined) throw invalid("args", `things: no person ${person}`);
+	if (owner && row.owner === 0) requireLocallyManaged(row.madeByKey);
+	if (!owner && person === machineOwner)
+		throw invalid("args", `things: ${person} is the machine's owner`, {
+			message: messages.message("machineOwnerStays"),
+		});
+}
+
+/**
+ * Throws unless person `person` exists in `c` and is not an owner (`ownerNotRemoved`): an owner, the caller included,
+ * is never removed nor signed out by another (target §10; one's own sign-ins end in the person's own modal route).
  */
 export function removableRefusal(c: Pick<Reads, "persons">, { person }: { readonly person: PersonId }): void {
+	const row = nonOwnerPerson(c, person);
+	requireLocallyManaged(row.madeByKey);
+}
+
+/** Bulk revocation is for roster-created people whose identity is managed outside Pi. */
+export function revokeDirectAccessRefusal(c: Pick<Reads, "persons">, person: PersonId): void {
+	if (enrollmentPlugin(nonOwnerPerson(c, person).madeByKey) === undefined)
+		throw invalid("args", "things: a roster does not manage this person", {
+			message: messages.message("personLocallyManaged"),
+		});
+}
+
+function nonOwnerPerson(c: Pick<Reads, "persons">, person: PersonId) {
 	const row = c.persons.get({ person });
 	if (row === undefined) throw invalid("args", `things: no person ${person}`);
 	if (row.owner === 1)
 		throw invalid("args", `things: ${person} is an owner`, { message: messages.message("ownerNotRemoved") });
+	return row;
+}
+
+function requireLocallyManaged(madeBy: SourceKey): void {
+	if (enrollmentPlugin(madeBy) !== undefined)
+		throw invalid("args", "things: a plugin manages this person", {
+			message: messages.message("personPluginManaged"),
+		});
 }

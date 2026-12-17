@@ -1,11 +1,5 @@
-// Which view opens for a target when no app draws it (target §21, "Which view opens"): the order, first match wins, as
-// a pure function of what the hooks gathered (`use-view-order.ts`), so each rule is one test. A workspace: the asked
-// view, Opens with, its kind's own views, the all-workspace views offered on its kind (`workspaceView`'s `kinds`), the
-// all-workspace views offered on every kind, Settings. Inside a host that resolves by the order (`HostedView`,
-// which never applies an app) the same, a view registered `nests: false` skipped at every step. A thing: the asked
-// view, Opens with, its kind's first view, its interface's first view, Settings. A person or a group: the asked view,
-// its first view (no Settings face). The asked view counts only where it is offered to this reader: an id not
-// installed, not offered here or, inside a host, one that never nests is resolved by the order. Data only.
+// Which view opens for a target when no app draws it (target §21, "Which view opens"): the order, first match wins.
+// A pure function of what the hooks gathered (`use-view-order.ts`), so each rule is one test.
 
 import type { KindName, OpensWith, ViewId } from "@earendil-works/p4/v1";
 import type { HostedThingProps } from "./thing-page.ts";
@@ -24,16 +18,15 @@ export type WorkspaceFacts = {
 	readonly kind: KindName;
 	/** The all-workspace views, by kind and for every kind. */
 	readonly wide: RegisteredWorkspaceViews;
-	/** Its workspace kind's own views, in order (names of all-workspace views resolved; none while it registers none). */
+	/** Its workspace kind's own views in order (names of all-workspace views resolved; none while it registers none). */
 	readonly own: readonly WorkspaceEntry[];
 };
 
-/** What the order picks for a thing from: its kind's views and its interface's, in order. */
+/** What the order picks for a thing from: its kind's views, in order. */
 export type ThingFacts = {
 	readonly asked: string | undefined;
 	readonly opensWith: string | null;
 	readonly own: readonly HostedEntry<HostedThingProps>[];
-	readonly shared: readonly HostedEntry<HostedThingProps>[];
 };
 
 /** What the order picks for a person or a group from: the views registered for them, in plugin order. */
@@ -56,22 +49,22 @@ export function openedView(opensWith: OpensWith): ViewId | null {
 /** The view a workspace opens in, `where` (see the file's head). */
 export function orderWorkspace(facts: WorkspaceFacts, where: Where): Ordered<WorkspaceEntry> {
 	const offered = workspaceChoices(facts, where);
-	const pick = (id: string | null | undefined) => offered.find((entry) => entry.view === id);
+	const pick = (id: string | null | undefined) => offered.find((entry) => entry.id === id);
 	const entry = pick(facts.asked) ?? pick(facts.opensWith) ?? offered[0];
 	return entry === undefined ? SETTINGS : { kind: "view", entry };
 }
 
 /**
- * The views a workspace offers `where`, each id once, in the order's own order (Opens with's list): its workspace kind's
- * own, the all-workspace views offered on its kind, those offered on every kind.
+ * The views a workspace offers `where`, each id once, in the order's own order (Opens with's list): its workspace
+ * kind's own, the all-workspace views offered on its kind, those offered on every kind.
  */
 export function workspaceChoices(facts: WorkspaceFacts, where: Where): readonly WorkspaceEntry[] {
 	const forKind = facts.wide.byKind.get(facts.kind) ?? NO_ENTRIES;
 	const seen = new Set<string>();
 	const offered: WorkspaceEntry[] = [];
 	for (const entry of [...facts.own, ...forKind, ...facts.wide.every]) {
-		if (seen.has(entry.view) || !nests(entry, where)) continue;
-		seen.add(entry.view);
+		if (seen.has(entry.id) || !nests(entry, where)) continue;
+		seen.add(entry.id);
 		offered.push(entry);
 	}
 	return offered;
@@ -82,21 +75,21 @@ const NO_ENTRIES: readonly WorkspaceEntry[] = [];
 /** The view a thing opens in (see the file's head). */
 export function orderThing(facts: ThingFacts): Ordered<HostedEntry<HostedThingProps>> {
 	const offered = thingChoices(facts);
-	const pick = (id: string | null | undefined) => offered.find((entry) => entry.view === id);
-	const entry = pick(facts.asked) ?? pick(facts.opensWith) ?? facts.own[0] ?? facts.shared[0];
+	const pick = (id: string | null | undefined) => offered.find((entry) => entry.id === id);
+	const entry = pick(facts.asked) ?? pick(facts.opensWith) ?? facts.own[0];
 	return entry === undefined ? SETTINGS : { kind: "view", entry };
 }
 
-/** The views a thing offers, each id once: its kind's own, then its interface's. */
+/** The views a thing offers, each id once: its kind's own. */
 export function thingChoices(facts: ThingFacts): readonly HostedEntry<HostedThingProps>[] {
 	const byId = new Map<string, HostedEntry<HostedThingProps>>();
-	for (const entry of [...facts.own, ...facts.shared]) if (!byId.has(entry.view)) byId.set(entry.view, entry);
+	for (const entry of facts.own) if (!byId.has(entry.id)) byId.set(entry.id, entry);
 	return [...byId.values()];
 }
 
 /** The view a person or a group opens in: the asked one where it is registered, else the first, else none. */
 export function orderParty<E extends PersonEntry | GroupEntry>(facts: PartyFacts<E>): Ordered<E> {
-	const entry = facts.views.find(({ view }) => view === facts.asked) ?? facts.views[0];
+	const entry = facts.views.find(({ id }) => id === facts.asked) ?? facts.views[0];
 	return entry === undefined ? NONE : { kind: "view", entry };
 }
 

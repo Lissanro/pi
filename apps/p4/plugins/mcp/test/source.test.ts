@@ -23,12 +23,21 @@ import {
 	withTicks,
 } from "@earendil-works/p4/v1";
 import { ServerRuntime } from "@earendil-works/p4/v1/server";
-import { builtInPlugin, ids, type KindServer, kindServer, pluginFacet, within } from "@earendil-works/p4/v1/testing";
+import {
+	builtInPlugin,
+	ids,
+	type KindServer,
+	kindServer,
+	pluginFacet,
+	standInConfig,
+	within,
+} from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import { McpSignInSources } from "../contract.server.ts";
 import { type McpServerId, McpServerKind, type McpStatus } from "../contract.ts";
 import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
+import { serveConfigFiles } from "./config-stand-in.ts";
 import { type HttpMcp, httpMcp } from "./http-server.ts";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
@@ -53,12 +62,20 @@ beforeEach(async () => {
 	gone.length = 0;
 	const runtime: PluginFacet<P4Principal> = {
 		name: "pi.server",
-		facet: defineFacet((host) =>
+		facet: defineFacet((host) => {
+			// This Pi's mcp.json, absent (`config-stand-in.ts`).
+			serveConfigFiles(host);
 			host.serve(ServerRuntime, {
 				compose: () =>
-					({ machine: { user: "ann", hostname: "test" }, dataDir: dir, home: dir }) as unknown as ServerRuntime,
-			}),
-		),
+					({
+						machine: { user: "ann", hostname: "test" },
+						config: standInConfig(),
+						dataDir: dir,
+						stateDir: dir,
+						home: dir,
+					}) as unknown as ServerRuntime,
+			});
+		}),
 	};
 	const source: PluginFacet<P4Principal> = {
 		name: "test.source",

@@ -1,10 +1,6 @@
-// What a test serves on a page stand-in's server beside the things layer's objects (`pageStandIns`' `serve`): a kind's
-// object for each of its things (`standIn`), admitted by the ticks the model gives the person on the thing where it is
-// held, of that kind (live: a ticks change grants or denies it as the things layer would) and named by its row, each
-// of its methods recorded as it is called; the rows of a list such an object shows (`standInRows`: a source the test
-// sets live, read by the object as a Chord list, so its rows keep their identity and page as the real list's do); a
-// value it shows (`standInValue`); and any other contract, served by the test itself (a `StandIn` of its own: `serve`
-// gets the server's host and the calls' log).
+// What a test serves on a page stand-in's server beside the things layer's objects (`pageStandIns`' `serve`).
+// A kind's object is admitted by the ticks the model gives the person on its thing, live, as the things layer would;
+// a list's rows are read as a Chord list, so they keep their identity and page as the real list's do.
 
 import {
 	type AdmitSelf,
@@ -24,6 +20,7 @@ import {
 	type P4Principal,
 	type Schema,
 	type Self,
+	type SessionId,
 	type Static,
 	type ThingId,
 	type TickName,
@@ -40,9 +37,12 @@ import { StandInRows, StandInValue } from "./sources.ts";
 /**
  * What a page stand-in's server serves for a test: given its host (`host.serve(Contract, factory, { admit })`) and the
  * calls' log, where a method records its call as it is made (`record`) or records it and answers it as the test's
- * `answers` say (`answer`).
+ * `answers` say (`answer`). With `session`, it is served by that session's stand-in worker host instead (a contract a
+ * session's worker serves, `hostAddress: Session({ session })`): a host at that address linked to the stand-in server as
+ * a worker is, one per session named, closed with the page.
  */
 export type StandIn = {
+	readonly session?: SessionId;
 	readonly serve: (
 		host: FacetHost<P4Principal>,
 		calls: {
@@ -106,10 +106,10 @@ export function standIn<K extends AnyKind>(
 				return { ...recorded, name: self.derive([grant], ([{ name }]) => name) };
 			};
 			const admit = ({ workspace, thing }: ThingParams, principal: P4Principal, self: AdmitSelf) =>
-				self.derive([self.get(ThingGrants, { workspace, thing }).grant], ([{ ticks, kind, name }]) =>
+				self.derive([self.get(ThingGrants, { workspace, thing }).grant], ([{ ticks, kind }]) =>
 					ticks.length === 0 || kind !== Kind.name
 						? DENIED
-						: allow({ granted: ticks, caller: callerOfPrincipal(principal), name }),
+						: allow({ granted: ticks, caller: callerOfPrincipal(principal) }),
 				);
 			// Every kind's contract has the things layer's params and admission (`ThingParams`, `ThingAdmitted`), and the
 			// members `implement` builds are its own: a type parameter's contract TypeScript can't resolve to them.
@@ -139,7 +139,7 @@ function recording(
 type ThingParams = { readonly workspace: WorkspaceId; readonly thing: ThingId };
 
 /** What a thing's object is admitted with (`ThingAdmission`, and Chord's `granted`). */
-type ThingAdmitted = { readonly granted: ReadonlySet<string>; readonly caller: Caller; readonly name: string };
+type ThingAdmitted = { readonly granted: ReadonlySet<string>; readonly caller: Caller };
 
 /** A value a stand-in object shows (`watch(self)`), set live by the test (`set`). */
 export function standInValue<T extends JsonValue>(initial: T): StandInValue<T> {

@@ -1,10 +1,10 @@
 // The mentions plugin on a session's worker (ERNDL-1496): a send's mentions expanded as the agent and placed after the
 // said text (`Expansion` through `AgentConversation.submit`), and the composer's `check` (`Mentions`). Pins: a sent
 // input stores each mention's place in the said text, its block count and outcome, and the model reads the sender
-// block, the said text and the expansions in order; a mention the agent can't read expands to no id and no content
-// (the hard rule); a grant withdrawn after `check` expands unavailable; each mention read gets its share of the input's
+// block, the said text and the expansions in order; every block carries its subject's ids, also one the agent can't
+// read, which expands to its ids and no content; a grant withdrawn after `check` expands unavailable; each mention read gets its share of the input's
 // bytes (all cut, the input's total within its budget, the blocks' own text counted); a mention past the first 20 is
-// `over` without ids; a mention not read by the send's deadline (10 s from the submit) fails and the rest are
+// `over` with its ids; a mention not read by the send's deadline (10 s from the submit) fails and the rest are
 // sent; a type's error is reported and the model reads a fixed reason, a type's `forbidden` is unavailable; text is cut
 // by lines across a mention's blocks and by UTF-8 bytes never inside a character; images: one per mention, four per
 // input; the counters count the types' expansions and the cuts; a retry with one request id places one input; a
@@ -26,6 +26,7 @@ import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	epochNow,
 	forbidden,
 	isChordError,
 	num,
@@ -35,6 +36,7 @@ import {
 	type SessionId,
 	str,
 	until,
+	uuidv7,
 	withTicks,
 } from "@earendil-works/p4/v1";
 import { INPUT_ENTRY, inputMentions } from "@earendil-works/p4/v1/harness";
@@ -60,7 +62,7 @@ import { type HarnessWorld, harnessWorld } from "../../../test/harness-world.ts"
 import { type SessionsServer, sessionsServer, withModels } from "../../../test/sessions-server.ts";
 import { eventually } from "../../../test/until.ts";
 import { defineMentionType, MENTIONS_MAX, type MentionPart, Mentions, PartyMention } from "../contract.ts";
-import { mentionExpander, type Said, type SlashRewrite, SlashRewrites } from "../contract.worker.ts";
+import { Expansion, mentionExpander, type Said, type SlashRewrite, SlashRewrites } from "../contract.worker.ts";
 import { cutText, expandAt, INPUT_BUDGET, MENTION_BUDGET } from "../expansion.ts";
 import { MENTIONS_TEXT } from "../section.ts";
 import mentionsWorker from "../worker.ts";
@@ -102,22 +104,27 @@ const readable = new Set<string>();
 const texts = new Map<string, string>();
 const errors = new Map<string, Error>();
 
+/** A test type naming nothing the agents' tools take. */
+const NO_IDS = () => [];
+
 /** The test types on the worker. */
 const TYPES = {
 	name: "test.mentions",
 	facet: defineFacet((_host, self) => {
 		mentionExpander(self, NoteMention, {
+			ids: ({ id }) => [["note", id]],
 			available: ({ id }) => ({ kind: readable.has(id) ? "readable" : "unavailable" }),
 			expand: async ({ id }) =>
 				readable.has(id)
 					? {
 							kind: "expanded",
-							attributes: [["note", id]],
+							attributes: [],
 							content: [{ type: "text", text: texts.get(id) ?? `note ${id}` }],
 						}
 					: { kind: "unavailable" },
 		});
 		mentionExpander(self, SlowMention, {
+			ids: NO_IDS,
 			available: () => ({ kind: "readable" }),
 			expand: (_subject, _at, _budget, ctx) =>
 				new Promise((_resolve, reject) =>
@@ -125,12 +132,14 @@ const TYPES = {
 				),
 		});
 		mentionExpander(self, ThrowingMention, {
+			ids: NO_IDS,
 			available: () => ({ kind: "readable" }),
 			expand: async ({ id }) => {
 				throw errors.get(id)!;
 			},
 		});
 		mentionExpander(self, GatedMention, {
+			ids: NO_IDS,
 			available: () => ({ kind: "readable" }),
 			expand: (_subject, _at, _budget, ctx) =>
 				new Promise((resolve) => {
@@ -147,6 +156,7 @@ const TYPES = {
 		});
 		self.contribute(SlashRewrites, testRewrite);
 		mentionExpander(self, BulkMention, {
+			ids: NO_IDS,
 			available: () => ({ kind: "readable" }),
 			expand: async ({ images, lines }) => {
 				const text = { type: "text", text: Array(lines).fill("l").join("\n") } as const;
@@ -232,11 +242,7 @@ const mention = (type: { readonly name: string }, subject: unknown, label: strin
 });
 
 /** Sends `parts` as `principal` with request id `requestId`; the input entry the main conversation got last. */
-async function send(
-	principal: P4Principal,
-	parts: SendPart[],
-	requestId: string = crypto.randomUUID(),
-): Promise<EntryRecord> {
+async function send(principal: P4Principal, parts: SendPart[], requestId: string = uuidv7()): Promise<EntryRecord> {
 	faux.setResponses([fauxAssistantMessage("ok")]);
 	await as(principal, async (ctx) => {
 		const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: ROOT_CONVERSATION }), "send");
@@ -299,14 +305,14 @@ describe("a send's mentions", () => {
 		);
 	});
 
-	it("a mention the agent can't read carries no id and no content (the hard rule)", async () => {
+	it("a mention the agent can't read carries its ids and no content", async () => {
 		const ann = await s.n.person("Ann");
 		texts.set("secret", "the secret text");
 		const input = await send(ann, ["see ", mention(NoteMention, { id: "secret" }, "Q3 plan")]);
 		assert.deepEqual(blocks(input).slice(2), [
-			'<mention n="1" type="test__note" label="Q3 plan" available="false" reason="this session\'s agents may not read it; a person can give them a role where it is"/>',
+			'<mention n="1" type="test__note" note="secret" label="Q3 plan" available="false" reason="this session\'s agents may not read it; a person can give them a role where it is"/>',
 		]);
-		assert.ok(!JSON.stringify(input.model).includes("secret"), "neither its id nor its text reaches the model");
+		assert.ok(!JSON.stringify(input.model).includes("the secret text"), "its text never reaches the model");
 		assert.equal(inputMentions(input)[0]?.outcome, "unavailable");
 	});
 
@@ -350,7 +356,7 @@ describe("a send's mentions", () => {
 		assert.equal(counted("cut"), 5, "five cut");
 	});
 
-	it("a mention past the first 20 is over, without ids; the counter counts the 20 expansions", async () => {
+	it("a mention past the first 20 is over, with its ids; the counter counts the 20 expansions", async () => {
 		const ann = await s.n.person("Ann");
 		readable.add("n");
 		const parts = Array.from({ length: 21 }, () => [mention(NoteMention, { id: "n" }, "n"), " "]).flat();
@@ -360,7 +366,7 @@ describe("a send's mentions", () => {
 		assert.equal(outcomes[20], "over", "the 21st not read");
 		assert.equal(
 			blocks(input).at(-1),
-			'<mention n="21" type="test__note" label="n" over="past this message\'s first 20 mentions: not read"/>',
+			'<mention n="21" type="test__note" note="n" label="n" over="past this message\'s first 20 mentions: not read"/>',
 		);
 		assert.equal(counted("expansions"), 20);
 	});
@@ -374,25 +380,62 @@ describe("a send's mentions", () => {
 		await assert.rejects(send(ann, parts), (error) => isChordError(error, "invalid"));
 	});
 
-	it("a mention not read by the send's deadline fails, and the rest are sent", { timeout: 60_000 }, async () => {
-		const ann = await s.n.person("Ann");
-		readable.add("n1");
-		const started = Date.now();
-		const input = await send(ann, [
-			mention(SlowMention, { id: "s" }, "slow"),
-			" ",
-			mention(NoteMention, { id: "n1" }, "Plan"),
-		]);
+	it("fails a mention its type still reads at the deadline the expansion is given", async () => {
+		const expanded = await w.host.root(
+			async (ctx) =>
+				(await ctx.get(Expansion, {})).expand(
+					{
+						conversation: ROOT_CONVERSATION,
+						text: "@slow",
+						mentions: [
+							{
+								type: SlowMention.name as MentionPart["type"],
+								subject: { id: "s" },
+								label: "slow",
+								at: 0,
+								end: 5,
+							},
+						],
+						// Due already: the slow type is cut at once.
+						deadline: epochNow(),
+					},
+					ctx,
+				),
+			context,
+		);
 		assert.deepEqual(
-			inputMentions(input).map(({ outcome }) => outcome),
-			["failed", "expanded"],
+			expanded.mentions.map(({ mention, content }) => [
+				mention.outcome,
+				content.map((block) => block.type === "text" && block.text),
+			]),
+			[["failed", ['<mention n="1" type="test__slow" label="slow" failed="it took too long to read"/>']]],
 		);
-		assert.equal(
-			blocks(input)[2],
-			'<mention n="1" type="test__slow" label="slow" failed="it took too long to read"/>',
-		);
-		assert.ok(Date.now() - started >= READY_MS - 1000, "the deadline is the submit's, `READY_MS` from its start");
 	});
+
+	// Waits out the send's deadline, the harness's `READY_MS` (10 s): a slow case, every gate runs it in a lane of its own.
+	it(
+		"a mention not read by the send's deadline fails, and the rest are sent (slow)",
+		{ timeout: 60_000 },
+		async () => {
+			const ann = await s.n.person("Ann");
+			readable.add("n1");
+			const started = Date.now();
+			const input = await send(ann, [
+				mention(SlowMention, { id: "s" }, "slow"),
+				" ",
+				mention(NoteMention, { id: "n1" }, "Plan"),
+			]);
+			assert.deepEqual(
+				inputMentions(input).map(({ outcome }) => outcome),
+				["failed", "expanded"],
+			);
+			assert.equal(
+				blocks(input)[2],
+				'<mention n="1" type="test__slow" label="slow" failed="it took too long to read"/>',
+			);
+			assert.ok(Date.now() - started >= READY_MS - 1000, "the deadline is the submit's, `READY_MS` from its start");
+		},
+	);
 
 	it("a type's error is reported and the model reads a fixed reason; a type's forbidden is unavailable", async () => {
 		const ann = await s.n.person("Ann");

@@ -14,6 +14,7 @@ import {
 	defineFacet,
 	type SessionId,
 	until,
+	uuidv7,
 	Workspace,
 	withTicks,
 } from "@earendil-works/p4/v1";
@@ -87,7 +88,7 @@ function worker(session: SessionId, facet = NAMING, at?: string): Promise<Harnes
 
 /** Sends `text` to the main conversation of `harness`, as Ann. */
 function send(harness: OpenHarness, text: string): Promise<unknown> {
-	return harness.submit(undefined, { text, requestId: crypto.randomUUID(), author: ANN }, context);
+	return harness.submit(undefined, { text, requestId: uuidv7(), author: ANN }, context);
 }
 
 /** Waits until session `session` is named `name` in the World (held as the server). */
@@ -140,7 +141,7 @@ describe("the first input", () => {
 			undefined,
 			{
 				text: "@Plan audit \0 terminators\u0007 ok",
-				requestId: crypto.randomUUID(),
+				requestId: uuidv7(),
 				author: other,
 				mentions: async () => ({
 					text: "@Plan audit \0 terminators\u0007 ok",
@@ -210,11 +211,7 @@ describe("the first input", () => {
 			(now) => now?.known === true && now.main === moved,
 			within("the moved main", context),
 		);
-		await harness.submit(
-			ROOT_CONVERSATION,
-			{ text: "the root's", requestId: crypto.randomUUID(), author: ANN },
-			context,
-		);
+		await harness.submit(ROOT_CONVERSATION, { text: "the root's", requestId: uuidv7(), author: ANN }, context);
 		await send(harness, "the main one's");
 		await named(session, "the main one's");
 		assert.deepEqual(w.errors, []);
@@ -283,7 +280,11 @@ describe("in the coding app", { skip: BROWSER_SKIP }, () => {
 			const field = `[data-coding-start-composer] [data-message]`;
 			await browser.wait(`document.querySelector(${JSON.stringify(field)}) !== null`);
 			await browser.wait(`document.querySelector("[data-sessions-first-login]") === null`);
+			// Typed once the screen is still: its place and machine pills come as they load and move the field, so a click
+			// to focus it before then can miss it and the words go nowhere (as coding's start-composer test types).
+			await browser.settled(field);
 			await browser.type(field, "Ship the  rail\nto everyone");
+			await browser.wait(`document.querySelector(${JSON.stringify(field)}).textContent.includes("to everyone")`);
 			await browser.click("[data-coding-start-composer] [data-composer-send]");
 			await browser.wait(`document.querySelector("[data-coding-session] [data-composer]") !== null`);
 			const session = await browser.evaluate<string>(`location.pathname.split("/").at(-1)`);

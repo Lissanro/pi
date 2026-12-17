@@ -53,7 +53,7 @@ const objects = new Map<string, unknown>([
 ]);
 
 /** Minimal stand-in for pi.dev's /api/models/providers/:provider route. */
-function startCatalogServer(requests: string[]): Promise<Server> {
+function startCatalogServer(requests: string[], catalogRequestPiVersions: (string | undefined)[]): Promise<Server> {
 	const server = createServer((request, response) => {
 		const url = new URL(request.url ?? "/", `http://${request.headers.host}`);
 		requests.push(`${url.pathname}${url.search}`);
@@ -64,6 +64,7 @@ function startCatalogServer(requests: string[]): Promise<Server> {
 		} else if (catalogRequest.kind === "invalid") {
 			response.writeHead(400).end(catalogRequest.error);
 		} else {
+			catalogRequestPiVersions.push(catalogRequest.piVersion);
 			const catalog = selectModelCatalog(
 				parseModelCatalogIndex(objects.get(MODEL_CATALOG_INDEX_KEY)),
 				catalogRequest.piVersion,
@@ -91,63 +92,62 @@ function startCatalogServer(requests: string[]): Promise<Server> {
 	});
 }
 
-describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")(
-	"model catalog protocol with the current client",
-	() => {
-		const requests: string[] = [];
-		let server: Server;
-		let catalogBaseUrl: string;
+describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("model catalog protocol with the current client", () => {
+	const requests: string[] = [];
+	const catalogRequestPiVersions: (string | undefined)[] = [];
+	let server: Server;
+	let catalogBaseUrl: string;
 
-		beforeAll(async () => {
-			server = await startCatalogServer(requests);
-			catalogBaseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	beforeAll(async () => {
+		server = await startCatalogServer(requests, catalogRequestPiVersions);
+		catalogBaseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+	});
+
+	afterAll(async () => {
+		await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+	});
+
+	it("negotiates the catalog for its version and reaches the OpenRouter API", async () => {
+		allowNetwork();
+		const runtime = await ModelRuntime.create({
+			credentials: new InMemoryCredentialStore(),
+			modelsPath: null,
+			catalogBaseUrl,
+			refreshOnCreate: false,
 		});
+		await runtime.setRuntimeApiKey("openrouter", "test-key");
+		const refresh = await runtime.refresh({ allowNetwork: true, force: true, providers: ["openrouter"] });
+		expect([...refresh.errors]).toEqual([]);
 
-		afterAll(async () => {
-			await new Promise<void>((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+		const catalogUrl = "/api/models/providers/openrouter?types=chat%2Cimage%2Cclassifier";
+		expect(requests).toEqual([catalogUrl]);
+		expect(catalogRequestPiVersions).toEqual([VERSION]);
+
+		const expectedModel =
+			selectModelCatalog(index, VERSION)?.revision === legacyRevision ? legacyModel : mixedApiModel;
+		const model = runtime.getModel("openrouter", modelId);
+		expect(model).toMatchObject({ api: expectedModel.api, baseUrl: expectedModel.baseUrl });
+		if (!model) throw new Error(`Missing model: openrouter/${modelId}`);
+
+		let providerUrl: URL | undefined;
+		const nativeFetch = globalThis.fetch;
+		vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+			const request = new Request(input, init);
+			if (new URL(request.url).origin !== "https://openrouter.ai") return nativeFetch(request);
+			providerUrl = new URL(request.url);
+			throw new Error("Provider request captured");
 		});
-
-		it("negotiates the catalog for its version and reaches the OpenRouter API", async () => {
-			allowNetwork();
-			const runtime = await ModelRuntime.create({
-				credentials: new InMemoryCredentialStore(),
-				modelsPath: null,
-				catalogBaseUrl,
-				refreshOnCreate: false,
-			});
-			await runtime.setRuntimeApiKey("openrouter", "test-key");
-			const refresh = await runtime.refresh({ allowNetwork: true, force: true, providers: ["openrouter"] });
-			expect([...refresh.errors]).toEqual([]);
-
-			const catalogUrl = "/api/models/providers/openrouter?types=chat%2Cimage%2Cclassifier";
-			expect(requests).toEqual([catalogUrl]);
-
-			const expectedModel =
-				selectModelCatalog(index, VERSION)?.revision === legacyRevision ? legacyModel : mixedApiModel;
-			const model = runtime.getModel("openrouter", modelId);
-			expect(model).toMatchObject({ api: expectedModel.api, baseUrl: expectedModel.baseUrl });
-			if (!model) throw new Error(`Missing model: openrouter/${modelId}`);
-
-			let providerUrl: URL | undefined;
-			const nativeFetch = globalThis.fetch;
-			vi.stubGlobal("fetch", async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
-				const request = new Request(input, init);
-				if (new URL(request.url).origin !== "https://openrouter.ai") return nativeFetch(request);
-				providerUrl = new URL(request.url);
-				throw new Error("Provider request captured");
-			});
-			try {
-				await runtime.completeSimple(
-					model,
-					{ messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
-					{ apiKey: "test-key", maxRetries: 0 },
-				);
-			} finally {
-				vi.unstubAllGlobals();
-			}
-			expect(providerUrl?.pathname).toBe(
-				expectedModel.api === "anthropic-messages" ? "/api/v1/messages" : "/api/v1/chat/completions",
+		try {
+			await runtime.completeSimple(
+				model,
+				{ messages: [{ role: "user", content: "Hello", timestamp: 0 }] },
+				{ apiKey: "test-key", maxRetries: 0 },
 			);
-		});
-	},
-);
+		} finally {
+			vi.unstubAllGlobals();
+		}
+		expect(providerUrl?.pathname).toBe(
+			expectedModel.api === "anthropic-messages" ? "/api/v1/messages" : "/api/v1/chat/completions",
+		);
+	});
+});

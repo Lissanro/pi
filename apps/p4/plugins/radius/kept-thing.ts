@@ -1,11 +1,11 @@
-// One thing the Radius plugin keeps in Pi while the Pi is signed in to Radius (`keepOne`): the Radius model provider
-// (`provider-sync.ts`) and Radius's MCP server (`mcp-sync.ts`) are each kept so. While signed in and its switch is on
-// (it is until an owner turns it off), exactly one such thing made by the plugin lives in Pi: made at a sign-in, when
-// the switch is turned on, and at the start when it is missing. Turned off, the plugin deletes the one it made; on
-// again, it makes one again. Deleted by hand, it is remembered by turning the switch off, so it isn't made again;
-// each pass checks the thing it names is still there (a deletion it didn't hear of counts the same). Moved by an owner
-// (into a project, to narrow who gets it), it stays the plugin's. Signed out, it stays. Only the plugin's own one is
-// tracked: one an owner made by hand is left alone. Passes run one after another. Server code of this plugin only.
+// One thing the Radius plugin keeps in Pi while signed in to Radius (`keepOne`): Radius's MCP server or its models.
+// While signed in and its switch is on, exactly one such thing made by the plugin lives in Pi: made at a sign-in, when
+// the switch turns on, and at the start when missing. Turned off, the plugin deletes the one it made.
+// A deletion the things layer refuses (the thing is in an archived place) leaves it the plugin's and the switch on, the
+// call failing with the reason; one a stop interrupted is tried again by the next pass. Deleted by hand, it is
+// remembered by turning the switch off, so it isn't made again; each pass checks the thing it names is still there.
+// Moved by an owner (to narrow who gets it), it stays the plugin's; signed out, it stays. One an owner made by hand is
+// left alone. Passes run one after another. Server code of this plugin only.
 
 import {
 	bool,
@@ -53,10 +53,15 @@ const NONE: Place = { kind: "none" };
 /** The plugin's thing being made. */
 const MAKING: Place = { kind: "making" };
 
-/** What keeping one thing gives its object: the switch, turning it, and what the thing's deletion tells. */
+/**
+ * What keeping one thing gives its object: the switch; turning it, answered once Pi follows it (`setOn`) or once it is
+ * written, its pass started and not waited for (`writeSwitch`: a `pi.json` push, which must not wait on effects); and
+ * what the thing's deletion tells.
+ */
 export type Keeping = {
 	readonly on: Watchable<boolean>;
 	setOn(on: boolean, ctx: Ctx<P4Principal>): Promise<null>;
+	writeSwitch(on: boolean, ctx: Ctx<P4Principal>): Promise<null>;
 	gone(thing: ThingId, ctx: Ctx<P4Principal>): Promise<null>;
 };
 
@@ -82,15 +87,25 @@ export function keepOne(
 			if (change.place !== undefined) draft.place = change.place;
 		}, ctx);
 
+	/** Deletes the plugin's thing `thing`; none is the plugin's once it is gone (unless another is meanwhile). */
+	const removeOne = async (thing: ThingId, ctx: Ctx<P4Principal>) => {
+		await things.remove({ thing }, ctx);
+		const { place } = kept.value;
+		if (place.kind === "going" && place.thing === thing) await write({ place: NONE }, ctx);
+	};
+
 	/**
 	 * The thing the document names, checked against the world: one gone while the document didn't hear (deleted while
 	 * being made, or its deletion's word lost) is deleted by hand (the switch off) when it was made, and none when it was
-	 * going.
+	 * going; one still there while going (its deletion didn't finish) is deleted again.
 	 */
 	const reconcile = async (ctx: Ctx<P4Principal>) => {
 		const { place } = kept.value;
 		if (place.kind !== "made" && place.kind !== "going") return;
-		if ((await things.nameOf({ thing: place.thing }, ctx)) !== null) return;
+		if ((await things.nameOf({ thing: place.thing }, ctx)) !== null) {
+			if (place.kind === "going") await removeOne(place.thing, ctx);
+			return;
+		}
 		await write(place.kind === "made" ? { on: false, place: NONE } : { place: NONE }, ctx);
 	};
 
@@ -112,14 +127,21 @@ export function keepOne(
 		await reconcile(ctx);
 	};
 
-	/** Makes Pi follow the switch: on and signed in, one thing; off, none of the plugin's. */
+	/** Makes Pi follow the switch: on and connected, one thing; off, none of the plugin's. */
 	const follow = async (ctx: Ctx<P4Principal>) => {
 		await reconcile(ctx);
 		const { on, place } = kept.value;
 		if (!on) {
 			if (place.kind !== "made") return;
 			await write({ place: { kind: "going", thing: place.thing } }, ctx);
-			await things.remove({ thing: place.thing }, ctx);
+			try {
+				await removeOne(place.thing, ctx);
+			} catch (error) {
+				// Refused (it lives in an archived place, say): it stays the plugin's, and the switch on, as it stands.
+				const now = kept.value.place;
+				if (now.kind === "going" && now.thing === place.thing) await write({ on: true, place }, ctx);
+				throw error;
+			}
 		} else if (access.value !== undefined && (place.kind === "none" || place.kind === "making")) {
 			await makeOne(ctx);
 		}
@@ -135,7 +157,7 @@ export function keepOne(
 		return run;
 	};
 
-	// The access's first value (the start) and each change (a sign-in): a pass.
+	// The access's first value (the start) and each change (a connect): a pass.
 	self.on(access, async (_call, ctx) => {
 		await pass(ctx).catch((error: unknown) => {
 			if (ctx.abortSignal?.aborted !== true) reportError(`radius: the ${what} was not made`, error, ctx);
@@ -146,6 +168,11 @@ export function keepOne(
 		setOn: async (on, ctx) => {
 			await write({ on }, ctx);
 			await pass(ctx);
+			return null;
+		},
+		writeSwitch: async (on, ctx) => {
+			await write({ on }, ctx);
+			void pass(ctx).catch((error: unknown) => reportError(`radius: a ${what} pass failed`, error, ctx));
 			return null;
 		},
 		gone: async (thing, ctx) => {

@@ -247,9 +247,11 @@ server.accept(webSocketLink(ws), { principal, limits: { part: 16 * MiB, decoded:
   `unavailable/undeclared`; a first `compose` or the version mapping that threw; a version the provider does not serve:
   `contract_mismatch`) the attempt parks `failed { waiting }` naming the registry, and every change of whether the value
   is usable wakes it. `host.registry(R, ctx, { readyTimeout? })` waits the same way up to its deadline (before `load`:
-  `not_ready` at once), and rejects with the last error. The last good composition is kept only while every contribution it was
-  built from is still in the table (a contributor that fails or ends drops it: `.value` throws until `compose`
-  succeeds).
+  `not_ready` at once), and rejects with the last error. `host.usableRegistry(R)` answers synchronously what
+  `host.registry` would resolve with at that moment (the value while usable, by the same predicate, else `undefined`:
+  before the publication, from `close` on, and without a usable value), so UI reads it in a first render. The last
+  good composition is kept only while every contribution it was built from is still in the table (a contributor that
+  fails or ends drops it: `.value` throws until `compose` succeeds).
 - **Wake signals** (`self.retryOn(...sources)`, D2): registry values (constants are accepted and never wake; anything
   else throws: a reference's member, the attempt's writable, `ref.state`). The object follows them from the factory's
   return (before hydration, references and natives, so a failed open still has them) until the next attempt's
@@ -749,8 +751,8 @@ the object's `state` changed, which a new holder also reads itself; `end(error)`
 binds to, or why it waits) and
 `UnboundRequest` (what the unbound index holds). Also on `ChordHost` for `remote/`: `revoke` (a parent's `revoke` message), `compression`, `count(kind,
 delta)` (the keep-alive counts), `cycle(chain, id, closing)` (the `invalid/cycle` error naming a chain by labels),
-`unplaced` (the path of remote references failed for a part past the limits) and `pathOf(Type, params, principal)`
-(placing one anew on `retry`).
+`unplaced` (the path of remote references failed for a part past the limits) and `placementOf(Type, params,
+principal)` (placing one anew on `retry`: its path and hold address from one placement).
 
 Inside the directory: `ChordHost` (types, objects by identity, facets, the batch, the backoff map, the endings new
 instances wait for, its links and the heartbeat timer, its routes and the parent path, the publication and the

@@ -1,9 +1,6 @@
-// A page test's world (`pageWorld`): a test server with the plugins under test and the places test plugin (the chrome
-// and the home app left out: a plugin of the test brings the page's root, a probe of its own), a workspace Team (a
-// `Place`) right below Pi, the page's person (the owner, a person with the role in Team a case names, or a guest of
-// Team by an invite), the holds the page sends (counted from its link frames), and the data a case writes through the
-// things layer as server code (things, people, groups, switches, roles), which the things layer's World serves to the
-// page's lists and `Locate` as it serves them in a Pi.
+// A page test's world (`pageWorld`): a test server with the plugins under test, a workspace Team and the page's person.
+// The chrome and the home app are left out: a plugin of the test brings the page's root. The data a case writes through
+// the things layer as server code reaches the page through the things layer's World, as in a Pi.
 
 import {
 	type Context,
@@ -154,6 +151,8 @@ export async function pageWorld(options: {
 	readonly as?: PageWorldAs;
 	readonly viewport?: Viewport;
 	readonly colorScheme?: "light" | "dark";
+	/** Why this test lets the page warn (`openPage`'s `allowWarnings`): without it, a warning is an error. */
+	readonly allowWarnings?: string;
 }): Promise<PageWorld> {
 	/** What the sign-in made: set once `openPage` signed the person in, before it answers. */
 	let made: { readonly team: WorkspaceId; readonly pi: WorkspaceId; readonly person: PersonId } | undefined;
@@ -163,6 +162,7 @@ export async function pageWorld(options: {
 			leaveOut: ["chrome", "home"],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,
+			allowWarnings: options.allowWarnings,
 			as: async (server, ctx) => {
 				const store = await thingsStore(server.host, ctx);
 				const { pi } = store;

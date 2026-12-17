@@ -1,10 +1,9 @@
-// The agents' port forward tools (`pi__ports__forwards__list`, `__open`, `__close`, behind code mode), given while the
-// nearest port forwards thing the session holds grants the agents Use (`worker.ts`). Each acts on the machine the
-// calling conversation works on (its location, read from the open harness at the call), through the held thing's Use
-// methods, which the server checks again: Use at the call, the agents' Work on that machine (the machine rule), its
-// kind's carrier (none: refused, saying so). Open and close go by port and are idempotent (one forward per port), so a
-// call a restart cut off runs again (replay safe) and keeps the answer of its first run (`api.memo`, per call task):
-// its rerun answers that instead of asking again.
+// The agents' port forward tools (`pi__ports__forwards__list`, `__open`, `__close`, behind code mode).
+// Each acts on the machine the calling conversation works on, read from the open harness at the call, through the held
+// thing's Use methods, which the server checks again: Use, the agents' Work on that machine (the machine rule), its
+// kind's carrier.
+// Open and close go by port and are idempotent (one forward per port), so a call a restart cut off runs again and keeps
+// its first run's answer (`api.memo`, per call task).
 
 import {
 	bool,
@@ -27,6 +26,7 @@ import type { ToolExecutionApi } from "@earendil-works/p4/v1/worker";
 import { defineTool, type HarnessTool, type HeldThing } from "@earendil-works/p4/v1/worker/harness";
 import { Forward, ForwardName, MachineForwards, Port, type PortsKind } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { portsPlugin } from "./plugin.ts";
 import { CLOSE_TOOL, LIST_TOOL, OPEN_TOOL } from "./tool-names.ts";
 import { forwardsText, forwardText } from "./tool-text.ts";
 
@@ -154,7 +154,7 @@ async function settled(held: Held, context: Context): Promise<void> {
 }
 
 /** The memo keeping a write's answer for the call's reruns. */
-const ANSWER = "pi.ports.answer";
+const ANSWER = portsPlugin.id("answer");
 
 /** `write`'s answer, kept for the call: a rerun after a restart answers the first run's without writing again. */
 async function once<T extends JsonValue>(api: ToolExecutionApi, context: Context, write: () => Promise<T>): Promise<T> {

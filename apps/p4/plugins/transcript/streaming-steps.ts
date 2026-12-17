@@ -1,6 +1,5 @@
-// The streaming answer's steps, before it is committed: its thinking (one thought, streaming while its last part is
-// thinking) and its calls whose arguments still stream, as a run's line and the steps view show them alongside the
-// run's committed steps. The same array until a step comes or a thought ends, so a streamed token renders nothing.
+// The streaming answer's steps before it is committed, shown alongside the run's committed steps.
+// The same array until a step comes or a thought ends, so a streamed token renders nothing.
 
 import { useCallback, useRef, useSyncExternalStore } from "react";
 import type { LiveSlices, LiveStore } from "./live-store.ts";
@@ -58,6 +57,23 @@ function streamingStepsOf(
 			if (part.type === "toolCall") steps.push({ kind: "call", at, toolCall: part.id, name: part.name });
 	}
 	return steps;
+}
+
+/** A call part of the streaming answer, as its steps read it. */
+export type StreamingCallPart = Extract<NonNullable<LiveSlices["answer"]>["content"][number], { type: "toolCall" }>;
+
+/**
+ * The part of `answer` (of time `at`) that is call `toolCall`, while it is that answer: the replica's own object, kept
+ * while unchanged, so a selection of it renders only for its own tokens (`useLiveSelection`).
+ */
+export function streamingCallPart(
+	answer: LiveSlices["answer"],
+	at: number,
+	toolCall: string,
+): StreamingCallPart | undefined {
+	if (answer?.timestamp !== at) return undefined;
+	const part = answer.content.find((each) => each.type === "toolCall" && each.id === toolCall);
+	return part?.type === "toolCall" ? part : undefined;
 }
 
 /** A streaming step's id, as its committed step's (`stepId`). */

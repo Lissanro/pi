@@ -1,94 +1,419 @@
-// The control plugin's contract (`@earendil-works/p4/v1/control`): the owner's live view of plugins and Apply
-// (`pi.control.plugins`, target §21): what every plugin is, what is changed, what fails now on each host that runs, the
-// last apply as the base recorded it (history), and `apply()`. Data only: the base's plugin state (`/v1`'s
-// `ApplyRecord`, `HostFailures`, `PluginRow`, ...) shown to the owner. The chrome's Plugins chip and Plugins page hold
-// it, and read a plugin's state with `failingPlugins` and `pluginState`, so the one rule (failed wins over changed; a
-// failure counts only while it is a running host's current one) is written once.
+// The control plugin's contract (`@earendil-works/p4/v1/control`): the owner's live view of plugins and Apply.
+// Data only: each plugin's state and the chip's status are worked out on the server by the one rule (refused and
+// shadowed folders first; failed wins over changed; a failure counts only while it is a running host's current one).
+// Every field of a row is bounded: a plugin's warnings, requirements, files and topics come per plugin on demand.
 
 import {
 	ApplyRecord,
+	Artifact,
 	arr,
 	bool,
+	ChangeAnswer,
+	EpochMs,
 	evolve,
-	HostFailures,
 	int,
+	listOf,
+	lit,
 	method,
 	nul,
 	obj,
+	oneOf,
+	opt,
+	ordered,
+	PluginManifestFields,
 	PluginMarks,
-	type PluginPath,
-	PluginRow,
+	PluginName,
+	PluginOrigin,
+	PluginPath,
+	PluginSourceKey,
+	PluginSwitch,
+	PluginsPolicy,
+	PluginText,
 	ProblemRow,
+	Rollout,
+	RunningHost,
 	Server,
+	ShadowedBy,
+	SOURCE_TEXT_MAX,
+	SourceLayer,
+	SourceOutcome,
+	type Static,
+	SwitchRequest,
+	str,
+	UnshownWhy,
+	UpdateCheck,
 	union,
-	whileFollowed,
 } from "@earendil-works/p4/v1";
 import { controlPlugin } from "./plugin.ts";
 
 // The plugin's message catalog, for translations (`translations-de`).
 export { messages } from "./messages.ts";
 
+/** `PluginState`'s members, which `PluginEntryState` ends with. */
+const PLUGIN_STATES = [
+	obj({ kind: lit("needs_install") }),
+	obj({ kind: lit("failed"), changedSince: bool() }),
+	obj({ kind: lit("changed") }),
+	obj({ kind: lit("loaded") }),
+] as const;
+
 /**
- * `pi.control.plugins` version 1: the live view and `apply()`, before Restart (see `ControlPlugins`); what a page from
- * before the restart holds. Exported for the plugin's own old-store tests.
+ * A plugin's state on the owner's Plugins page, the first that applies: needs install; failed now on a running host
+ * (`changedSince` when it is also changed since: a failed build Chord keeps dirty is never shown as merely changed);
+ * changed; loaded.
  */
-export const ControlPluginsV1 = controlPlugin.remote("plugins", {
-	version: 1,
+export const PluginState = union(PLUGIN_STATES);
+
+/** A plugin's state (see `PluginState`). */
+export type PluginState = Static<typeof PluginState>;
+
+/**
+ * How a plugin folder stands, the first that applies: refused (why); refused but its old code still runs (until an
+ * apply, or until loading checks it); shadowed (the Pi's own copy of its name loads: no problem); off; off but still
+ * running or its removal not delivered everywhere; on but not running everywhere yet; else `PluginState`'s.
+ */
+export const PluginEntryState = union([
+	obj({ kind: lit("refused"), reason: str() }),
+	obj({ kind: lit("refused_running"), reason: str() }),
+	obj({ kind: lit("shadowed"), by: ShadowedBy }),
+	obj({ kind: lit("off") }),
+	obj({ kind: lit("off_pending") }),
+	obj({ kind: lit("on_pending") }),
+	...PLUGIN_STATES,
+]);
+
+/** How a plugin folder stands (see `PluginEntryState`). */
+export type PluginEntryState = Static<typeof PluginEntryState>;
+
+/**
+ * A plugin folder as the owner's Plugins page lists it: its Chord name and root's real path (together its key: a copy
+ * shadowed in a stack shares its winner's Chord name), where it comes from, whether its root is required, its
+ * manifest's display fields (`null`: none read), how many warnings its manifest has and how many of its requirements
+ * are off (their texts and names: `details`), its state and its switch (`null`: refused or shadowed).
+ */
+export const PluginEntry = obj({
+	plugin: PluginPath,
+	root: str(),
+	origin: PluginOrigin,
+	rootRequired: bool(),
+	manifest: union([nul(), PluginManifestFields]),
+	warnings: int({ min: 0 }),
+	needs: int({ min: 0 }),
+	state: PluginEntryState,
+	switch: union([nul(), PluginSwitch]),
+});
+
+/** A plugin folder as the page lists it (see `PluginEntry`). */
+export type PluginEntry = Static<typeof PluginEntry>;
+
+/** A row's key's fields, which the methods' arguments start with. */
+const ROW_KEY = { plugin: PluginPath, root: str() };
+
+/** A row of the Plugins page by its key: its Chord name and its root's real path. */
+export const PluginRowKey = obj(ROW_KEY);
+
+/** A row's key (see `PluginRowKey`). */
+export type PluginRowKey = Static<typeof PluginRowKey>;
+
+/** One of a plugin's texts, by what it is: its README, its CHANGELOG, or a topic of its `docs/`. */
+export const PluginFileRef = union([
+	obj({ kind: lit("readme") }),
+	obj({ kind: lit("changelog") }),
+	obj({ kind: lit("topic"), topic: str() }),
+]);
+
+/** One of a plugin's texts (see `PluginFileRef`). */
+export type PluginFileRef = Static<typeof PluginFileRef>;
+
+/** A topic of a plugin's `docs/`: its name, its size where known, and why it isn't shown (`null`: it is). */
+export const TopicRow = obj({
+	topic: str(),
+	bytes: union([int({ min: 0 }), nul()]),
+	unshown: union([UnshownWhy, nul()]),
+});
+
+/** A topic of a plugin (see `TopicRow`). */
+export type TopicRow = Static<typeof TopicRow>;
+
+/**
+ * What one plugin's view reads of it on demand: its manifest's warnings; the plugins it requires; those of them that
+ * are off; the chosen plugins requiring it; which of README and CHANGELOG it has; its folder's real path.
+ */
+export const PluginDetails = obj({
+	warnings: arr(str()),
+	requires: arr(PluginName),
+	needs: arr(PluginName),
+	neededBy: arr(PluginName),
+	docs: obj({ readme: bool(), changelog: bool() }),
+	folder: str(),
+});
+
+/** What one plugin's view reads of it (see `PluginDetails`). */
+export type PluginDetails = Static<typeof PluginDetails>;
+
+/** How many topics one `topics` call answers at most. */
+export const TOPICS_PAGE = 500;
+
+/**
+ * A plugin failing now on one running host: the plugin, the host (`hostKey` names it among the hosts: `server`, `web`,
+ * `session:<id>`) and Chord's lines of its failure there.
+ */
+export const FailingPlugin = obj({ plugin: PluginPath, hostKey: str(), host: RunningHost, lines: arr(str()) });
+
+/** A plugin failing on a host (see `FailingPlugin`). */
+export type FailingPlugin = Static<typeof FailingPlugin>;
+
+/**
+ * What the owner's chip says, the first that applies: plugins failing now (how many); the device policy's file has a
+ * problem the next start would refuse; a restart needed (base files changed, or the device policy over plugins); plugins
+ * changed (how many); updates of plugin sources (how many); nothing. Every kind is declared here, also those no part of
+ * the base says yet: a state's kinds can't grow.
+ */
+export const PluginsStatus = union([
+	obj({ kind: lit("failed"), count: int({ min: 1 }) }),
+	obj({ kind: lit("policy") }),
+	obj({ kind: lit("restart") }),
+	obj({ kind: lit("changed"), count: int({ min: 1 }) }),
+	obj({ kind: lit("updates"), count: int({ min: 1 }) }),
+	obj({ kind: lit("none") }),
+]);
+
+/** What the owner's chip says (see `PluginsStatus`). */
+export type PluginsStatus = Static<typeof PluginsStatus>;
+
+/** The lists' orders: plugins by Chord name then root, problems by path, failures by plugin then host. */
+export const PluginEntryOrder = ordered(PluginEntry, { key: ["plugin", "root"] });
+export const ProblemOrder = ordered(ProblemRow, { key: ["path"] });
+export const FailingOrder = ordered(FailingPlugin, { key: ["plugin", "hostKey"] });
+
+/** Where a plugin source is listed: its layer, the file listing it (the admin's or the Pi's), the weaker layers it shadows. */
+export const SourceListing = obj({ layer: SourceLayer, file: union([nul(), str()]), shadows: arr(SourceLayer) });
+
+/** Where a plugin source is listed (see `SourceListing`). */
+export type SourceListing = Static<typeof SourceListing>;
+
+/**
+ * How a plugin source stands on the page: ready; being looked up, fetched, installed, published or removed; committed
+ * but not on disk yet (`pending`: a link that failed to change, a change Windows makes at the next start); its last
+ * attempt failed; its folder gone; refused by device policy; its copy asking for another p4; a folder source whose
+ * dependencies changed (run npm install there, then restart).
+ */
+export const SourceState = union([
+	obj({ kind: lit("ready") }),
+	obj({ kind: lit("working"), step: oneOf("looking", "fetching", "installing", "publishing", "removing") }),
+	obj({ kind: lit("pending"), pending: oneOf("install", "remove"), why: str() }),
+	obj({ kind: lit("failed"), why: str(), at: EpochMs }),
+	obj({ kind: lit("missing") }),
+	obj({ kind: lit("refused"), why: str() }),
+	obj({ kind: lit("needs_p4"), range: str() }),
+	obj({ kind: lit("deps_changed") }),
+]);
+
+/** How a plugin source stands (see `SourceState`). */
+export type SourceState = Static<typeof SourceState>;
+
+/**
+ * One plugin source as the owner, the command and the agents see it: its key and label, where it is listed, whether it
+ * is pinned, what runs (`running`) and what it asks for when that differs (`wanted`), its link's name, the plugins found
+ * under it (declared names), What's new's boundary per plugin, its state, and its last update check (while it judged
+ * what is listed now).
+ */
+export const SourceRow = obj({
+	source: PluginSourceKey,
+	label: str(),
+	listing: SourceListing,
+	pinned: bool(),
+	running: union([nul(), Artifact]),
+	wanted: union([nul(), Artifact]),
+	repository: str(),
+	plugins: arr(PluginName),
+	boundary: arr(obj({ plugin: PluginName, version: str() })),
+	state: SourceState,
+	update: union([nul(), obj({ checkedAt: EpochMs, result: UpdateCheck })]),
+});
+
+/** One plugin source as listed (see `SourceRow`). */
+export type SourceRow = Static<typeof SourceRow>;
+
+/** The plugin sources' rows' order: by key. */
+export const SourceRowOrder = ordered(SourceRow, { key: ["source"] });
+
+/** A staged plugin as the preview shows it: its name, title, description, version and its requirements' states. */
+export const PreviewPlugin = obj({
+	name: PluginName,
+	title: str(),
+	description: str(),
+	version: str(),
+	requires: arr(obj({ name: PluginName, state: oneOf("on", "off", "missing") })),
+});
+
+/** A staged plugin as the preview shows it (see `PreviewPlugin`). */
+export type PreviewPlugin = Static<typeof PreviewPlugin>;
+
+/**
+ * A lookup's answer: the inert preview (its ticket for the install, what it resolved to, its plugins, the switches its
+ * install may turn on, warnings), the source listed already, a refusal (nothing kept), or a failure (npm, git).
+ */
+export const SourcePreview = union([
+	obj({
+		kind: lit("ready"),
+		ticket: str(),
+		source: PluginSourceKey,
+		label: str(),
+		artifact: Artifact,
+		pinned: bool(),
+		plugins: arr(PreviewPlugin),
+		offered: arr(PluginName),
+		warnings: arr(str()),
+	}),
+	obj({ kind: lit("listed"), source: PluginSourceKey }),
+	obj({ kind: lit("refused"), why: str() }),
+	obj({ kind: lit("failed"), why: str() }),
+]);
+
+/** A lookup's answer (see `SourcePreview`). */
+export type SourcePreview = Static<typeof SourcePreview>;
+
+/**
+ * Every install path's one answer (the page's Install, the agents' install, the command): installed (its outcome, its
+ * plugins, the batch's rollout, the answer of the switch turning its requirements on, whether a restart is needed),
+ * listed already, refused before the commit (nothing kept), or failed before the commit.
+ */
+export const InstallAnswer = union([
+	obj({
+		kind: lit("installed"),
+		source: PluginSourceKey,
+		label: str(),
+		outcome: SourceOutcome,
+		plugins: arr(PluginName),
+		rollout: Rollout,
+		switched: union([nul(), ChangeAnswer]),
+		restartNeeded: bool(),
+	}),
+	obj({ kind: lit("listed"), source: PluginSourceKey }),
+	obj({ kind: lit("refused"), why: str() }),
+	obj({ kind: lit("failed"), why: str() }),
+]);
+
+/** Every install path's answer (see `InstallAnswer`). */
+export type InstallAnswer = Static<typeof InstallAnswer>;
+
+/**
+ * What an update, a removal or a retry answers: each source's outcome, the plugins needing a removed one (prompts only),
+ * the batch's rollout, whether a restart is needed.
+ */
+export const SourcesChanged = obj({
+	kind: lit("changed"),
+	sources: arr(obj({ source: PluginSourceKey, label: str(), outcome: SourceOutcome })),
+	neededBy: arr(obj({ plugin: PluginName, requires: PluginName })),
+	rollout: Rollout,
+	restartNeeded: bool(),
+});
+
+/** What an update, a removal or a retry answers (see `SourcesChanged`). */
+export type SourcesChanged = Static<typeof SourcesChanged>;
+
+/**
+ * The update checks' schedule: when they last ran, whether they run on their own (the app's switch), the file that sets
+ * it instead (the Pi's `pi.json`: read only here), whether a run is under way.
+ */
+export const UpdatesState = obj({
+	lastRunAt: EpochMs,
+	automatic: bool(),
+	setIn: union([nul(), str()]),
+	running: bool(),
+});
+
+/** The update checks' schedule (see `UpdatesState`). */
+export type UpdatesState = Static<typeof UpdatesState>;
+
+/** A source's text where it crosses the wire: a URL or a path. */
+export const SOURCE_TEXT = str({ max: SOURCE_TEXT_MAX });
+
+/** The plugin sources' methods' arguments and answers, shared by `ControlPlugins` and the sources object. */
+export const SOURCE_METHODS = {
+	/** Looks a source up: the inert preview and its ticket (an hour), or why not. A relative folder needs `base`. */
+	lookUp: method(obj({ source: SOURCE_TEXT, base: opt(SOURCE_TEXT) }), SourcePreview),
+	/** Installs a looked-up source by its ticket, turning on `turnOn` (within its preview's `offered`). */
+	install: method(obj({ ticket: str({ max: 64 }), turnOn: arr(PluginName) }), InstallAnswer),
+	/** Removes an app source: its plugins stop, their data stays. */
+	removeSource: method(obj({ source: PluginSourceKey }), SourcesChanged),
+	/** Updates a source to what its last check found (none: every source with an update). */
+	update: method(obj({ source: opt(PluginSourceKey) }), SourcesChanged),
+	/** Tries a source's install or link again: it installs and rolls out code. */
+	retrySource: method(obj({ source: PluginSourceKey }), SourcesChanged),
+	/** Checks every source for updates now (reads only, never installs); the rows after. */
+	checkUpdates: method(obj({}), arr(SourceRow)),
+	/** Turns the update checks' own runs on or off; refused while the Pi's `pi.json` sets it. */
+	setAutomatic: method(obj({ on: bool() }), obj({})),
+} as const;
+
+/**
+ * The owner's live view of plugins, for the owner only (the things plugin's `admitOwner`): `status` the chip's (a
+ * small value, the same while nothing it says changes); `plugins` the plugin folders a window at a time (`more` loads
+ * the next), `problems` and `failing` whole, each row told on its own as it changes (only while a list is watched);
+ * `marks` the plugins' marks (the base files a restart would load); `lastApply` the last apply as recorded (history: a
+ * host it names may have restarted since); `supervised` whether a supervisor runs the server
+ * (`ServerRuntime.supervised`). `apply()` runs the base's one apply path and answers its record's number, the record
+ * itself arriving as `lastApply`; `restart()` restarts a supervised server once it answered (refused `unavailable` on a
+ * server no supervisor would start again). `details`, `file` and `topics` read one listed plugin's own files now
+ * (an unknown row, or a topic it doesn't list, refused `invalid`).
+ */
+const ControlPluginsV4 = controlPlugin.remote("plugins", {
+	version: 4,
 	params: {},
 	hostAddress: () => Server(),
 	// An owner-only object's admission carries no data.
 	admission: obj({}),
 	state: {
-		plugins: whileFollowed(arr(PluginRow)),
-		problems: whileFollowed(arr(ProblemRow)),
+		status: PluginsStatus,
+		plugins: listOf(PluginEntry),
+		problems: listOf(ProblemRow),
+		failing: listOf(FailingPlugin),
 		marks: PluginMarks,
-		failures: arr(HostFailures),
 		lastApply: union([nul(), ApplyRecord]),
+		supervised: bool(),
 	},
 	methods: {
 		/** Builds the changed plugins and rolls them out, as `p4 apply` does: the record's number. */
 		apply: method(obj({}), obj({ seq: int() })),
+		restart: method(obj({}), obj({})),
+		/** Loads the next window of `plugins`. */
+		more: method(),
+		/** The plugin's warnings, requirements, who requires it, which of README and CHANGELOG it has, its folder. */
+		details: method(PluginRowKey, PluginDetails),
+		/** One text of the plugin, read now: its README, its CHANGELOG or a topic. */
+		file: method(obj({ ...ROW_KEY, file: PluginFileRef }), PluginText),
+		/** The plugin's topics after `after` (`null`: from the first), `TOPICS_PAGE` at a time, each as `TopicRow`. */
+		topics: method(obj({ ...ROW_KEY, after: union([nul(), str()]) }), obj({ topics: arr(TopicRow), more: bool() })),
 	},
 });
 
 /**
- * The owner's live view of plugins, for the owner only (the things plugin's `admitOwner`): `plugins` and `problems`
- * are followed only while watched (a holder showing only a status never gets them); `failures` is each running host's
- * current failures, `lastApply` the last apply as recorded (history: a host it names may have restarted since);
- * `apply()` runs the base's one apply path and answers its record's number, the record itself arriving as `lastApply`.
- * Version 2 adds `supervised` (whether a supervisor runs the server, `ServerRuntime.supervised`) and `restart()`,
- * which restarts a supervised server once it answered (refused `unavailable` on a server no supervisor would start
- * again); the server serves version 1 too, so a page still open from before a restart binds until it reloads.
+ * Version 5 adds `policy`: the device policy over plugins (`ServerRuntime.plugins.policy`): whether the owner's plugin
+ * roots load, and what the device policy's files now would change at the next start.
  */
-export const ControlPlugins = evolve(ControlPluginsV1, (e) =>
-	e.addState("supervised", bool()).addMethod("restart", obj({}), obj({})),
+const ControlPluginsV5 = evolve(ControlPluginsV4, (e) => e.addState("policy", PluginsPolicy));
+
+/**
+ * Version 6 adds `switch`: plugins turned on or off (`ServerRuntime.plugins.change`), answered refused (with why,
+ * nothing written), delivered, or owed (written, not on or off on every host yet: Apply or the same switch retries).
+ */
+const ControlPluginsV6 = evolve(ControlPluginsV5, (e) => e.addMethod("switch", SwitchRequest, ChangeAnswer));
+
+/**
+ * Version 7 adds the plugin sources: `sources` (each as `SourceRow`, whole), `updates` (the update checks' schedule) and
+ * the source methods (`SOURCE_METHODS`), each passed to the sources object's.
+ */
+export const ControlPlugins = evolve(ControlPluginsV6, (e) =>
+	e
+		.addState("sources", listOf(SourceRow))
+		.addState("updates", UpdatesState)
+		.addMethod("lookUp", SOURCE_METHODS.lookUp.args, SOURCE_METHODS.lookUp.result)
+		.addMethod("install", SOURCE_METHODS.install.args, SOURCE_METHODS.install.result)
+		.addMethod("removeSource", SOURCE_METHODS.removeSource.args, SOURCE_METHODS.removeSource.result)
+		.addMethod("update", SOURCE_METHODS.update.args, SOURCE_METHODS.update.result)
+		.addMethod("retrySource", SOURCE_METHODS.retrySource.args, SOURCE_METHODS.retrySource.result)
+		.addMethod("checkUpdates", SOURCE_METHODS.checkUpdates.args, SOURCE_METHODS.checkUpdates.result)
+		.addMethod("setAutomatic", SOURCE_METHODS.setAutomatic.args, SOURCE_METHODS.setAutomatic.result),
 );
-
-/**
- * The plugins failing now on some host that runs (`pi.control.plugins`' `failures`); the last apply is
- * not read.
- */
-export function failingPlugins(failures: readonly HostFailures[]): ReadonlySet<PluginPath> {
-	const failing = new Set<PluginPath>();
-	for (const { failed } of failures) for (const { plugin } of failed) failing.add(plugin);
-	return failing;
-}
-
-/** A plugin's state on the owner's Plugins tab: the first that applies (see `pluginState`). */
-export type PluginState =
-	| { readonly kind: "needs_install" }
-	| { readonly kind: "failed"; readonly changedSince: boolean }
-	| { readonly kind: "changed" }
-	| { readonly kind: "loaded" };
-
-/**
- * Plugin `plugin`'s state, the first that applies: needs install (`marks.install`); failed (`failing`, from
- * `failingPlugins`), `changedSince` when it is also dirty (a failed build Chord keeps dirty is never shown as merely
- * changed); changed (`marks.dirty`); loaded.
- */
-export function pluginState(plugin: PluginPath, marks: PluginMarks, failing: ReadonlySet<PluginPath>): PluginState {
-	if (marks.install.includes(plugin)) return { kind: "needs_install" };
-	const dirty = marks.dirty.includes(plugin);
-	if (failing.has(plugin)) return { kind: "failed", changedSince: dirty };
-	return dirty ? { kind: "changed" } : { kind: "loaded" };
-}

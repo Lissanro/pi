@@ -1,16 +1,20 @@
-// A session worker's bootstrap (the process a runner forks): everything that must exist before plugins can load. It
-// takes the session's lock (Chord's `processLock`, named by the runner) before it opens the session's store, so a
-// previous worker that still closes it (after a server's crash) finishes first, and says `locked`; then it connects its
-// host, serves `WorkerRuntime` (with the worker's one image processor and code mode's thread entry) and `WorkerBusy`,
-// loads the shipped plugins, says `ready` with what it runs and applies reloads, each answered with what it runs then
-// (`PluginRuntime.runs`). It stops on `WorkerRuntime.close` (saying `closed` first: a clean exit) or after
-// `WorkerRuntime.end`'s step (an ending worker takes no reload: it answers `ending` at once), `shutdown`, a disconnect or a signal: it closes its
-// host, then its store (which settles the queued commits), and exits 0, non-zero when a close failed or did not finish
-// in 3 s. Control messages travel beside the link's frames on the same IPC channel (`api/v1/shared/control.ts`).
+// A session worker's bootstrap (the process a runner forks): everything that must exist before plugins can load.
+// It takes the session's lock (Chord's `processLock`) before it opens the session's store, so a previous worker that
+// still closes it (after a server's crash) finishes first. An ending worker takes no reload. Closing, it closes its
+// host, then its store (which settles the queued commits), and exits non-zero when a close failed or took over 3 s.
+// Its reporter drops what concerns the plugins excluded on purpose (`aboutExcluded`), as the runner last told them.
 
 import { flushCompileCache } from "node:module";
 import { join } from "node:path";
-import { createHost, defineFacet, type Facet, type IpcPort, ipcLink } from "@earendil-works/chord";
+import {
+	createHost,
+	defineFacet,
+	type Facet,
+	type IpcPort,
+	ipcLink,
+	type Link,
+	TellingLink,
+} from "@earendil-works/chord";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { createPluginRuntime, type PluginScript } from "@earendil-works/chord/plugins/runtime";
 import { crossed, crossedReport, processLock } from "@earendil-works/chord/workers/child";
@@ -20,12 +24,22 @@ import * as v1worker from "@earendil-works/p4/v1/worker";
 import { WorkerBusy, WorkerRuntime } from "@earendil-works/p4/v1/worker";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { type FromWorker, type ToWorker, workerControl, workerMessage } from "./api/v1/shared/control.ts";
-import type { SessionId } from "./api/v1/shared/ids.ts";
+import type { PluginName, SessionId } from "./api/v1/shared/ids.ts";
 import { callerKey, type P4Principal, SERVER, workerPrincipal } from "./app.ts";
+import { aboutExcluded } from "./excluded-names.ts";
 import { openPrivateStore, privateDirectory } from "./files.ts";
 
 /** How long a shutdown's closes get before the worker exits anyway. */
 export const FORCED_EXIT_MS = 3000;
+
+/**
+ * How long the server may stay silent before the worker's heartbeat closes its link to it: 5 minutes, not Chord's
+ * 30 s. The link is IPC on the same machine: a server that is gone is seen at once (its `disconnect`), so this close
+ * only fires on a server that lives but stalls (a long GC over a swapped-out heap on a loaded machine), and a worker
+ * that leaves then only costs its session a restart once the server runs again. The server's own heartbeat still
+ * closes the link of a worker that stalls 30 s.
+ */
+export const SERVER_SILENCE_MS = 300_000;
 
 /** The start message. */
 type Start = Extract<ToWorker, { readonly kind: "start" }>;
@@ -35,11 +49,13 @@ if (import.meta.main && process.send !== undefined) runWorker();
 
 /** Runs this process as a session worker on its IPC channel. */
 function runWorker(): void {
-	// A forked process is an IPC port.
-	const parent = ipcLink(process as unknown as IpcPort);
+	// A forked process is an IPC port. Made first: it queues what the server sends before the host listens.
+	const ipc = ipcLink(process as unknown as IpcPort);
 	const runtime = createPluginRuntime();
 	let started: WorkerRuntime | undefined;
 	let stopping = false;
+	/** The plugins excluded on purpose, as the runner last told (with the start, then whenever they change). */
+	let excluded: ReadonlySet<PluginName> = new Set();
 	/** Sends `message` to the server; resolves once it was sent (at once when the channel is gone). */
 	const sent = (message: FromWorker): Promise<void> =>
 		new Promise((resolve) => {
@@ -69,10 +85,14 @@ function runWorker(): void {
 		if (failed.length > 0) reportError("p4 worker: its close failed", failed, context);
 		process.exit(failed.length === 0 ? 0 : 1);
 	};
-	/** Stops the worker (`shutdown`, a disconnect, a signal). */
+	/** Stops the worker (`shutdown`, its link's close, a signal). */
 	const shutdown = (): void => {
 		if (stopsNow()) void exit();
 	};
+	// Its link closed by either side stops it: by the server (the channel's `disconnect`), or by its own host (its
+	// heartbeat, a protocol error), whose `disconnect` never comes while a stalled server left a message half written
+	// (Node disconnects a channel only once the message it began to read arrived whole).
+	const parent = new TellingLink(ipc, { linkLost: shutdown, linkClosed: shutdown });
 	/** The worker stops itself (`WorkerRuntime.close`): the server hears `closed` while the link still stands. */
 	const leave = async (): Promise<void> => {
 		if (!stopsNow()) return;
@@ -85,7 +105,12 @@ function runWorker(): void {
 		// and names the lock when it never said `locked`.
 		await processLock(message.lock, context);
 		void sent({ kind: "locked" });
-		started = await open(message, parent, () => void leave());
+		started = await open(
+			message,
+			parent,
+			() => void leave(),
+			() => excluded,
+		);
 		const report = await runtime.load(
 			started.host,
 			{
@@ -125,11 +150,13 @@ function runWorker(): void {
 	};
 	process.on("message", (message) => {
 		const control = workerControl<ToWorker>(message);
-		if (control?.kind === "start") start(control).catch(fatal);
+		if (control?.kind === "start") {
+			excluded = new Set(control.excluded);
+			start(control).catch(fatal);
+		} else if (control?.kind === "excluded") excluded = new Set(control.names);
 		else if (control?.kind === "reload") void reload(control.scripts);
 		else if (control?.kind === "shutdown") shutdown();
 	});
-	process.on("disconnect", shutdown);
 	for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, shutdown);
 	process.once("uncaughtException", fatal);
 	process.once("unhandledRejection", fatal);
@@ -143,9 +170,14 @@ const CODEMODE_WORKER = import.meta.url.endsWith(".ts") ? undefined : new URL(".
 
 /**
  * Opens the session's store (its lock is held) and host, connected to the server over `parent`; `close` is what
- * `WorkerRuntime.close` does.
+ * `WorkerRuntime.close` does; its reporter drops what concerns the plugins `excluded()` names now (`aboutExcluded`).
  */
-async function open(message: Start, parent: ReturnType<typeof ipcLink>, close: () => void): Promise<WorkerRuntime> {
+async function open(
+	message: Start,
+	parent: Link,
+	close: () => void,
+	excluded: () => ReadonlySet<PluginName>,
+): Promise<WorkerRuntime> {
 	// The store's outbox keeps its persisted setting: the backup plugin switches it (`store.setOutbox`) as backup is
 	// turned on or off for the session.
 	const store = await openPrivateStore(join(message.dir, "store.sqlite"), context);
@@ -155,7 +187,10 @@ async function open(message: Start, parent: ReturnType<typeof ipcLink>, close: (
 		// Every host keys principals alike (Chord's rule): as the server does.
 		principalKey: callerKey,
 		store,
-		onError: (error) => reportError(`p4 worker ${message.session}`, error, context),
+		heartbeat: { close: SERVER_SILENCE_MS },
+		onError: (error) => {
+			if (!aboutExcluded(error, excluded())) reportError(`p4 worker ${message.session}`, error, context);
+		},
 	});
 	host.connect(parent, { principal: SERVER, trusted: true }, context);
 	// pi-images on this thread (no image thread to start or keep): nothing of it loads before the first image, then one

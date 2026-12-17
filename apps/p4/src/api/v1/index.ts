@@ -2,13 +2,13 @@
 // pins, one instance per process (a plugin's build leaves this module out and each process passes its own in). Chord's
 // root less its definers of names, `plugin()` (the one way a plugin makes a name: target §2, "Names"), pi-schema's root
 // whole, pi-ai's types of providers, `defineFacet` typed with p4's principals, p4's host kinds and ids, the helpers for
-// plugins (`withTicks`, `checkValue`, `described`, `contribute`, `until`, `reportError`), the page's sign-in constants
-// and the base's own addresses (`SIGN_OUT_PATH`, `INVITE_PATH`), and the things layer's shared names (target §3-§11:
-// kinds, interfaces, workspaces, roles and ticks, marks, selections, the lists and objects it serves). A built-in
-// plugin's API is its contract files, `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>` (`package.json`'s
-// patterns), never this module. Browser-safe: no Node module. The things layer's modules import this one in turn: what
-// they use of it at their top level is Chord's (a re-export, evaluated first) or `plugin()`, never another name this
-// module defines itself.
+// plugins (`withTicks`, `checkValue`, `described`, `contribute`, `until`, `reportError`, `reportWarning`), the page's
+// sign-in constants and the base's own addresses (`SIGN_OUT_PATH`, `INVITE_PATH`), and the things layer's shared names
+// (target §3-§11: kinds, interfaces, workspaces, roles and ticks, marks, selections, the lists and objects it serves).
+// A built-in plugin's API is its contract files, `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>`
+// (`package.json`'s patterns), never this module. Browser-safe: no Node module. The things layer's modules import this
+// one in turn: what they use of it at their top level is Chord's (a re-export, evaluated first) or `plugin()`, never
+// another name this module defines itself.
 
 import type { TableDefinition } from "@earendil-works/chord";
 import {
@@ -307,7 +307,6 @@ export {
 	type Outcome,
 	type OwnedDocumentEntry,
 	OwnerTable,
-	obj,
 	oneOf,
 	openStore,
 	opt,
@@ -438,6 +437,7 @@ export {
 	union,
 	unknown,
 	untilAborted,
+	uuidv7,
 	type Watchable,
 	WebScripts,
 	type WebSocketLike,
@@ -468,6 +468,9 @@ export type {
 	AuthContext,
 	AuthEvent,
 	AuthPrompt,
+	AuthRedirect,
+	AuthRedirectAccepts,
+	AuthRedirectRequest,
 	AuthResult,
 	Credential,
 	CredentialStore,
@@ -476,6 +479,18 @@ export type {
 	Provider,
 	ProviderAuth,
 } from "@earendil-works/pi-ai";
+// pi-ai's schemas of a model's configuration (models.json's parts, pi's format), for a plugin's own configuration of
+// models: compat, cost, input limits and modalities, prompt cache lifetimes, thinking levels, and pi-ai's builder of
+// an object open to other fields, as pi's files are (pure schemas: nothing loads).
+export { ProviderCompatSchema } from "@earendil-works/pi-ai/providers/compat-schema";
+export {
+	ModelCostSchema,
+	ModelInputLimitsSchema,
+	ModelInputModalitySchema,
+	ModelPromptCacheSchema,
+	ThinkingLevelMapSchema,
+} from "@earendil-works/pi-ai/providers/model-schema";
+export { openObject } from "@earendil-works/pi-ai/providers/schema-builders";
 // Durable's typed entry kinds, for every host: a plugin declares its own in its contract (`plugin(...).entry<D>(name)`,
 // the transcript draws it with `entryRenderer`), and the built-in kinds are the transcript's own rows.
 export {
@@ -492,7 +507,8 @@ export {
 // ("Names", target §2); the base declares its own `pi.` names with Chord's definers directly. `defineFacet` is this
 // module's own.
 // pi-schema's root whole, tied to the version p4 pins (Chord's schema language is built on it; Chord's own names,
-// listed below, win where both have one).
+// listed below, win where both have one). Its `obj` is the one: `obj(fields)` is Chord's closed object, and
+// `obj(fields, { open: true })` the one spelling of an open one.
 export * from "@earendil-works/pi-schema";
 export {
 	forgetSignIn,
@@ -504,6 +520,7 @@ export {
 	SIGN_OUT_PATH,
 	TOKEN_PROTOCOL,
 } from "../../app.ts";
+export { ArchivedPlace } from "../../things/archived-place.ts";
 // Which version of a kind a holder binds (the sessions plugin's holding, the secrets plugin's vault lookup).
 export {
 	type Advertised,
@@ -525,12 +542,19 @@ export {
 	Caller,
 	callerKeyOf,
 	GroupView,
+	groupRosterPlugin,
+	KeptClaim,
+	KeptFrom,
+	KeptRemoval,
 	ManagedBy,
+	NO_GROUP,
 	NO_KIND,
+	NO_THING,
 	OpensWith,
 	Party,
 	PersonView,
 	partyKey,
+	pluginPathOf,
 	Source,
 	sessionOf,
 	sourceKey,
@@ -538,7 +562,14 @@ export {
 export { covers } from "../../things/declaration.ts";
 export { DefaultApp } from "../../things/default-app.ts";
 // Names sorted and matched by words, one rule on every host.
-export { compareNames, foldName, matches, matchesWords, type Named, wordsOf } from "../../things/fold.ts";
+export {
+	compareNames,
+	foldName,
+	matches,
+	matchesWords,
+	type Named,
+	wordsOf,
+} from "../../things/fold.ts";
 export { Group, GroupMember } from "../../things/group.ts";
 export type { MakeFields } from "../../things/held-make.ts";
 export {
@@ -558,19 +589,29 @@ export {
 } from "../../things/kind.ts";
 export { KindView, ThingKindsView, type WorkspaceKindView } from "../../things/kinds-view.ts";
 export {
+	AgentPickRow,
+	AgentsThing,
 	AllPeople,
 	ArchivedList,
 	ArchivedRow,
 	ChildPresence,
 	ChildRow,
+	InheritedRole,
+	InviteAgents,
+	InvitePreview,
 	InviteUses,
+	LinkPerson,
 	LinkRow,
 	ManagedRow,
 	ManagedThingsList,
+	PartyInherited,
+	PersonRoleRow,
 	PickerRow,
 	PiGroupRow,
 	PiLinkRow,
 	PiPersonRow,
+	PreviewedThing,
+	PrivateLeaving,
 	QUERY_MAX,
 	RolePlaceRow,
 	RolePlaces,
@@ -587,7 +628,19 @@ export { type Mark, type MarkOptions, type MarkValue, MyMarks } from "../../thin
 export { Me, type MeValue } from "../../things/me.ts";
 // The things layer's texts (its refusals, its words), for its pages and for translations.
 export { messages as thingsMessages } from "../../things/messages.ts";
+export { MovePreview, MoveReport } from "../../things/moves.ts";
 export { Person, PersonGroup } from "../../things/person.ts";
+// What every signed-in person sees of the plugins: one plugin's manifest by name, the names of those off.
+export {
+	manifestFields,
+	OffPlugins,
+	PluginInfo,
+	PluginInfoRow,
+	PluginManifestFields,
+} from "../../things/plugin-info.ts";
+// The device policy's restrictions as owners read them (target §4, "Policy").
+export { PolicyReport, PolicyReportView } from "../../things/policy-report.ts";
+export { type RequestId, RequestInbox, RequestInboxPage, type RequestView } from "../../things/request-contract.ts";
 export type { Audience } from "../../things/rung-table.ts";
 export {
 	admin,
@@ -623,23 +676,73 @@ export {
 	type SummaryField,
 	type SummaryFieldRef,
 } from "../../things/summary.ts";
+export { TARGET_NAMES_CHUNK, TargetNames, TargetThing, TargetWorkspace } from "../../things/target-names.ts";
+export { type AnchorRange, TextAnchor, TextQuote } from "../../things/text-anchor.ts";
+// A thing named by key in a config file (`{ "thing": "<kind>:<key>" }`), read once where it is applied.
+export { type NamedThing, namedThing, ThingByKey } from "../../things/thing-by-key.ts";
 export { ThingPlace } from "../../things/thing-place.ts";
+export {
+	type SetTextOptions,
+	type TextMembers,
+	TextReplacement,
+	type TextWritten,
+	type ThingText,
+	type ThingTextAt,
+	type ThingTextOptions,
+} from "../../things/thing-text.ts";
 export type { ThingValue, ThingValueAt, ThingValueOptions } from "../../things/thing-value.ts";
 export { NAME_MAX, Pi, Workspace, type WorkspaceKind } from "../../things/workspace.ts";
 export { agentKind, agentTool, kindOfAgent, toolOfAgent } from "./shared/agent-names.ts";
+// What's new in a plugin: its CHANGELOG's entries above a version's heading.
+export { changelogSince } from "./shared/changelog.ts";
 export { checkValue } from "./shared/check-value.ts";
+// Config files' layers, their states' generations, where a layer's values come from and what is wrong with a source,
+// and the reports `p4 config` and the agents' config tool carry (target §28).
+export {
+	CONFIG_LAYERS,
+	type ConfigGeneration,
+	ConfigLayer,
+	ConfigProblem,
+	ConfigSource,
+	configSourceText,
+} from "./shared/config-layer.ts";
+export { ConfigFileReport, configReportLines } from "./shared/config-report.ts";
 export { described } from "./shared/described.ts";
+/** A size in bytes as people read it, in the current language ("1.3 MB"). */
+export { formatBytes } from "./shared/format-bytes.ts";
+// Full paths on a machine by its system's rules (POSIX, Windows): taken apart, joined, shortened alike everywhere.
+export {
+	appendedPath,
+	FULL_PATH_PATTERN,
+	fileUrlPath,
+	fromHome,
+	isFullPath,
+	lastName,
+	lastSeparator,
+	type PathParts,
+	type PathRules,
+	PLACED_PATH_PATTERN,
+	parentPath,
+	pathBelow,
+	pathOf,
+	pathParts,
+	pathSegments,
+	resolvedPath,
+	segmentsPath,
+} from "./shared/full-paths.ts";
 export {
 	CallerKey,
 	EpochMs,
 	epochNow,
 	epochOf,
 	epochPlus,
+	FolderColumn,
 	FolderPath,
 	GroupId,
 	ItemKey,
 	KindName,
 	ManagedByKey,
+	type ModalRouteId,
 	NO_TIME,
 	PartyKey,
 	PersonId,
@@ -652,25 +755,70 @@ export {
 	SourceKey,
 	ThingId,
 	ThingOrWorkspaceId,
+	TypedPath,
 	VIEW_ID_PATTERN,
 	ViewId,
 	WorkspaceId,
 	WorkspacePath,
 } from "./shared/ids.ts";
+// Key names as commands' keys write them (target §21, "Commands and keys"): read, written back, a plain key.
+export {
+	isPlainStep,
+	type KeyCap,
+	type KeyModifiers,
+	type KeyStep,
+	type KeySteps,
+	keyText,
+	type ParsedKey,
+	parseKey,
+	stepText,
+} from "./shared/key-names.ts";
+// What `p4 plugin new` and the agents' tool ask for, and the repository the scaffold made (target §6).
+export { MadePlugin, NewPluginArgs } from "./shared/new-plugin.ts";
 // `plugin()`, the one way a plugin makes a name, and what its `preference` declares.
-export { type Plugin, type Preference, plugin } from "./shared/plugin.ts";
-// The base's plugin state as data: its apply records, failures, discovery rows and marks (target §21).
+export { kindNameOf, type Plugin, type Preference, plugin } from "./shared/plugin.ts";
+// A plugin's manifest (`plugin.json`), its bounds, where a plugin comes from, a plugin's text file as read (target §21).
+export {
+	MANIFEST_BOUNDS,
+	PluginManifest,
+	PluginOrigin,
+	PluginText,
+	UnshownWhy,
+} from "./shared/plugin-manifest.ts";
+// The base's plugin state as data: its apply records, failures, discovery rows and marks, and its plugin sources' data
+// (target §21).
 export {
 	AppliedHost,
 	ApplyRecord,
+	ApplyScope,
+	Artifact,
 	BaseComparison,
+	Blocker,
+	ChangeAnswer,
 	FailedPlugin,
 	HostFailures,
 	PluginMarks,
+	PluginOnOff,
 	PluginRow,
+	PluginSourceKey,
+	PluginSwitch,
+	PluginsPolicy,
+	PluginVerdict,
 	ProblemRow,
+	RequiredWhy,
+	Rollout,
 	RunningHost,
 	ServerBase,
+	ShadowedBy,
+	SOURCE_TEXT_MAX,
+	SourceLayer,
+	SourceOutcome,
+	SourceOutcomeEntry,
+	SwitchLock,
+	SwitchRefusal,
+	SwitchRequest,
+	shownVersion,
+	UpdateCheck,
 } from "./shared/plugin-state.ts";
 // What went wrong, as plugins show it to the person.
 export { Problem } from "./shared/problem.ts";
@@ -738,13 +886,24 @@ export async function until<T>(source: NativeWatchable<T>, done: (value: T) => b
 
 /**
  * Reports `error` of `what` (who failed doing what: "p4 runner: s1: worker"), a failure nobody awaits (a worker that
- * crashed, a start the sessions plugin could not make), in `context`'s work. For now one line on stderr, which reaches
- * `logs/server.log` for a background server (a worker's stderr is the server's); with the telemetry package
- * (ERNDL-715) it records the failure on `context`'s telemetry instead, and call sites stay as they are. It never
- * throws: any value is a valid `error`, a cyclic object or a BigInt included.
+ * crashed, a start the sessions plugin could not make), in `context`'s work; page code, which has no context of its
+ * own outside an action's call, leaves it out. For now one line on stderr, which reaches `logs/server.log` for a
+ * background server (a worker's stderr is the server's); with the telemetry package (ERNDL-715) it records the failure
+ * on `context`'s telemetry instead, and call sites stay as they are. It never throws: any value is a valid `error`, a
+ * cyclic object or a BigInt included.
  */
-export function reportError(what: string, error: unknown, _context: Context): void {
+export function reportError(what: string, error: unknown, _context?: Context): void {
 	console.error(`${new Date().toISOString()} ${what}: ${errorLine(error)}`);
+}
+
+/**
+ * Reports `what`, a warning about code that works but costs or misleads ("p4: NotesScreen reads \"order\" but never uses
+ * it: …"), in `context`'s work: for now one `console.warn` line, `<time> warning: <what>` (the page's test helpers fail
+ * a test on it); with the telemetry package (ERNDL-715) a warning event on `context`'s telemetry, call sites as they
+ * are. It never throws.
+ */
+export function reportWarning(what: string, _context: Context): void {
+	console.warn(`${new Date().toISOString()} warning: ${what}`);
 }
 
 /**

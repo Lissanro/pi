@@ -1,12 +1,12 @@
 // The Radius machine's forward carrier (`ForwardCarriers`, `/v1/server/ports`): a machine's forwards are its pi-env
-// agent's (`forwards.json`, which answers while this Pi is down), asked over the machine's connection the keeper keeps
-// (`forwards`, `forwardSet`, `forwardRemove`; an agent without the `forwards` feature can't forward). This Pi tags each
-// forward it opens (`MachineTag`, versioned: this Pi's id and how it was opened), so only its own count as opened by
-// it: anyone else's (another Pi's, one made by hand) show with no opener. One forward per port: opening a port already
-// forwarded changes that forward (its tag kept). The addresses are the agent's (`url`, `publicUrl`). A machine's
-// forwards are asked when the first follower attaches, after each write this Pi makes, and again whenever the keeper's
-// view of the machines or the sign-in changes; nothing else is polled, so a change made on the machine by another Pi
-// shows at those moments. Signed out or offline, the machine can't forward and lists nothing.
+// agent's (`forwards.json`, which answers while this Pi is down).
+//
+// This Pi tags each forward it opens (`MachineTag`, versioned), so only its own count as opened by it; anyone else's
+// show with no opener. One forward per port: opening a port already forwarded changes that forward (its tag kept).
+// Forwards are asked when the first follower attaches, after each write this Pi makes, and when
+// the keeper's view of the machines or the sign-in to Radius changes; nothing else is polled, so another Pi's change
+// shows only at those moments. An answer that says what the followers have is sent to nobody; one that changes keeps
+// every unchanged forward's object and sends only what changed.
 
 import {
 	arr,
@@ -37,10 +37,10 @@ import { type ForwardCarrier, ForwardCarriers, type ForwardOpen } from "@earendi
 import { RadiusAccess, type RadiusAccessValue } from "./contract.server.ts";
 import { RadiusMachine } from "./contract.ts";
 import { messages } from "./messages.ts";
-import { open } from "./oauth.ts";
 import { problemOf, radiusError, SIGNED_OUT_FIX } from "./problems.ts";
+import { open } from "./radius-api.ts";
 
-/** What the carrier works with: the keeper and the sign-in now, a machine's connection, this Pi's id. */
+/** What the carrier works with: the keeper and the Radius access now, a machine's connection, this Pi's id. */
 export type MachineForwardsParts = {
 	keep(): MachineKeep;
 	access(): RadiusAccessValue | undefined;
@@ -52,8 +52,8 @@ export type MachineForwardsParts = {
 
 /**
  * Contributes the Radius machines' carrier from `object` (its own, for the plugin's life), each machine's connection
- * from `connections` (the connector's); the keeper's view of the machines or the sign-in changing asks every followed
- * machine again.
+ * from `connections` (the connector's); the keeper's view of the machines or the Radius access changing asks every
+ * followed machine again.
  */
 export function serveMachineForwards(
 	object: StoreSelf<P4Principal>,
@@ -89,7 +89,7 @@ export function serveMachineForwards(
 	});
 }
 
-/** The carrier, and how its owner tells it the machines or the sign-in changed (every followed machine asked again). */
+/** The carrier, and how its owner tells it the machines or the connection changed (each followed one asked anew). */
 export type MachineForwardsCarrier = { readonly carrier: ForwardCarrier; refresh(context: Context): Promise<void> };
 
 /** A followed machine: its forwards as last asked, its followers, and its first ask. */
@@ -101,11 +101,14 @@ const NOTHING_YET: MachineForwards = { status: { kind: "ready" }, forwards: [] }
 /** The Radius machines' carrier over `parts` (see the file's head). */
 export function machineForwards(parts: MachineForwardsParts): MachineForwardsCarrier {
 	const followed = new Map<MachineId, Followed>();
-	const publish = (machine: MachineId, value: MachineForwards) => {
+	const publish = (machine: MachineId, answered: MachineForwards) => {
 		const entry = followed.get(machine);
 		if (entry === undefined) return;
+		const before = entry.value;
+		const value = keptFrom(before, answered);
+		if (value === before) return;
 		entry.value = value;
-		const call = { kind: "value", value, ops: [["r", value]], retired: false } as const;
+		const call = { kind: "value", value, ops: changesOf(before, value), retired: false } as const;
 		for (const observer of entry.observers) observer.advance(call, BACKGROUND_CONTEXT);
 	};
 	const read = async (machine: MachineId, context: Context): Promise<MachineForwards> => {
@@ -189,6 +192,89 @@ export function machineForwards(parts: MachineForwardsParts): MachineForwardsCar
 /** The machine forwards. */
 const READY: MachineForwards["status"] = { kind: "ready" };
 
+/** One change a follower is told (Chord's delta op, as a follow's `advance` takes it). */
+type Op = Extract<Parameters<FollowObserver<unknown>["advance"]>[0], { readonly kind: "value" }>["ops"][number];
+
+/**
+ * `now` with what it shares with `before` kept: `before` itself when it says the same, else its status and each
+ * forward that did not change (by id, field by field) as `before`'s objects.
+ */
+function keptFrom(before: MachineForwards, now: MachineForwards): MachineForwards {
+	const status = sameStatus(before.status, now.status) ? before.status : now.status;
+	const byId = new Map(before.forwards.map((forward) => [forward.forward, forward]));
+	const forwards = now.forwards.map((forward) => {
+		const was = byId.get(forward.forward);
+		return was !== undefined && sameForward(was, forward) ? was : forward;
+	});
+	const unchanged =
+		status === before.status &&
+		forwards.length === before.forwards.length &&
+		forwards.every((forward, at) => forward === before.forwards[at]);
+	return unchanged ? before : { status, forwards };
+}
+
+/**
+ * The ops that turn `before` into `after` (`keptFrom`'s: unchanged parts are `before`'s objects): the status set when
+ * it changed, and the forwards between the unchanged ones at both ends spliced.
+ */
+function changesOf(before: MachineForwards, after: MachineForwards): Op[] {
+	const ops: Op[] = [];
+	if (after.status !== before.status) ops.push(["s", ["status"], after.status]);
+	const [was, now] = [before.forwards, after.forwards];
+	let start = 0;
+	while (start < was.length && start < now.length && was[start] === now[start]) start++;
+	let end = 0;
+	while (
+		end < was.length - start &&
+		end < now.length - start &&
+		was[was.length - 1 - end] === now[now.length - 1 - end]
+	)
+		end++;
+	if (start + end < Math.max(was.length, now.length))
+		ops.push(["p", ["forwards"], start, was.length - start - end, now.slice(start, now.length - end)]);
+	return ops;
+}
+
+/** Whether statuses `a` and `b` say the same: the same kind, and for an unavailable one the same problem. */
+function sameStatus(a: MachineForwards["status"], b: MachineForwards["status"]): boolean {
+	if (a.kind !== "unavailable" || b.kind !== "unavailable") return a.kind === b.kind;
+	return sameProblem(a.problem, b.problem);
+}
+
+/** Whether problems `a` and `b` say the same: the same message (key and each parameter) and details. */
+function sameProblem(a: Problem, b: Problem): boolean {
+	return (
+		a.details === b.details &&
+		a.message.namespace === b.message.namespace &&
+		a.message.key === b.message.key &&
+		a.message.params.length === b.message.params.length &&
+		a.message.params.every((param, at) => param === b.message.params[at])
+	);
+}
+
+/** Whether forwards `a` and `b` (of one id) are the same, field by field. */
+function sameForward(a: Forward, b: Forward): boolean {
+	return (
+		a.port === b.port &&
+		a.name === b.name &&
+		a.public === b.public &&
+		a.url === b.url &&
+		a.publicUrl === b.publicUrl &&
+		sameOpener(a.opened, b.opened)
+	);
+}
+
+/** Whether openers `a` and `b` are the same: none, the same person, or the same agent conversation. */
+function sameOpener(a: Forward["opened"], b: Forward["opened"]): boolean {
+	if (a === null || b === null) return a === b;
+	switch (a.kind) {
+		case "person":
+			return b.kind === "person" && b.person === a.person;
+		case "agent":
+			return b.kind === "agent" && b.session === a.session && b.conversation === a.conversation;
+	}
+}
+
 /** What a failure that is no problem of the plugin's says. */
 const FAILED = messages.message("forwardsFailed");
 
@@ -247,8 +333,8 @@ function changes(request: ForwardOpen): Record<string, unknown> {
 }
 
 /**
- * Machine `machine`'s agent, ready for forward requests: its connection through the keeper (refused while signed out,
- * offline, or for an agent without the `forwards` feature).
+ * Machine `machine`'s agent, ready for forward requests: its connection through the keeper (refused while not
+ * connected, offline, or for an agent without the `forwards` feature).
  */
 async function agentOf(parts: MachineForwardsParts, machine: MachineId, context: Context): Promise<Connection> {
 	if (parts.access() === undefined) throw radiusError(messages.message("forwardsSignedOut"), SIGNED_OUT_FIX);

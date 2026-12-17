@@ -1,18 +1,8 @@
-// Which app draws the main area (target §21, "Which app draws"): a pure function of the address's face, the target's
-// path rows and the registered apps, so each step is one test. A target, first match: `?view=`, which means no app;
-// `?app=` naming a registered app; the path's app (the deepest path row, present or inert, whose Opens with names a
-// registered app: an app Opens with holds below, a view Opens with is only its workspace's own); else no app (the view
-// order decides). An app's root is the top of the run of rows naming it that reaches down to the target (rows naming
-// nothing, a view or an unregistered app pass; a row naming another registered app ends it), so a place below that
-// also names it keeps the root; an app named only by the address, with no such run, has none. An app no plugin
-// registers, in the address or an Opens with, is passed over as if absent; the page host then writes what was picked
-// into the address. A move to a place from a page an app draws (`openTarget`, an app's own links: `appOfMove`) goes to
-// the app the place's path picks through Opens with, else stays in the app; a thing or a Settings face stays in the
-// app (its callers name the drawing app for those). Home: `?app=` naming a registered app, the
-// install's default where registered, the first app by plugin name, else none. Data only.
+// Which app draws the main area, at home and where a link arrives (target §21, "Which app draws").
+// A pure function of the address's face, the target's path rows and the registered apps, so each step is one test.
 
-import type { PathRow, WorkspaceId } from "@earendil-works/p4/v1";
-import type { AppChoice, Face } from "@earendil-works/p4/v1/web";
+import type { OpensWith, PathRow, WorkspaceId } from "@earendil-works/p4/v1";
+import type { AppChoice, Face, RouteOf, Target } from "../api/v1/web/route.ts";
 import type { RegisteredApp, RegisteredApps } from "./apps.ts";
 
 /**
@@ -30,13 +20,10 @@ export type AppPick =
 	  }
 	| { readonly kind: "none" };
 
-/** A path row as the pick reads it: its workspace and its Opens with (a `PathRow`, or a level an app holds). */
-export type OpensWithRow = Pick<PathRow, "workspace" | "opensWith">;
-
 /** What draws a target's main area: `face` (not its Settings face, which no app draws) over `path` (see the head). */
 export function pickApp(
 	face: Exclude<Face, { readonly kind: "settings" }>,
-	path: readonly OpensWithRow[],
+	path: readonly PathRow[],
 	apps: RegisteredApps | undefined,
 ): AppPick {
 	if (apps === undefined) return LOADING;
@@ -54,12 +41,55 @@ export function appNamed(face: Face): AppChoice | undefined {
 }
 
 /**
- * How the address names the app a move to a place goes to, from a page drawn by the app `from`, the place's rows from
- * Pi being `path`: the app the path picks through Opens with (a place opens in its own app), else `from`.
+ * How the address names the app a move or a link to `target` goes to from a page the app `from` draws: a workspace
+ * whose own Opens with (`own`) names a registered app opens in that app; anything else (a workspace without one, a
+ * thing, a person, a group: only workspaces open with an app) stays in `from`, which shows it as it chooses.
  */
-export function appOfMove(from: AppChoice, path: readonly OpensWithRow[], apps: RegisteredApps): AppChoice {
-	return { kind: "app", app: pathApp(path, apps)?.app.app ?? from.app };
+export function appOfLink(from: AppChoice, target: Target, own: OpensWith, apps: RegisteredApps): AppChoice {
+	if (target.kind !== "workspace") return from;
+	const app = own?.kind === "app" ? apps.byId.get(own.app)?.value : undefined;
+	return app === undefined ? from : { kind: "app", app: app.id };
 }
+
+/**
+ * The full address's route an arrival address `at` resolves to (target §21, "The address"), once its target's path
+ * rows `rows` are in (Pi down to the target's workspace, as `Locate` answers them for this reader), among `apps`:
+ * - `?from=` with no face: the app `appOfLink` names from it (a workspace's own Opens with's app, else `from`); a
+ *   `from` no plugin registers names none, so the page resolves it by the target's defaults;
+ * - `?from=` with the Settings face: `from`'s declared Settings piece, in `from`; else the generic Settings face;
+ * - `?app=` naming a registered app: that app with the piece; one no plugin registers: none, its piece dropped (an
+ *   app's piece is no other's);
+ * - `?view=`, the Settings face alone, or nothing named: as named, with the piece.
+ */
+export function arrivalOf(at: RouteOf<"at">, rows: readonly PathRow[], apps: RegisteredApps): RouteOf<"target"> {
+	const { target, face, from, piece } = at;
+	const path = rows.map(({ workspace }) => workspace);
+	const resolved = (face: Face, piece: readonly string[]): RouteOf<"target"> => ({
+		kind: "target",
+		path,
+		target,
+		face,
+		piece,
+		stray: false,
+	});
+	const fromApp = from === undefined ? undefined : apps.byId.get(from)?.value;
+	switch (face.kind) {
+		case "settings":
+			return fromApp?.settingsPiece === undefined
+				? resolved(face, NO_PIECE)
+				: resolved({ kind: "app", app: fromApp.id }, fromApp.settingsPiece);
+		case "app":
+			return apps.byId.get(face.app) === undefined ? resolved(NONE, NO_PIECE) : resolved(face, piece);
+		case "view":
+			return resolved(face, piece);
+		case "none":
+			if (fromApp === undefined) return resolved(face, piece);
+			// The path's last row is the target's workspace's own (read for a workspace only).
+			return resolved(appOfLink({ kind: "app", app: fromApp.id }, target, rows.at(-1)!.opensWith, apps), piece);
+	}
+}
+
+const NO_PIECE: readonly string[] = [];
 
 /**
  * What draws home: `asked` (`?app=`) where registered, the install's default (`null`: none set; `undefined`
@@ -91,7 +121,7 @@ const NONE = { kind: "none" } as const;
  * registered app ends it); none where no row names one.
  */
 function pathApp(
-	path: readonly OpensWithRow[],
+	path: readonly PathRow[],
 	apps: RegisteredApps,
 ): { readonly app: RegisteredApp; readonly root: WorkspaceId } | undefined {
 	let found: { app: RegisteredApp; root: WorkspaceId } | undefined;
@@ -105,6 +135,6 @@ function pathApp(
 }
 
 /** The registered app `row`'s Opens with names, if any. */
-function namedApp(row: OpensWithRow, apps: RegisteredApps): RegisteredApp | undefined {
+function namedApp(row: PathRow, apps: RegisteredApps): RegisteredApp | undefined {
 	return row.opensWith?.kind === "app" ? apps.byId.get(row.opensWith.app)?.value : undefined;
 }

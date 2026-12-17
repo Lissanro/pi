@@ -2,10 +2,10 @@
 // `thingMention` alone (the mention kind probe: no harness part, no tools) is never held; a mention's check and its
 // expansion open the thing for their call as the agents (`getThing`), so a mentioned card expands to its kind's content
 // with its id and the composer's check says readable; once the agents' tick on it is taken back on the server (a None
-// row), the next check says unavailable and the next send's mention is unavailable: no id, no content. A thing of a
+// row), the next check says unavailable and the next send's mention is unavailable: its ids, no content. A thing of a
 // kind without its own `expand` (the probe's pin, a kind with no tools) gives its id and kind only, the kind (and the
 // block's type) in agent form, as every listing the agents read names it, and no claim that a tool takes the id; a
-// thing that doesn't exist is unavailable.
+// thing that doesn't exist is unavailable, with its ids.
 // `testHarness` gives the real holding (the sessions plugin's), the harness and the mentions plugin.
 
 import assert from "node:assert/strict";
@@ -18,6 +18,7 @@ import {
 	type P4Principal,
 	type ThingId,
 	type ThingKind,
+	uuidv7,
 	Workspace,
 	withTicks,
 } from "@earendil-works/p4/v1";
@@ -83,7 +84,7 @@ async function sendMention(
 			undefined,
 			{
 				text,
-				requestId: crypto.randomUUID(),
+				requestId: uuidv7(),
 				author,
 				mentions: (deadline, c) =>
 					expansion.expand({ conversation: ROOT_CONVERSATION, text, mentions, deadline }, c),
@@ -139,7 +140,7 @@ async function check(
 	);
 }
 
-it("a mentioned card opens for the call, never held; its agents out, check and mention unavailable, no id", async () => {
+it("a mentioned card opens for the call, never held; its agents out, check and mention unavailable, its id kept", async () => {
 	const me = await owner(t, context);
 	const { person } = me;
 	const card = await make(CardKind, "Card");
@@ -164,11 +165,11 @@ it("a mentioned card opens for the call, never held; its agents out, check and m
 	assert.deepEqual(await check(CardKind, [card], me), ["unavailable"], "the check: unavailable once taken out");
 	const withdrawn = await sendMention(CardKind, [card], author);
 	assert.equal(inputMentions(withdrawn)[0]?.outcome, "unavailable");
-	assert.ok(!JSON.stringify(withdrawn.model).includes(card), "no id once withdrawn");
+	assert.ok(JSON.stringify(withdrawn.model).includes(card), "its id once withdrawn");
 	assert.ok(!JSON.stringify(withdrawn.model).includes("A card"), "no content once withdrawn");
 });
 
-it("a kind without its own expansion gives its id and kind only, no tool promised; a thing that doesn't exist is unavailable", async () => {
+it("a kind without its own expansion gives its id and kind only, no tool promised; a thing that doesn't exist is unavailable, its id kept", async () => {
 	const me = await owner(t, context);
 	const pin = await make(PinKind, "Pin");
 	const gone = ids.thing("t-never-made");
@@ -182,7 +183,6 @@ it("a kind without its own expansion gives its id and kind only, no tool promise
 	} finally {
 		mock.restoreAll();
 	}
-	assert.ok(!JSON.stringify(input.model).includes(gone), "the missing thing's id stays out");
 	const text = (input.model![0]!.content as readonly { text?: string }[]).map((block) => block.text);
 	// The pin kind has no tools here: its mention names no tool that would take the id.
 	const agent = await (await (await h.harness(context)).durable.root(context)).agent(context);
@@ -190,10 +190,11 @@ it("a kind without its own expansion gives its id and kind only, no tool promise
 		agent.callable.some(({ name }) => name.startsWith(`${agentKind(PinKind.name)}__`)),
 		false,
 	);
+	assert.equal(inputMentions(input)[1]?.outcome, "unavailable", "the missing thing is unavailable");
 	assert.deepEqual(text.slice(2), [
 		`<mention n="1" type="${agentKind(PinKind.name)}" kind="${agentKind(PinKind.name)}" thing="${pin}" label="Pin">`,
 		`A thing of kind ${agentKind(PinKind.name)}, id ${pin}.`,
 		"</mention>",
-		`<mention n="2" type="${agentKind(PinKind.name)}" label="Pin" available="false" reason="this session's agents may not read it; a person can give them a role where it is"/>`,
+		`<mention n="2" type="${agentKind(PinKind.name)}" kind="${agentKind(PinKind.name)}" thing="${gone}" label="Pin" available="false" reason="this session's agents may not read it; a person can give them a role where it is"/>`,
 	]);
 });

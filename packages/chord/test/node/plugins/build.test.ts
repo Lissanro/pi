@@ -108,6 +108,28 @@ describe("building a facet: the import table", () => {
 		expect(builds[0]!.source).toBe(builds[1]!.source);
 	});
 
+	it("gives the same stylesheet, its name and its source map from two checkout paths: CSS modules named relative to the plugin", async () => {
+		const files = {
+			"web.ts":
+				'import styles from "./notes.module.css";\nimport "./plain.css";\nexport default { setup: () => styles.card };',
+			"notes.module.css": ".card { color: red; }",
+			"plain.css": "body { margin: 0; }",
+		};
+		const builds = await Promise.all(
+			[await tempRoot(), await tempRoot()].map(async (root) => {
+				await writePlugin(root, "web", files);
+				return script(await buildFacet((await discovered(root, "web")).plugin, "web", BROWSER, context));
+			}),
+		);
+		expect(builds[0]!.css).toEqual(builds[1]!.css);
+		expect(builds[0]!.source).toBe(builds[1]!.source);
+		const map = /sourceMappingURL=data:application\/json;base64,(\S+)/.exec(builds[0]!.css!.text)![1]!;
+		expect(JSON.parse(Buffer.from(map, "base64").toString()).sources).toEqual([
+			"chord-css-module:notes.module.css",
+			"plain.css",
+		]);
+	});
+
 	it("inlines a package of its dependencies; keeps chord.external packages and Node builtins external on Node", async () => {
 		const root = await tempRoot();
 		const dir = await writePlugin(
@@ -223,6 +245,22 @@ describe("building a facet: the import table", () => {
 		expect(css).toContain(".plain{color:green}");
 		expect(built.assets.map(({ name }) => name)).toEqual([expect.stringMatching(/^bg-[A-Z0-9]+\.png$/)]);
 		expect(css).toContain(`url("/assets/${built.assets[0]!.name}")`);
+	});
+
+	it("resolves a CSS module's @import of a declared dependency from the module's own file", async () => {
+		const root = await tempRoot();
+		const dir = await writePlugin(
+			root,
+			"web",
+			{
+				"web.ts": 'import styles from "./sub/x.module.css";\nexport default { setup: () => styles };',
+				"sub/x.module.css": '@import "theme/reset.css";\n.a { color: red; }',
+			},
+			{ dependencies: { theme: "1.0.0" } },
+		);
+		await writePackage(dir, "theme", { "reset.css": "body { color: pink; }" });
+		const { plugin } = await discovered(root, "web");
+		expect(script(await buildFacet(plugin, "web", BROWSER, context)).css?.text).toContain("pink");
 	});
 
 	it("gives a plain stylesheet's url() an asset", async () => {
@@ -928,5 +966,54 @@ describe("building a facet: single-file plugins (slice 12 §4)", () => {
 			`bad.server.ts:2:15: "some-package": ${hint}`,
 			`bad.server.ts:3:22: "node:path": ${hint}`,
 		]);
+	});
+});
+
+describe("building a facet: a package's side effects when its files are links (ERNDL-1781)", () => {
+	/**
+	 * A plugin `a` importing package `pkg` (`importer`: its worker facet), whose `sideEffects` lists `listed`, with the
+	 * package files `files` and the links `links` inside it; built for `options`, its script.
+	 */
+	async function built(
+		importer: string,
+		listed: string,
+		files: Readonly<Record<string, string>>,
+		links: Readonly<Record<string, string>>,
+		options: BuildOptions,
+	) {
+		const root = await tempRoot();
+		await writePlugin(root, "a", { "worker.ts": importer }, { dependencies: { pkg: "1.0.0" } });
+		const dir = join(root, "a", "node_modules", "pkg");
+		await writeFiles(dir, {
+			"package.json": JSON.stringify({ name: "pkg", version: "1.0.0", main: "index.js", sideEffects: [listed] }),
+			...files,
+		});
+		for (const [path, target] of Object.entries(links)) await symlink(target, join(dir, path));
+		const { plugin } = await discovered(root, "a");
+		return script(await buildFacet(plugin, "worker", options, context));
+	}
+
+	it("keeps the effects its sideEffects give the real file of a linked entry, and drops those given only the link", async () => {
+		for (const options of [NODE, BROWSER]) {
+			const files = { "register.js": 'console.log("SIDE_EFFECT");' };
+			const links = { "index.js": "register.js" };
+			const real = await built('import "pkg"; export default 1;', "./register.js", files, links, options);
+			expect(real.source).toContain("SIDE_EFFECT");
+			const link = await built('import "pkg"; export default 1;', "./index.js", files, links, options);
+			expect(link.source).not.toContain("SIDE_EFFECT");
+		}
+	});
+
+	it("does the same for a package's internal import through a link", async () => {
+		for (const options of [NODE, BROWSER]) {
+			const files = {
+				"index.js": 'import "./alias.js"; export const x = 1;',
+				"register.js": 'console.log("SIDE_EFFECT");',
+			};
+			const links = { "alias.js": "register.js" };
+			const importer = 'export { x } from "pkg";';
+			expect((await built(importer, "./register.js", files, links, options)).source).toContain("SIDE_EFFECT");
+			expect((await built(importer, "./alias.js", files, links, options)).source).not.toContain("SIDE_EFFECT");
+		}
 	});
 });

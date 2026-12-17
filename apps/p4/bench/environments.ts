@@ -11,7 +11,7 @@
 // start to `hello`, the heap a started connection holds, a command's round trip and a 1 MiB read on Node and through
 // the daemon, and a walk of apps/p4 (`node_modules` skipped, `.gitignore` not read): `listFiles` through the daemon
 // beside a walk on Node with `openDirReader`. It needs this machine's daemon: `npm run build:daemon` in packages/env,
-// or `P4_PI_ENV_DAEMONS`. Run from apps/p4 with Node 26, through heavy.sh bench:
+// or `P4_PI_ENV_DAEMONS`. Run from apps/p4 with Node 26, on an otherwise idle machine:
 //   node --conditions=source --disable-warning=ExperimentalWarning bench/environments.ts
 
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -140,7 +140,7 @@ function picking<T>(
 async function holdMachines(ctx: Ctx<P4Principal>, workspace: WorkspaceId): Promise<Reference<typeof Machines>> {
 	const picker = await ctx.get(Machines, { workspace });
 	(await picker.machines.watch(ctx)).start(async () => {});
-	await until(picker.machines, (rows) => rows.length > 0, ctx);
+	await until(picker.machines, ({ rows }) => rows.length > 0, ctx);
 	return picker;
 }
 
@@ -157,14 +157,14 @@ for (let round = 0; round < ROUNDS; round++) {
 		await roleOf(timed, person, "viewer");
 		await until(
 			picker.machines,
-			(rows) => rows.some(({ machine, usable }) => machine === timed.device && !usable),
+			({ rows }) => rows.some(({ machine, usable }) => machine === timed.device && !usable),
 			ctx,
 		);
 		changes.push(performance.now() - changed);
 		await roleOf(timed, person, "editor");
 		await until(
 			picker.machines,
-			(rows) => rows.some(({ machine, usable }) => machine === timed.device && usable),
+			({ rows }) => rows.some(({ machine, usable }) => machine === timed.device && usable),
 			ctx,
 		);
 		picker.release();
@@ -213,7 +213,7 @@ const runs = await picking(counted, counted.persons[0]!, async (picker, ctx) => 
 	await roleOf(counted, counted.persons[0]!, "viewer");
 	await until(
 		picker.machines,
-		(rows) => rows.some(({ machine, usable }) => machine === counted.device && !usable),
+		({ rows }) => rows.some(({ machine, usable }) => machine === counted.device && !usable),
 		ctx,
 	);
 	picker.release();

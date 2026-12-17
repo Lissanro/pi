@@ -1,7 +1,7 @@
 // A search for files by name below a folder (`search.ts`, `Files.search`, ERNDL-710) over a real environment on a
 // folder of the case's own (Durable's `NodeExecutionEnv`, which has no `listFiles`: the walk), and over one with
 // `listFiles` (a stand-in recording what it is asked): the best entries by `rankLabel` on their paths relative to the
-// folder, at most `SEARCH_MAX`, files and folders, dotted paths after the rest unless the query is dotted; `listFiles`
+// folder, at most `SEARCH_MAX`, files and folders (folders alone for `only: "folders"`), dotted paths after the rest unless the query is dotted; `listFiles`
 // asked within the bounds (entries, time, `node_modules` left out) where the machine has it, and the walk where its
 // daemon is older; the walk's cost within the same bounds: no more entries read than the bound, skipped ones counted,
 // and stopped at its one deadline, also by a batch that never comes, the answer saying it was cut; the caller's
@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type FolderPath, withAbortSignal } from "@earendil-works/p4/v1";
+import { rankLabel } from "@earendil-works/p4/v1/mentions";
 import { type ExecutionEnv, FileError, NodeExecutionEnv } from "@earendil-works/p4/v1/server";
 import type { MachineHost } from "@earendil-works/p4/v1/server/environments";
 import { SEARCH_BOUNDS, SEARCH_MAX, searchFiles } from "../search.ts";
@@ -32,6 +33,7 @@ const host = (env: ExecutionEnv): MachineHost => ({
 	env,
 	hidden: [],
 	platform: "posix",
+	fetch,
 	home: dir as FolderPath,
 });
 
@@ -61,6 +63,17 @@ describe("a search", () => {
 	});
 });
 
+describe("a search for folders", () => {
+	it("answers the folders alone, by their paths", async () => {
+		await files(["src/deploy.ts", "deploy", "deploys/a.txt", "ops/deploy/run.sh"]);
+		const found = await searchFiles(host(new NodeExecutionEnv({ cwd: dir })), dir, "deploy", context, "folders");
+		assert.deepEqual(
+			found.files.map(({ path, kind }) => `${kind}:${path}`),
+			["directory:deploys", "directory:ops/deploy"],
+		);
+	});
+});
+
 describe("dotted paths", () => {
 	it("come after the rest, even when better ranked, unless the query is dotted", async () => {
 		await files([
@@ -82,6 +95,23 @@ describe("dotted paths", () => {
 			".env",
 			"a dotted query: by rank alone",
 		);
+	});
+});
+
+// Page audit round 2 (M5): the page scored each place's finds by their count, so one place's exact match hid behind
+// another's twenty loose ones; the scores are now one scale, in the answer's order.
+describe("a search's scores", () => {
+	it("are the composer's scale, never above the one before (a better ranked dotted path too)", async () => {
+		await files(["todo", "src/to-do.ts", ".todo"]);
+		const found = await searchFiles(host(new NodeExecutionEnv({ cwd: dir })), dir, "todo", context);
+		assert.deepEqual(
+			found.files.map(({ path }) => path),
+			["todo", "src/to-do.ts", ".todo"],
+		);
+		const [exact, loose, dotted] = found.files.map(({ score }) => score);
+		assert.equal(exact, rankLabel("todo", "todo"), "an exact match scores as the composer ranks it");
+		assert.ok(loose! <= exact! && dotted! <= loose!, "never above the one before");
+		assert.ok(dotted! >= 1, "a find scores at least 1");
 	});
 });
 

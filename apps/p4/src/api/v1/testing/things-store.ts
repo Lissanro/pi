@@ -1,7 +1,6 @@
-// A test's things layer (`thingsStore`): the things layer's data on a test's host, written and read as server code,
-// for a case's setup and its checks: workspaces, things, people, groups, roles, switches, invites, archives and moves,
-// and the rows they leave. A curated handle over the things layer's own store (which is no API: its members change with
-// p4's versions), so a plugin's test never holds the store itself. Server code is trusted: no write checks a caller.
+// A test's things layer (`thingsStore`): the things layer's data on a test's host, written and read as server code.
+// A curated handle over the things layer's own store (no API: its members change with p4's versions), so a plugin's
+// test never holds the store itself. Server code is trusted: no write checks a caller.
 
 import type { Context } from "@earendil-works/chord/context";
 import type {
@@ -121,6 +120,8 @@ export type TestThings = {
 	readonly createPerson: StoreCall<"createPerson">;
 	/** Renames person `person`. */
 	readonly renamePerson: StoreCall<"renamePerson">;
+	/** Gives person `person` the owner flag with their Admin row at Pi, or takes both (`AllPeople.setOwner`'s write). */
+	readonly setOwner: StoreCall<"setOwner">;
 	/** Makes a group named `name` managed by `managedBy`; answers its id. */
 	readonly makeGroup: StoreCall<"makeGroup">;
 	/** Makes a group workspace `workspace` manages (no role row: give it one with `setRole`); answers its id. */
@@ -132,8 +133,8 @@ export type TestThings = {
 	/** Takes `source`'s row of `person` in `group` away. */
 	readonly removeFromGroup: StoreCall<"removeFromGroup">;
 	/**
-	 * The cleanup when an automated source goes: what `source` wrote (role rows, group members, invite links), the groups
-	 * it manages, and the persons it made of whom nothing else is left.
+	 * The cleanup when an automated source goes: what `source` wrote (role rows, group members, invite links), the
+	 * groups it manages, and the persons it made of whom nothing else is left.
 	 */
 	readonly deleteEverythingFrom: StoreCall<"deleteEverythingFrom">;
 	/**
@@ -147,7 +148,9 @@ export type TestThings = {
 	readonly setFacts: StoreCall<"setFacts">;
 	/** Sets person `person`'s mark `mark` on row `row` in `workspace` to `value` (its fallback deletes it). */
 	readonly setMark: StoreCall<"setMark">;
-	/** The committed makes whose `made` has not succeeded yet: per thing, how often its hooks failed and the last error. */
+	/**
+	 * The committed makes whose `made` has not succeeded yet: per thing, how often its hooks failed and the last error.
+	 */
 	readonly madePending: Store["madePending"];
 	/** Thing `thing`'s row; `undefined` once it is gone. */
 	thing(thing: ThingId, context: Context): Promise<ThingRow | undefined>;
@@ -233,6 +236,7 @@ function testThings(store: Store, pi: WorkspaceId): TestThings {
 		setDefaultApp: (args, ctx) => store.setDefaultApp(args, ctx),
 		createPerson: (args, ctx) => store.createPerson(args, ctx),
 		renamePerson: (args, ctx) => store.renamePerson(args, ctx),
+		setOwner: (args, ctx) => store.setOwner(args, ctx),
 		makeGroup: (args, ctx) => store.makeGroup(args, ctx),
 		makeWorkspaceGroup: (args, ctx) => store.makeWorkspaceGroup(args, ctx),
 		renameGroup: (args, ctx) => store.renameGroup(args, ctx),

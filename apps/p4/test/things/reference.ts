@@ -47,14 +47,13 @@ type PartyReach = { readonly rung: string; readonly roles: readonly string[] };
 /**
  * The kinds as `makes` reads them, written out by the test (no code of the plugin): each kind's (thing kind's or
  * workspace kind's) make (the rung per party kind and whom it is for; none: only its plugin makes one), whether it gives
- * agents a tick, whether it overrides or is one per place, and a workspace kind's `leaf`.
+ * agents a tick, whether it overrides (one per place), and a workspace kind's `leaf`.
  */
 export type MakeKinds = readonly {
 	readonly name: string;
 	readonly make?: { readonly people: string; readonly agents: string; readonly for: For };
 	readonly agents: boolean;
 	readonly override?: boolean;
-	readonly onePerPlace?: boolean;
 	readonly workspace?: { readonly leaf: boolean };
 }[];
 
@@ -235,11 +234,24 @@ export function answersFrom(
 	caller: Caller,
 ): Record<string, NonNullable<Answer>> {
 	const answers: Record<string, NonNullable<Answer>> = {};
+	// All things in this question are asked on the same path for the same parties. Filter the rows once,
+	// walking the file's arrays from scratch again for the next question.
+	const way = wayUp(all, workspace);
+	if (way === undefined) return answers;
+	const parties = partiesOf(all, caller);
+	const onPath = (row: { workspace: string }) => way.some((w) => w.id === row.workspace);
+	const forCaller = {
+		...all,
+		workspaces: way,
+		places: all.places.filter(onPath),
+		switches: all.switches.filter(onPath),
+		roles: all.roles.filter((row) => row.party === parties.own || parties.groups.includes(row.party)),
+	};
 	for (const { thing } of all.things) {
-		const answer = answerFrom(all, kinds, workspace, thing, caller);
+		const answer = answerFrom(forCaller, kinds, workspace, thing, caller);
 		if (answer !== undefined) answers[thing] = answer;
 	}
-	const own = ownFrom(all, kinds, makeKinds, workspace, caller);
+	const own = ownFrom(forCaller, kinds, makeKinds, workspace, caller);
 	if (own !== undefined) answers[workspace] = own;
 	return answers;
 }
@@ -485,10 +497,7 @@ function makesFrom(
 		.filter((kind) => kind.workspace === undefined || holds)
 		.filter(
 			(kind) =>
-				!(
-					(kind.override === true || kind.onePerPlace === true) &&
-					all.places.some((l) => l.workspace === workspace && l.kind === kind.name)
-				),
+				!(kind.override === true && all.places.some((l) => l.workspace === workspace && l.kind === kind.name)),
 		)
 		.map((kind) => kind.name);
 }

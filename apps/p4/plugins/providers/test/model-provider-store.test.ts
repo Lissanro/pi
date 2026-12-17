@@ -1,10 +1,9 @@
 // The model providers' store: refresh leases, persisted rotation, sign-in selecting a new secret, stale refresh
-// results, cooling, cancellation, interrupted token switches and their recovery on activation, sanitized failures
-// and the serialized credential bound; a login following an environment variable: its key in Secrets as pi-ai's API
-// key and its variable as the row's source (`EnvLogins.variables` answering it), a new key replacing it at the same
-// token and logged by the variable's name only, the same key or another variable's changing nothing, a stored key
-// that can't be read (a restored Pi's) replaced by a new secret, a sign-in again with a typed key ending the
-// following; and rows version 1 wrote read as stored.
+// results, cooling, an OAuth auth refused outside a refresh asking for a sign-in again, cancellation, interrupted token
+// switches and their recovery on activation, sanitized failures and the serialized credential bound; and rows version 1
+// wrote read; version 3's rows that were no login (linked providers, the Radius plugin's credential) dropped, the logins
+// kept with pi's prompt cache settings; version 5's rows read as keys from Secrets for the default route; version 6's
+// logins that followed a variable kept as stored ones, the column gone.
 
 import assert from "node:assert/strict";
 import { chmod, mkdir, mkdtemp, rename } from "node:fs/promises";
@@ -13,6 +12,7 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
+	bool,
 	type Credential,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
@@ -26,7 +26,7 @@ import {
 	type WorkspaceId,
 	withCancel,
 } from "@earendil-works/p4/v1";
-import { flowOf, type LoginSource } from "@earendil-works/p4/v1/auth";
+import { flowOf } from "@earendil-works/p4/v1/auth";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { OneThing, openNodeSqliteDatabase, ThingRecords } from "@earendil-works/p4/v1/server";
 import { CredentialSignIns } from "@earendil-works/p4/v1/server/auth";
@@ -38,10 +38,9 @@ import { RecordWrites, THINGS_STORE } from "../../../test/things/faults.ts";
 import { world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
 import { fileVaultKeyPath, gateKeyRead } from "../../../test/vault-key.ts";
-import { EnvLogins } from "../contract.server.ts";
-import { LoginSourceInfo, ModelProviderInput, ModelProviderV1, ProviderId, ProviderTypeId } from "../contract.ts";
+import { DEFAULT_PROMPT_CACHE, ModelProviderV2, ProviderId, ProviderTypeId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
-import { RowsV1 } from "../model-provider-store.ts";
+import { RowsV1, RowsV3, RowsV4, RowsV5, RowsV6 } from "../model-provider-store.ts";
 import { ModelProviderStore } from "../own.server.ts";
 import { providersPlugin } from "../plugin.ts";
 import { own } from "./own-ids.ts";
@@ -52,21 +51,14 @@ import {
 	providersServer,
 	providersServerIn,
 	storedProvider,
+	testProviderKind,
 } from "./server-world.ts";
 import { workerWorld } from "./worker-world.ts";
 
 /** The secrets plugin's records' owner on the things store: its name. */
 const SECRETS_OWNER = ids.plugin("pi.secrets");
 
-const Kind = providersPlugin
-	.thing("test-oauth", {
-		implements: ModelProviderV1,
-		version: 1,
-		make: { atLeast: "editor", for: "people" },
-		ticks: {},
-		input: ModelProviderInput,
-	})
-	.evolve((e) => e.addState("source", LoginSourceInfo));
+const Kind = testProviderKind("test-oauth");
 
 const EXPIRED = { type: "oauth", access: "old-access", refresh: "faux-refresh-old", expires: 1 } as const;
 const WINNER = "faux-new-sign-in";
@@ -88,10 +80,11 @@ const testType = (provider: Provider) => ({
 function oauthProvider() {
 	const faux = fauxProvider({ provider: "test-oauth", models: [{ id: "small" }, { id: "large" }, { id: "fresh" }] });
 	type Pause = { started: PromiseWithResolvers<string>; release: PromiseWithResolvers<void> };
-	const state: { refreshes: number; fail: boolean; failModelCut: boolean; pause?: Pause } = {
+	const state: { refreshes: number; fail: boolean; failModelCut: boolean; refuseAuth: boolean; pause?: Pause } = {
 		refreshes: 0,
 		fail: false,
 		failModelCut: false,
+		refuseAuth: false,
 	};
 	const provider: Provider = {
 		...faux.provider,
@@ -122,7 +115,11 @@ function oauthProvider() {
 						expires: Date.now() + 3_600_000,
 					};
 				},
-				toAuth: async (credential) => ({ apiKey: credential.access }),
+				toAuth: async (credential) => {
+					// As pi-ai's Radius flow refuses a credential of another gateway, before anything is sent.
+					if (state.refuseAuth) throw new Error(DIAGNOSTIC);
+					return { apiKey: credential.access };
+				},
 			},
 		},
 		filterModels: (models, credential) => {
@@ -161,12 +158,8 @@ afterEach(async () => {
 });
 
 /** Holds a test sign-in for this provider kind, before the case chooses when to adopt it. */
-function holdSignIn(provider: ProviderId, credential: Credential, source?: LoginSource) {
-	return holdProviderSignIn(
-		s.host,
-		{ provider, providerType: TEST_OAUTH, flow: TEST_FLOW, credential, source },
-		context,
-	);
+function holdSignIn(provider: ProviderId, credential: Credential) {
+	return holdProviderSignIn(s.host, { provider, providerType: TEST_OAUTH, flow: TEST_FLOW, credential }, context);
 }
 
 /** The refusal of a model provider that needs a sign-in again. */
@@ -283,7 +276,10 @@ describe("refreshing", () => {
 				method: "api_key",
 				status: "signedIn",
 				models: ["fresh"],
-				source: { kind: "stored" },
+				promptCache: DEFAULT_PROMPT_CACHE,
+				keyFrom: "secret",
+				keyVariables: [],
+				keyCommand: false,
 			});
 			assert.ok(logged.every((line) => !line.includes(EXPIRED.refresh) && !line.includes(WINNER)));
 			const worker = await workerWorld(s.host, workspace, context);
@@ -413,7 +409,11 @@ describe("refreshing", () => {
 			await written.promise;
 			assert.ok(storedProvider(s.w, thing)?.holder);
 			assert.deepEqual((await rowOf(thing))?.models, ["small"]);
-			await s.w.crash(context);
+			// The crash closes the store at once; the rotation's delivery, let go then, finds it closed: the delivery is
+			// lost, and the call ends before the host's close drains it (held, it would wait out the drain's bound).
+			const crashed = s.w.crash(context);
+			deliver.resolve();
+			await crashed;
 			await first;
 			s = await s.restart();
 			store = await s.host.get(ModelProviderStore, {}, context);
@@ -448,6 +448,24 @@ describe("refreshing", () => {
 		mock.method(Date, "now", () => now + 2 * 60_000 + 1);
 		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "access-2");
 		assert.equal((await rowOf(thing))?.status, "signedIn");
+	});
+
+	it("asks for a sign-in again when pi-ai refuses a credential's auth outside a refresh, logging no provider text", async () => {
+		const logged: string[] = [];
+		mock.method(console, "error", (...args: unknown[]) => logged.push(args.map(String).join(" ")));
+		const valid = {
+			type: "oauth",
+			access: "valid-access",
+			refresh: "faux-refresh-valid",
+			expires: 4_000_000_000_000,
+		} as const;
+		await store.create(await holdSignIn(thing, valid), context);
+		test.state.refuseAuth = true;
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain, "refused as needing a sign-in");
+		assert.equal((await rowOf(thing))?.status, "signInAgain");
+		assert.equal(test.state.refreshes, 0, "no refresh");
+		await assert.rejects(store.authorize({ provider: thing }, context), signInAgain, "refused at once meanwhile");
+		assert.ok(logged.length > 0 && logged.every((line) => !line.includes(DIAGNOSTIC)));
 	});
 
 	it("keeps a rotated credential when its model cut fails without exposing provider diagnostics", async () => {
@@ -591,7 +609,7 @@ describe("a new credential", () => {
 		}
 	});
 
-	it("keeps credential and metadata together when two sign-ins finish in the opposite order", async (t) => {
+	it("keeps credential and metadata together when two sign-ins finish in the opposite order: the later refused", async (t) => {
 		await store.create(await holdSignIn(thing, EXPIRED), context);
 		const firstSignIn = await holdSignIn(thing, WINNING_KEY);
 		const secondSignIn = await holdSignIn(thing, { ...EXPIRED, expires: Date.now() + 3_600_000 });
@@ -609,16 +627,21 @@ describe("a new credential", () => {
 			assert.deepEqual((await rowOf(thing))?.models, ["large"]);
 			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, EXPIRED.access);
 			release.resolve();
-			await first;
-			assert.notEqual(tokenOf(thing), second);
-			assert.deepEqual((await rowOf(thing))?.models, ["fresh"]);
-			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, WINNER);
+			// Its key source changed after it read it: a sign-in selects only over the key it saw.
+			await assert.rejects(
+				first,
+				{ code: "pi.providers.changed-meanwhile" },
+				"a sign-in over a key source that changed is refused",
+			);
+			assert.equal(tokenOf(thing), second);
+			assert.deepEqual((await rowOf(thing))?.models, ["large"]);
+			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, EXPIRED.access);
 			const bindings = s.w.rows("secrets").filter((row) => row.thing === thing);
 			assert.equal(bindings.length, 1, "concurrent sign-ins retained a displaced secret");
 			assert.equal(bindings[0]?.token, tokenOf(thing));
 		} finally {
 			release.resolve();
-			await first;
+			await first.catch(() => undefined);
 		}
 	});
 
@@ -863,132 +886,6 @@ describe("a new credential", () => {
 	});
 });
 
-describe("a login following an environment variable", () => {
-	/** The lines the store logged. */
-	let logged: string[];
-	let env: Reference<typeof EnvLogins>;
-
-	beforeEach(async () => {
-		logged = [];
-		mock.method(console, "info", (line: string) => logged.push(line));
-		env = await s.host.get(EnvLogins, {}, context);
-	});
-
-	/** The key Secrets holds for `provider` now. */
-	const keyOf = (provider: ProviderId) =>
-		stored(provider, (value) => (JSON.parse(new TextDecoder().decode(value)) as { key?: string }).key);
-
-	/** Makes `provider` a login following `TEST_KEY`, holding `key`. */
-	const following = async (provider: ProviderId, key = "sk-env-1") =>
-		store.create(
-			await holdSignIn(provider, { type: "api_key", key }, { kind: "env", variable: "TEST_KEY" }),
-			context,
-		);
-
-	it("keeps pi-ai's API key and its variable as the row's source; the variables answer it", async () => {
-		await following(thing);
-		assert.deepEqual(await stored(thing, (value) => JSON.parse(new TextDecoder().decode(value))), {
-			type: "api_key",
-			key: "sk-env-1",
-		});
-		assert.deepEqual((await rowOf(thing))?.source, { kind: "env", variable: "TEST_KEY" });
-		assert.deepEqual(await env.variables({}, context), ["TEST_KEY"]);
-		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-1");
-	});
-
-	it("takes a variable's new key at the same token, logging the variable's name only", async () => {
-		await following(thing);
-		const token = tokenOf(thing);
-		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), true);
-		assert.equal(await keyOf(thing), "sk-env-2");
-		assert.equal(tokenOf(thing), token, "replaced at its token, as a rotation");
-		assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-2");
-		assert.ok(logged.some((line) => line.endsWith("providers: TEST_KEY changed")));
-		assert.equal(logged.join("\n").includes("sk-env"), false, "no key logged");
-	});
-
-	it("changes nothing for the key it holds already, or another variable's", async () => {
-		await following(thing);
-		const token = tokenOf(thing);
-		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-1" }, context), false);
-		assert.equal(await env.keyChanged({ variable: "OTHER_KEY", key: "sk-other" }, context), false);
-		assert.equal(await keyOf(thing), "sk-env-1");
-		assert.equal(tokenOf(thing), token);
-		assert.deepEqual(logged, []);
-	});
-
-	it("follows no more once a sign-in again with a typed key replaces it", async () => {
-		await following(thing);
-		await store.replace(await holdSignIn(thing, { type: "api_key", key: "typed" }), context);
-		assert.deepEqual((await rowOf(thing))?.source, { kind: "stored" });
-		assert.deepEqual(await env.variables({}, context), []);
-		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), false);
-		assert.equal(await keyOf(thing), "typed", "the typed key stays");
-	});
-
-	for (const failure of ["missing ciphertext", "unreadable ciphertext"] as const) {
-		it(`takes the variable's key with a new secret when the stored one is a ${failure} (a restored Pi's)`, async () => {
-			await following(thing);
-			const before = tokenOf(thing);
-			if (failure === "missing ciphertext") {
-				using db = new DatabaseSync(s.w.path);
-				db.prepare(
-					'DELETE FROM "pi.secrets.encrypted-value-store:pi.secrets.encrypted-values" WHERE token = ?',
-				).run(before);
-			} else {
-				corruptCredential(thing, before);
-			}
-			await assert.rejects(store.authorize({ provider: thing }, context), signInAgain);
-			assert.equal((await rowOf(thing))?.status, "signInAgain");
-			assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-1" }, context), true);
-			assert.notEqual(tokenOf(thing), before, "a new secret");
-			assert.equal((await rowOf(thing))?.status, "signedIn", "working again");
-			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "sk-env-1");
-			assert.deepEqual(credentialCounts(thing), ONE_CREDENTIAL);
-			assert.equal(logged.join("\n").includes("sk-env"), false, "no key logged");
-		});
-	}
-
-	it("keeps a sign-in again made while it replaced the key", async (t) => {
-		await following(thing);
-		const again = await holdSignIn(thing, { type: "api_key", key: "typed" });
-		const reached = Promise.withResolvers<void>();
-		const release = Promise.withResolvers<void>();
-		const root = s.host.root.bind(s.host);
-		// The variable's key is compared and about to be written at the row's token when the sign-in again lands.
-		const gate = t.mock.method(s.host, "root", async (...args: Parameters<typeof root>) => {
-			gate.mock.restore();
-			reached.resolve();
-			await release.promise;
-			return root(...args);
-		});
-		const changing = env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context);
-		try {
-			await reached.promise;
-			await store.replace(again, context);
-			const winner = tokenOf(thing);
-			release.resolve();
-			assert.equal(await changing, false, "the variable's key replaced nothing");
-			assert.equal(tokenOf(thing), winner);
-			assert.equal(await keyOf(thing), "typed", "the sign-in again's key stays");
-			assert.deepEqual((await rowOf(thing))?.source, { kind: "stored" });
-			assert.equal((await store.authorize({ provider: thing }, context)).auth.apiKey, "typed");
-		} finally {
-			release.resolve();
-			await changing.catch(() => {});
-		}
-	});
-
-	it("answers each variable once, for every login following it", async () => {
-		const second = await s.thing();
-		await following(thing);
-		await following(second);
-		assert.deepEqual(await env.variables({}, context), ["TEST_KEY"]);
-		assert.equal(await env.keyChanged({ variable: "TEST_KEY", key: "sk-env-2" }, context), true);
-		assert.deepEqual([await keyOf(thing), await keyOf(second)], ["sk-env-2", "sk-env-2"]);
-	});
-});
-
 describe("an old store", () => {
 	/** Version 1's store: an object of the store's own name writing its table at version 1. */
 	const OldStore = providersPlugin.local("model-providers", {
@@ -997,7 +894,7 @@ describe("an old store", () => {
 		members: { put: method(obj({ provider: ProviderId, providerType: ProviderTypeId, token: str() })) },
 	});
 
-	it("reads the rows version 1 wrote with their credential's source as stored", async () => {
+	it("reads the rows version 1 wrote", async () => {
 		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
 		await mkdir(join(root, "data"), { recursive: true });
 		const old = await world(
@@ -1021,7 +918,7 @@ describe("an old store", () => {
 			],
 			{ at: join(root, "data", "store.sqlite") },
 		);
-		const provider = ids.thing("old", ModelProviderV1);
+		const provider = ids.thing("old", ModelProviderV2);
 		await (await old.host.get(OldStore, {}, context)).put(
 			{ provider, providerType: TEST_OAUTH, token: "t" },
 			context,
@@ -1031,8 +928,267 @@ describe("an old store", () => {
 		try {
 			const read = await opened.host.get(ModelProviderStore, {}, context);
 			const row = (await read.rows.one.page({ provider }, 1, context)).items[0];
-			assert.deepEqual(row?.source, { kind: "stored" });
 			assert.equal(row?.method, "api_key");
+			assert.equal(row?.status, "signedIn");
+		} finally {
+			await opened.close();
+		}
+	});
+
+	/** Version 3's store: an object of the store's own name writing its table at version 3. */
+	const OldStoreV3 = providersPlugin.local("model-providers", {
+		version: 8,
+		params: {},
+		members: {
+			put: method(
+				obj({ provider: ProviderId, providerType: ProviderTypeId, token: str(), linked: bool(), signIn: str() }),
+			),
+		},
+	});
+
+	it("drops the rows version 3 kept that were no login: linked providers and the Radius plugin's credential", async () => {
+		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
+		await mkdir(join(root, "data"), { recursive: true });
+		const old = await world(
+			context,
+			[
+				{
+					name: "pi.providers",
+					facet: defineFacet((host) =>
+						host.serve(OldStoreV3, (_params, self) => {
+							const rows = self.table(RowsV3);
+							return {
+								put: (row, ctx) =>
+									self.tx((tx) => {
+										tx.put(rows, {
+											...row,
+											method: "oauth",
+											failedAt: NO_TIME,
+											models: null,
+											holder: "",
+											variable: "",
+										});
+										return null;
+									}, ctx),
+							};
+						}),
+					),
+				},
+			],
+			{ at: join(root, "data", "store.sqlite") },
+		);
+		const login = ids.thing("login", ModelProviderV2);
+		const linked = ids.thing("linked", ModelProviderV2);
+		// The Radius plugin's credential was keyed by the Radius thing's id.
+		const radius = ids.thing("radius-account", ModelProviderV2);
+		const RADIUS = own.providerType("radius");
+		const store = await old.host.get(OldStoreV3, {}, context);
+		await store.put({ provider: login, providerType: TEST_OAUTH, token: "t", linked: false, signIn: "" }, context);
+		await store.put({ provider: linked, providerType: RADIUS, token: "", linked: true, signIn: "" }, context);
+		await store.put({ provider: radius, providerType: RADIUS, token: "r", linked: false, signIn: "s" }, context);
+		await old.stop(context);
+		const opened = await providersServerIn(root);
+		try {
+			const read = await opened.host.get(ModelProviderStore, {}, context);
+			const one = async (provider: ProviderId) => (await read.rows.one.page({ provider }, 1, context)).items[0];
+			assert.deepEqual(await one(login), {
+				provider: login,
+				providerType: TEST_OAUTH,
+				method: "oauth",
+				status: "signedIn",
+				models: null,
+				// Version 4's rows have pi's defaults.
+				promptCache: DEFAULT_PROMPT_CACHE,
+				// Version 5's rows take their key from Secrets, signed in for the default route.
+				keyFrom: "secret",
+				keyVariables: [],
+				keyCommand: false,
+			});
+			assert.equal(storedProvider(opened.w, login)?.token, "t", "a login keeps its credential");
+			assert.equal(await one(linked), undefined, "a linked provider's row goes");
+			assert.equal(await one(radius), undefined, "the Radius plugin's credential goes");
+			assert.equal(storedProvider(opened.w, radius), undefined);
+		} finally {
+			await opened.close();
+		}
+	});
+
+	/** Version 4's store: an object of the store's own name writing its table at version 4. */
+	const OldStoreV4 = providersPlugin.local("model-providers", {
+		version: 9,
+		params: {},
+		members: { put: method(obj({ provider: ProviderId, providerType: ProviderTypeId, token: str() })) },
+	});
+
+	it("gives the rows version 4 wrote pi's prompt cache defaults, and keeps settings changed after across a restart", async () => {
+		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
+		await mkdir(join(root, "data"), { recursive: true });
+		const old = await world(
+			context,
+			[
+				{
+					name: "pi.providers",
+					facet: defineFacet((host) =>
+						host.serve(OldStoreV4, (_params, self) => {
+							const rows = self.table(RowsV4);
+							return {
+								put: (row, ctx) =>
+									self.tx((tx) => {
+										const kept = { method: "api_key", failedAt: NO_TIME, models: null, holder: "" } as const;
+										tx.put(rows, { ...row, ...kept, variable: "FOO" });
+										return null;
+									}, ctx),
+							};
+						}),
+					),
+				},
+			],
+			{ at: join(root, "data", "store.sqlite") },
+		);
+		const provider = ids.thing("old", ModelProviderV2);
+		await (await old.host.get(OldStoreV4, {}, context)).put(
+			{ provider, providerType: own.providerType("anthropic"), token: "t" },
+			context,
+		);
+		await old.stop(context);
+		let opened = await providersServerIn(root);
+		try {
+			const one = async (server: typeof opened) =>
+				(await (await server.host.get(ModelProviderStore, {}, context)).rows.one.page({ provider }, 1, context))
+					.items[0];
+			const row = await one(opened);
+			assert.deepEqual(row?.promptCache, DEFAULT_PROMPT_CACHE);
+			assert.equal(storedProvider(opened.w, provider)?.token, "t", "the login keeps its credential");
+			const store = await opened.host.get(ModelProviderStore, {}, context);
+			await store.setPromptCache({ provider, change: { retention: "long", warm: false } }, context);
+			opened = await opened.restart();
+			assert.deepEqual((await one(opened))?.promptCache, { retention: "long", warm: false });
+		} finally {
+			await opened.close();
+		}
+	});
+
+	/** Version 5's store: an object of the store's own name writing its table at version 5. */
+	const OldStoreV5 = providersPlugin.local("model-providers", {
+		version: 12,
+		params: {},
+		members: { put: method(obj({ provider: ProviderId, providerType: ProviderTypeId, token: str() })) },
+	});
+
+	it("reads the rows version 5 wrote as keys from Secrets for the default route, their settings kept", async () => {
+		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
+		await mkdir(join(root, "data"), { recursive: true });
+		const old = await world(
+			context,
+			[
+				{
+					name: "pi.providers",
+					facet: defineFacet((host) =>
+						host.serve(OldStoreV5, (_params, self) => {
+							const rows = self.table(RowsV5);
+							return {
+								put: (row, ctx) =>
+									self.tx((tx) => {
+										const kept = { method: "api_key", failedAt: NO_TIME, models: null, holder: "" } as const;
+										tx.put(rows, { ...row, ...kept, variable: "FOO", longCache: true, warmCache: false });
+										return null;
+									}, ctx),
+							};
+						}),
+					),
+				},
+			],
+			{ at: join(root, "data", "store.sqlite") },
+		);
+		const provider = ids.thing("old", ModelProviderV2);
+		await (await old.host.get(OldStoreV5, {}, context)).put(
+			{ provider, providerType: own.providerType("anthropic"), token: "t" },
+			context,
+		);
+		await old.stop(context);
+		const opened = await providersServerIn(root);
+		try {
+			const read = await opened.host.get(ModelProviderStore, {}, context);
+			const row = (await read.rows.one.page({ provider }, 1, context)).items[0];
+			assert.deepEqual(row, {
+				provider,
+				providerType: own.providerType("anthropic"),
+				method: "api_key",
+				status: "signedIn",
+				models: null,
+				promptCache: { retention: "long", warm: false },
+				keyFrom: "secret",
+				keyVariables: [],
+				keyCommand: false,
+			});
+			assert.equal(storedProvider(opened.w, provider)?.token, "t", "the login keeps its credential");
+			assert.equal((await read.configs.one.page({ provider }, 1, context)).items.length, 0, "no configuration");
+		} finally {
+			await opened.close();
+		}
+	});
+
+	/** Version 6's store: an object of the store's own name writing its table at version 6. */
+	const OldStoreV6 = providersPlugin.local("model-providers", {
+		version: 13,
+		params: {},
+		members: {
+			put: method(obj({ provider: ProviderId, providerType: ProviderTypeId, token: str(), variable: str() })),
+		},
+	});
+
+	it("drops version 6's variable: a login that followed one keeps its key, used as stored", async () => {
+		const root = await mkdtemp(join(tmpdir(), "p4-providers-old-"));
+		await mkdir(join(root, "data"), { recursive: true });
+		const old = await world(
+			context,
+			[
+				{
+					name: "pi.providers",
+					facet: defineFacet((host) =>
+						host.serve(OldStoreV6, (_params, self) => {
+							const rows = self.table(RowsV6);
+							return {
+								put: (row, ctx) =>
+									self.tx((tx) => {
+										const kept = { method: "api_key", failedAt: NO_TIME, models: null, holder: "" } as const;
+										tx.put(rows, {
+											...row,
+											...kept,
+											longCache: false,
+											warmCache: true,
+											keyFrom: "secret",
+											keyValue: "",
+										});
+										return null;
+									}, ctx),
+							};
+						}),
+					),
+				},
+			],
+			{ at: join(root, "data", "store.sqlite") },
+		);
+		const following = ids.thing("following", ModelProviderV2);
+		const typed = ids.thing("typed", ModelProviderV2);
+		const store = await old.host.get(OldStoreV6, {}, context);
+		const anthropic = own.providerType("anthropic");
+		await store.put({ provider: following, providerType: anthropic, token: "t1", variable: "FOO" }, context);
+		await store.put({ provider: typed, providerType: anthropic, token: "t2", variable: "" }, context);
+		await old.stop(context);
+		const opened = await providersServerIn(root);
+		try {
+			const read = await opened.host.get(ModelProviderStore, {}, context);
+			for (const [provider, token] of [
+				[following, "t1"],
+				[typed, "t2"],
+			] as const) {
+				const row = (await read.rows.one.page({ provider }, 1, context)).items[0];
+				assert.deepEqual([row?.status, row?.keyFrom], ["signedIn", "secret"], "a login from Secrets");
+				const stored = storedProvider(opened.w, provider);
+				assert.equal(stored?.token, token, "the login keeps its credential");
+				assert.equal(stored !== undefined && Object.hasOwn(stored, "variable"), false, "the column is gone");
+			}
 		} finally {
 			await opened.close();
 		}

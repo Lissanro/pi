@@ -1,7 +1,6 @@
-// What a page sends (`pageWorld`'s `recordFrames` and `holds`; p4's own page tests use the rest through
-// `test/page-tools.ts`): every frame the page's links send, recorded from its next document on, read as holds, releases,
-// calls and follows; and a gate that holds frames back, from the first one naming a text, until the test lets them go,
-// so a hold stays loading on the page for as long as a case needs, with no timing of its own.
+// What a page sends (`pageWorld`'s `recordFrames` and `holds`): its links' frames, recorded, and a gate holding them.
+// The gate holds frames back, from the first one naming a text, until the test lets them go, so a hold stays loading on
+// the page for as long as a case needs, with no timing of its own.
 
 import type { Browser } from "./browser.ts";
 
@@ -109,9 +108,10 @@ const FINGERPRINT = 8;
 
 /**
  * One frame read: a release's, a call's and a follow's id; a hold's id, its contract's name and its params as JSON,
- * read field by field (any byte of an id, a version or a fingerprint may look like text).
+ * read field by field (any byte of an id, a version or a fingerprint may look like text). Page stand-ins read their
+ * link's frames with it too (`page/frames.ts`).
  */
-function frameOf(bytes: Uint8Array): SentFrame {
+export function frameOf(bytes: Uint8Array): SentFrame {
 	const kind = (bytes[0] ?? 0) & KIND_BITS;
 	const [id, afterId] = varint(bytes, 1);
 	if (kind === RELEASE) return { kind: "release", id };

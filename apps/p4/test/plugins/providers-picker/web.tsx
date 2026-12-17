@@ -47,10 +47,10 @@ const ROWS = [
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	appView(self, {
-		app: providersPickerPlugin.app("home"),
+		id: providersPickerPlugin.app("home"),
 		title: messages.message("home"),
-		Icon: FolderIcon,
-		View: Pickers,
+		icon: FolderIcon,
+		component: Pickers,
 	});
 });
 
@@ -80,20 +80,22 @@ function Hooks({ workspace, session }: { readonly workspace: WorkspaceId; readon
 	);
 }
 
-/** `useSessionModels(workspace, "new")` as JSON (`undefined` while loading or denied). */
+/** `useSessionModels(workspace, "new")`'s rows as JSON (`undefined` while not ready: loading, denied or failed). */
 function NewRows({ id, workspace }: { readonly id: string; readonly workspace: WorkspaceId }) {
-	const rows = useSessionModels(workspace, "new");
+	const models = useSessionModels(workspace, "new");
 	return (
 		<pre data-rows={id}>
-			{rows === undefined ? "undefined" : JSON.stringify(rows.map(({ models }) => models.map((info) => info.model)))}
+			{models.kind !== "ready"
+				? "undefined"
+				: JSON.stringify(models.rows.map((row) => row.models.map((info) => info.model)))}
 		</pre>
 	);
 }
 
 /** `useSessionModels(session, "own")` as JSON. */
 function SessionRows({ session }: { readonly session: SessionId | undefined }) {
-	const rows = useSessionModels(session, "own");
-	return <pre data-rows="session">{rows === undefined ? "undefined" : JSON.stringify(rows)}</pre>;
+	const models = useSessionModels(session, "own");
+	return <pre data-rows="session">{models.kind !== "ready" ? "undefined" : JSON.stringify(models.rows)}</pre>;
 }
 
 /** The pickers in each state. */

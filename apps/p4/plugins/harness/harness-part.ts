@@ -1,17 +1,9 @@
-// The harness's API for the things a session's agent gets (target §6, `/v1/worker/harness`). Every harness part and
-// every kind's tool builder gets the session's own objects (`SessionObjects`: its `Workspace` and its agent thing, held
-// as the session's worker). Shaping kinds (coding tools, machines, model providers) give a part over the things the
-// agent holds (`thingHarness`, `thing-harness.ts`): called with every held thing of its kind (`HeldThing`), it answers
-// what it gives (`HarnessPart`): tools (`HarnessTool`, made with `defineTool`), prompt sections, Durable hooks, tasks,
-// a one-time effect, how it follows live state, an execution environment, model providers, and when it is complete.
-// Acting kinds (notes, sessions) give tools and the hooks guarding them with `thingTools` / `workspaceTools`
-// (`thing-tools.ts`), never held: their tools open a thing for one call. This file holds the types a part and a tool
-// are made of, and `defineTool` and `answered`; the contract (`contract.worker.ts`) exports them with the rest.
+// The harness's API for the things a session's agent gets (target §6): the types a part and a tool are made of.
+// The contract (`contract.worker.ts`) exports them with the rest.
 
 import type {
 	AnyKind,
 	Context,
-	FolderPath,
 	IdOf,
 	IdOfEither,
 	InterfaceRef,
@@ -19,6 +11,7 @@ import type {
 	KindName,
 	Provider,
 	Reference,
+	Static,
 	ThingId,
 	ThingInterface,
 	Workspace,
@@ -26,7 +19,15 @@ import type {
 } from "@earendil-works/p4/v1";
 import type { AgentKind } from "@earendil-works/p4/v1/sessions";
 import type { Agent, ConversationId, ExecutionEnv, Extension, PromptSection } from "@earendil-works/p4/v1/worker";
-import type { Harness, Submission, SubmissionId, ToolRegistration } from "@earendil-works/pi-durable";
+import type {
+	Harness,
+	Submission,
+	SubmissionId,
+	ToolExecutionApi,
+	ToolExecutionResult,
+	ToolPark,
+	ToolRegistration,
+} from "@earendil-works/pi-durable";
 
 /**
  * Where a thing is in the list its kind's part was given, once that give is installed: the nearest (`"last"`: in
@@ -83,30 +84,76 @@ export type InterfaceHeld<I extends ThingInterface = ThingInterface> = Omit<Held
 	readonly ref: InterfaceRef<I>;
 };
 
-/** Where a conversation works: a machine (its thing's id) and a folder on it. */
-export type HarnessLocation = { readonly machine: ThingId; readonly folder: FolderPath };
+/** Where a conversation works, as the env asked for it names it: a machine (its thing's id) and a full path on it. */
+export type HarnessLocation = { readonly machine: ThingId; readonly folder: string };
 
 /**
  * A tool behind code mode (Durable's, its `deferred` and `callers` the harness's: never offered to the model, callable
- * from scripts). It declares what scripts get back (`structuredOutputSchema`; `str()` for a tool whose answer is text,
- * returned as `structuredOutput` on success only: an error result leaves it out, so the script's call rejects with the
- * result's text), so a script always gets a value, never JSON text to parse. `scope: "main"` keeps it to the session's
- * top-level conversations (also for nested calls).
+ * from scripts). It declares what scripts get back (`structuredOutputSchema`; `str()` for a tool whose answer is text),
+ * and `execute` answers it on every success (`CodeModeReply`: `answered(value)` gives it), so a script always gets a
+ * value, never JSON text to parse. `scope: "main"` keeps it to the session's top-level conversations (also for nested
+ * calls).
  */
 export type CodeModeTool<
 	P extends object = object,
 	D extends JsonValue = JsonValue,
 	C extends JsonValue = JsonValue,
-> = Omit<ToolRegistration<P, D, C>, "deferred" | "callers"> & {
+	S extends object = object,
+> = Omit<ToolRegistration<P, D, C>, "deferred" | "callers" | "execute"> & {
 	readonly scope?: "main";
 	readonly direct?: undefined;
-	readonly structuredOutputSchema: object;
+	readonly structuredOutputSchema: S;
 	/**
 	 * With a namespace of its own (`namespace`, an MCP server's): the thing whose tools it holds, so that thing's row
 	 * names it as where its tools are (`toolsIn` of `pi__things__workspace__things`).
 	 */
 	readonly thing?: ThingId;
+	/** Durable's `execute`, its answer typed by the output schema (`CodeModeReply`). */
+	execute(
+		// Durable's `ToolArgs<P>` (`args` typed by `parameters`), which its root does not export.
+		args: Parameters<ToolRegistration<P, D, C>["execute"]>[0],
+		api: ToolExecutionApi<D, C>,
+		context: Context,
+	): Promise<CodeModeReply<SchemaValue<S>, D, C>>;
 };
+
+/**
+ * What a code-mode tool's `execute` answers, its value `T`: an error result (`isError: true`, its value optional:
+ * Durable checks one it carries against the schema, and the script's call resolves with it), a success with
+ * `structuredOutput` (required: without it the script's call rejects, for a write, after its effect has happened), or a
+ * park (Durable's `ToolPark`). `T` is not checked to be JSON here: a tool given as a `HarnessTool` is.
+ */
+export type CodeModeReply<T, D extends JsonValue = JsonValue, C extends JsonValue = JsonValue> =
+	| (Omit<ToolExecutionResult<D>, "structuredOutput" | "isError"> & {
+			readonly isError: true;
+			readonly structuredOutput?: T;
+	  })
+	// The success after the error result: TypeScript explains a failed match against the last result it tried, so an
+	// answer without its value reads "Property 'structuredOutput' is missing", never a hint to add `isError: true`.
+	| (Omit<ToolExecutionResult<D>, "structuredOutput" | "isError"> & {
+			readonly isError?: false;
+			readonly structuredOutput: T;
+	  })
+	| ToolPark<C>;
+
+/**
+ * The value schema `S` accepts, as JSON: its static type (`AsJson`), or any JSON for a schema without one (an
+ * MCP server's).
+ */
+type SchemaValue<S> = unknown extends Static<S> ? JsonValue : AsJson<Static<S>>;
+
+/**
+ * `T` as JSON, member by member of a union: a scalar (branded ones too: `ThingId`) as it is, an array also a JSON
+ * array, an object type also a JSON object. TypeScript lets a scalar or an array through to an object type whose
+ * fields they have (`{}`, every field optional, `{ length: number }`), and a JSON object is none of them; an array of
+ * `unknown()` is `unknown[]` until it is a JSON array. Only the value's own members: an object type nested in it
+ * stays TypeScript's (`{}` there takes anything but null and undefined).
+ */
+type AsJson<T> = T extends null | boolean | number | string
+	? T
+	: T extends readonly unknown[]
+		? T & JsonValue[]
+		: T & { [key: string]: JsonValue };
 
 /** A tool also offered to the model (Durable's coding tools, a subagent tool); scripts may call it too. */
 export type DirectTool<
@@ -127,18 +174,25 @@ export type HarnessTool<P extends object = object, D extends JsonValue = JsonVal
 export function defineTool<P extends object, D extends JsonValue = JsonValue, C extends JsonValue = JsonValue>(
 	tool: DirectTool<P, D, C>,
 ): DirectTool<P, D, C>;
-/** Durable's `defineTool`, typed: a declaration without `direct` is a `CodeModeTool`, its output schema required. */
-export function defineTool<P extends object, D extends JsonValue = JsonValue, C extends JsonValue = JsonValue>(
-	tool: CodeModeTool<P, D, C>,
-): CodeModeTool<P, D, C>;
+/**
+ * Durable's `defineTool`, typed: a declaration without `direct` is a `CodeModeTool`, its output schema required and its
+ * value (the type `structuredOutputSchema` gives) required on every successful result.
+ */
+export function defineTool<
+	P extends object,
+	S extends object,
+	D extends JsonValue = JsonValue,
+	C extends JsonValue = JsonValue,
+>(tool: CodeModeTool<P, D, C, S>): CodeModeTool<P, D, C, S>;
 export function defineTool(tool: HarnessTool): HarnessTool {
 	return tool;
 }
 
 /**
  * A tool's answer of `value`: its text (the JSON, what the model reads) and its structured output (what scripts get).
+ * `const`, so a literal in it (a tag) keeps its literal type for the output schema's check.
  */
-export function answered<T extends JsonValue>(
+export function answered<const T extends JsonValue>(
 	value: T,
 ): { output: { type: "text"; text: string }[]; structuredOutput: T } {
 	return { output: [{ type: "text", text: JSON.stringify(value) }], structuredOutput: value };
@@ -174,8 +228,8 @@ export type HarnessPart = {
 	 * tools are still coming: marked `pending`, a script may call their tools already, and the call waits for them.
 	 */
 	readonly namespaces?: Extension["namespaces"];
-	/** Prompt sections, rendered at each request. */
-	readonly prompt?: PromptSection | readonly PromptSection[];
+	/** Prompt sections, rendered at each request, in order. */
+	readonly prompt?: readonly PromptSection[];
 	/**
 	 * Durable hooks (`hook(ToolTask, { beforeTool })`, ...), in the kind's extension only while a thing of the kind is
 	 * held: a part called with none installs none (target §12).

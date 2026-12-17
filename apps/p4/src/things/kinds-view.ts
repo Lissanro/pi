@@ -1,16 +1,16 @@
-// Every registered kind's and workspace kind's data for workers and pages (target §3, "Live kind data"):
-// `ThingKindsView`, one object for anyone connected, following the server's `ThingKinds` and `WorkspaceKinds`
-// registries (each kind as its own plugin registered it), a kind's ticks and labels read from the registered contract
-// (`ticksOf`), never from a copy, with the interface it implements. Plain data: no code, no schema.
+// Every registered kind's and workspace kind's data for workers and pages (`ThingKindsView`, target §3).
+// A kind's ticks and labels are read from the registered contract, never from a copy. Plain data: no code, no schema.
 
 import {
 	arr,
 	bool,
+	evolve,
 	KindName,
 	map,
 	nul,
 	num,
 	obj,
+	oneOf,
 	opt,
 	PluginName,
 	PluginPath,
@@ -20,6 +20,8 @@ import {
 	ticksOf,
 	union,
 } from "@earendil-works/p4/v1";
+// The config layers straight from their file: `/v1` re-exports this module, a value read at load needs its source.
+import { ConfigLayer } from "../api/v1/shared/config-layer.ts";
 import type { RegisteredKind } from "./contract.server.ts";
 import { pluginOfName, TickFor } from "./contract.ts";
 import { implementedName, type OwnerHistories } from "./interface.ts";
@@ -52,9 +54,10 @@ export const KindView = obj({
 	make: MakeValue,
 	/** The plugin roles its ticks name, with their labels: what Share's "More roles" shows. */
 	roles: arr(RoleValue),
+	/** Whether a nearer one overrides those above, one per place (otherwise the kind adds up, any number per place). */
 	override: bool(),
-	/** Whether a place holds at most one of it as declared (an `override` kind is one per place whatever this says). */
-	onePerPlace: bool(),
+	/** Whether its things only shape workspaces made below their place (none lives where workspaces aren't held). */
+	appliesOnlyBelow: bool(),
 	/**
 	 * The interface it implements (`""`: none, and for a kind whose implemented version its installed owner declares
 	 * otherwise: it isn't listed as implementing).
@@ -81,10 +84,17 @@ export const WorkspaceKindView = obj({
 /** A workspace kind's data as workers and pages read it (see `WorkspaceKindView`). */
 export type WorkspaceKindView = Static<typeof WorkspaceKindView>;
 
+/** Why the installed device policy refuses making a kind, and the layer that does (`makes.ts` `PolicyRefusal`). */
+export const PolicyRefusalView = obj({
+	key: oneOf("policyInvalid", "policyNoMake", "policyNotListed", "policyLocked"),
+	by: ConfigLayer,
+});
+
 /**
- * Every registered kind's and workspace kind's data, by name, for workers and pages: plain data, for anyone connected.
+ * Every registered kind's and workspace kind's data, by name, for workers and pages: plain data, for anyone connected
+ * (version 1).
  */
-export const ThingKindsView = thingsPlugin.remote("kinds", {
+const ThingKindsViewV1 = thingsPlugin.remote("kinds", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
@@ -100,11 +110,18 @@ export const ThingKindsView = thingsPlugin.remote("kinds", {
 });
 
 /**
+ * Every registered kind's and workspace kind's data (version 2): version 1's, and the kinds the installed device
+ * policy refuses to make, by name, each with why and by which layer (`policies`, target §4 "Policy"): apart from
+ * `kinds`, so a policy change leaves every kind's data as it is.
+ */
+export const ThingKindsView = evolve(ThingKindsViewV1, (e) => e.addState("policies", map(PolicyRefusalView)));
+
+/**
  * `info` as workers and pages read it, with the interfaces' owners `owners` installed now: plain data, made once per
  * registry change.
  */
 export function kindView(info: RegisteredKind, owners: OwnerHistories): KindView {
-	const { name, contract, make, override, onePerPlace } = info;
+	const { name, contract, make, override, appliesOnlyBelow } = info;
 	// The registered kind's own lists (labels' params, gives) handed on, not copied: values handed to
 	// Chord are never changed (its rule); the schema's static type is mutable only because its builders write it.
 	return {
@@ -124,7 +141,7 @@ export function kindView(info: RegisteredKind, owners: OwnerHistories): KindView
 		make: make ?? null,
 		roles: info.roles,
 		override,
-		onePerPlace,
+		appliesOnlyBelow,
 		implements: implementedName(info.interface, owners),
 		// The identities only: the handles stay on the server.
 		served: info.served.map(({ version, fingerprint, implements: face }) => ({

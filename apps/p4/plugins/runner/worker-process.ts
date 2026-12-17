@@ -1,14 +1,14 @@
-// One session worker as a forked process: a process group of its own (killed as one at its end; the tools' processes
-// get groups of their own, which the worker kills itself, with the harness: ERNDL-1265 "p4: harness reimplemented"),
-// its IPC link made at the fork. It ships reloads one after another, knows what the worker runs from what the
-// worker says (`PluginRuntime.runs` with `ready` and each reload's answer), and counts its exit only once its
-// link closed and the commits its calls queued in the server's store settled, so nothing it reported lands after
-// it. A worker whose link is gone, by either side (Chord's `TellingLink` tells which), gets the grace to exit and
-// is killed after it. It decides a rollout as Chord's workers do (`sameStart` before `ready`, `runsAll` after)
-// and keeps no plugin code for it. What its plugins did goes to the base (`ServerRuntime.workerReported`), each report
-// naming this process by its number (the server's clock at its fork): its `ready` report, each reload's, a reload it
-// skips once ready because it runs the set (nothing fails there), and its exit, so the owner's
-// `pi.control.plugins` shows each running worker's failures.
+// One session worker as a forked process, its IPC link made at the fork.
+// Its process group is its own, killed as one at its end; the tools' processes get groups of their own, which the
+// worker kills itself. Its exit counts only once its link closed and the commits its calls queued in the server's store
+// settled, so nothing it reported lands after it. A worker whose link is gone, by either side, gets the grace to exit
+// and is killed after it; a running one's exit then is a lost link (its session may start again), not a crash. The
+// server's close, which ends the start's context before it closes the links, stops every worker, starting or running.
+//
+// It ships reloads one after another, knows what the worker runs from what the worker says, and decides a rollout as
+// Chord's workers do (`sameStart` before `ready`, `runsAll` after), keeping no plugin code for it. Each report to the
+// base names this process by its number (the server's clock at its fork), so the owner's `pi.control.plugins` shows
+// each running worker's failures.
 
 import { type ChildProcess, type ForkOptions, fork, type SpawnOptions } from "node:child_process";
 import { join } from "node:path";
@@ -18,6 +18,7 @@ import {
 	type Context,
 	type IpcPort,
 	ipcLink,
+	type PluginName,
 	type RouteHandle,
 	reportError,
 	type Session,
@@ -48,14 +49,18 @@ import {
  */
 export type RunnerRuntime = Pick<
 	ServerRuntime,
-	"dataDir" | "cacheDir" | "worker" | "workerIdleMs" | "workerScripts" | "workerReported"
+	"dataDir" | "cacheDir" | "worker" | "workerIdleMs" | "workerScripts" | "excluded" | "workerReported"
 > & {
 	readonly store: Pick<ChordStore, "settled">;
 	readonly sessions: Pick<RouteHandle<typeof Session>, "suspend" | "retry" | "recover">;
 };
 
-/** How a worker's exit ended: asked (a stop, or the worker leaving idle), or a crash with its reason. */
-export type Exit = { readonly kind: "clean" } | { readonly kind: "crash"; readonly reason: string };
+/**
+ * How a worker's exit ended: asked (a stop, or the worker leaving idle); a lost link of a running worker, closed by the
+ * server (its heartbeat, a protocol error) or by the worker (its own heartbeat found the server silent), which its
+ * session may recover from; or a crash. Each but a clean exit with its reason.
+ */
+export type Exit = { readonly kind: "clean" } | { readonly kind: "lost" | "crash"; readonly reason: string };
 
 /**
  * What it runs as a rollout decides from it: until `ready` the set it was started with (its digests with their
@@ -92,10 +97,15 @@ export class WorkerProcess {
 	readonly #incarnation: WorkerIncarnation;
 	/** Where its plugins' reports go (`ServerRuntime.workerReported`): its `ready`, each reload, its exit. */
 	readonly #reported: RunnerRuntime["workerReported"];
-	/** The start's context: what the worker reports later is reported in it. */
+	/**
+	 * The start's context (the route's): what the worker reports later is reported in it, and once it ended (the server's
+	 * close) a link the server closes is a stop.
+	 */
 	readonly #context: Context;
 	/** What it runs, as a rollout decides from it. */
 	#runs: WorkerRuns;
+	/** The plugins excluded on purpose it was last told (with its start, then by `excluded`): its reporter's filter. */
+	#excluded: readonly PluginName[];
 	/** Settles once it is ready or exited: the worker takes reloads only after its start. */
 	readonly #started = Promise.withResolvers<void>();
 	/** Its reloads, one after another, the first after its start: only that each ended, never a reload's result. */
@@ -107,8 +117,13 @@ export class WorkerProcess {
 	#exit: Exit | undefined;
 	/** Whether it said it holds its session's lock: a start that times out without it waited for a previous worker. */
 	#locked = false;
-	/** Why its exit is a crash whatever its code: its start timed out, or its link was lost. */
+	/** Why its exit is a crash whatever its code: its start timed out, or its link was lost before it was ready. */
 	#cause: string | undefined;
+	/**
+	 * Its link went away while it ran, no stop asked: by whom, and whether that decides its exit as a lost link (the
+	 * server's close, or the grace running out); after the worker's own close its exit's code decides.
+	 */
+	#lost: { readonly by: "server" | "worker"; decided: boolean } | undefined;
 	readonly #startTimer: ReturnType<typeof setTimeout>;
 	/** The kill after the grace: armed once, by a stop or a link gone, whichever comes first. */
 	#grace: ReturnType<typeof setTimeout> | undefined;
@@ -129,6 +144,7 @@ export class WorkerProcess {
 		this.#reported = runtime.workerReported;
 		this.#context = context;
 		this.#runs = { kind: "starting", start: startSetOf(start.scripts) };
+		this.#excluded = start.excluded;
 		// `fork` hands its options to `spawn`, which takes `windowsHide`; Node's types leave it out of `ForkOptions`.
 		const options: ForkOptions & Pick<SpawnOptions, "windowsHide"> = {
 			execArgv: [...runtime.worker.execArgv],
@@ -212,9 +228,11 @@ export class WorkerProcess {
 	 * exited (a send to a child that is gone settles too); no result when it runs them already. Decided at once when
 	 * nothing is queued: while it starts by the set it was started with (it waits for no `ready`), once ready by what it
 	 * says it runs; else at its turn, by what it runs then. A reload back to what it runs, behind one not answered yet,
-	 * still ships.
+	 * still ships. The plugins `excluded` go first, at once, when they changed since it was last told: its reporter's
+	 * filter needs no reload, and an exclusion of a plugin with no worker facet changes no script.
 	 */
-	reload(scripts: readonly PluginScript[]): Promise<RolloutHost | undefined> {
+	reload(scripts: readonly PluginScript[], excluded: readonly PluginName[]): Promise<RolloutHost | undefined> {
+		this.#tell(excluded);
 		if (this.#queued === 0 && this.#exit === undefined && this.#runsNow(scripts)) {
 			this.#skipped();
 			return Promise.resolve(undefined);
@@ -226,25 +244,48 @@ export class WorkerProcess {
 		return reload;
 	}
 
+	/** Tells it the plugins `excluded` when they differ from what it was last told, unless it exited. */
+	#tell(excluded: readonly PluginName[]): void {
+		const told = this.#excluded;
+		if (excluded.length === told.length && excluded.every((name, i) => name === told[i])) return;
+		this.#excluded = excluded;
+		if (this.#exit === undefined && this.#process.connected)
+			this.#process.send(workerMessage({ kind: "excluded", names: excluded }), () => {});
+	}
+
 	/** How its process's exit with `code` or `signal` counts. */
 	#exitOf(code: number | null, signal: NodeJS.Signals | null): Exit {
 		// Asked to stop (or leaving idle) and gone by itself with 0, or killed after the grace. A non-zero code is its
 		// own close failing: its store may not have settled.
-		if (this.status === "stopping" && (code === 0 || signal !== null)) return { kind: "clean" };
+		if (this.status === "stopping") {
+			if (code === 0 || signal !== null) return { kind: "clean" };
+		} else if (this.status === "running" && (code === 0 || this.#lost?.decided === true)) {
+			// A running worker exits 0 unasked only once its link is gone (its `disconnect`: its own heartbeat closed it),
+			// whether or not its channel's close was handled here before its exit (a stalled server meets both at once). A
+			// non-zero code or a signal before the grace is its own failure.
+			return { kind: "lost", reason: `lost its link (closed by the ${this.#lost?.by ?? "worker"})` };
+		}
 		return { kind: "crash", reason: this.#cause ?? `exited (${signal ?? `code ${code}`})` };
 	}
 
 	/**
-	 * Its link is gone. Closed by the server (the route's heartbeat, a protocol error, the server's close): unless a
-	 * stop was asked, its exit is a crash with that reason. Closed by the worker (it exits, or it dropped its IPC
-	 * channel and lives on): its exit decides. Either way it gets the grace to exit, then its group is killed. Never
-	 * told after its exit: the exit ends the link without telling.
+	 * Its link is gone. The server's close is a stop: the route's context, its start's, ends before the server closes
+	 * the workers' links, so a link the server closes after that end stops it, starting or running (an exit 0 or the
+	 * grace's kill is clean, a non-zero exit its own close failing). Else, unless a stop was asked: a running worker's
+	 * exit is a lost link, decided at once when the server closed it (the route's heartbeat, a protocol error), else by
+	 * its exit (it exits 0 once its own heartbeat closed the link, or it dropped its IPC channel and lives on); a starting
+	 * one's is a crash, its reason the server's closing of the link, else its exit's. Either way it gets the grace to
+	 * exit, then its group is killed. Never told after its exit: the exit ends the link without telling.
 	 */
 	#linkGone(by: "server" | "worker"): void {
-		if (by === "server" && this.status !== "stopping") this.#cause ??= "its link was lost (closed by the server)";
+		if (by === "server" && this.#context.abortSignal?.aborted === true) this.status = "stopping";
+		else if (this.status === "running") this.#lost = { by, decided: by === "server" };
+		else if (by === "server" && this.status === "starting")
+			this.#cause ??= "its link was lost (closed by the server)";
 		this.#grace ??= setTimeout(() => {
 			// Read when the grace ends: a stop asked after the close is that stop.
-			if (this.status !== "stopping")
+			if (this.#lost !== undefined) this.#lost.decided = true;
+			else if (this.status !== "stopping")
 				this.#cause ??= `its link closed and it did not exit within ${GRACE_MS / 1000} s`;
 			this.#kill();
 		}, GRACE_MS);
@@ -306,13 +347,15 @@ export class WorkerProcess {
 			case "ending":
 				return { kind: "stopped", host };
 			case "exited":
-				return this.#exit?.kind === "crash"
-					? {
+				// A lost link interrupted it, as a crash does: its session's next worker runs the new set, but this rollout
+				// did not reach it.
+				return this.#exit === undefined || this.#exit.kind === "clean"
+					? { kind: "stopped", host }
+					: {
 							kind: "failed",
 							host,
 							error: new ChordError({ code: "unavailable", message: `runner: ${this.#exit.reason}` }),
-						}
-					: { kind: "stopped", host };
+						};
 		}
 	}
 

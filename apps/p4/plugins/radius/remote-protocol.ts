@@ -1,12 +1,9 @@
-// Radius's relay protocol as this Pi's host link speaks it (`pi-server.host.v5`, Radius's gateway
-// `servers/protocol.ts`): the relay's control messages, which are JSON text (wire input, checked here), the host's,
-// which the relay checks as strictly (one it refuses ends the whole host socket, so `controlText` measures each before
-// it goes), and the data frames behind an 18-byte envelope (version 2, the frame's type, the channel's UUID). A v5 host
-// carries HTTP channels on the host socket with credit flow control, and opens one socket of its own per WebSocket
-// channel (`CHANNEL_SUBPROTOCOL`).
+// Radius's relay protocol as the host link speaks it (`pi-server.host.v5`, Radius's gateway `servers/protocol.ts`).
+// The relay's control messages are wire input, checked here. The relay checks the host's as strictly: one it refuses
+// ends the whole host socket, so `controlText` measures each before it goes.
 
 import { arr, checkValue, int, lit, obj, oneOf, opt, type Static, str, union } from "@earendil-works/p4/v1";
-import { open } from "./oauth.ts";
+import { open } from "./radius-api.ts";
 
 /**
  * The host subprotocol this Pi offers, the only one: the relay picks the newest a host offers, Radius is a service
@@ -74,6 +71,7 @@ const RelayMessage = union([
 			type: lit("connection_open"),
 			connection_id: str({ pattern: CHANNEL_ID }),
 			kind: oneOf("ws", "http", "stream"),
+			channel_ticket: opt(str({ max: 256 })),
 			principal: opt(RelayPrincipal),
 			public_origin: opt(str()),
 			request: opt(RequestHead),
@@ -121,8 +119,9 @@ export function parseRelayMessage(
 	let value: unknown;
 	try {
 		value = JSON.parse(text);
-	} catch (error) {
-		return { kind: "invalid", reason: String(error) };
+	} catch {
+		// A JSON error can quote the input, including a channel ticket, in the server's log.
+		return { kind: "invalid", reason: "invalid relay JSON" };
 	}
 	const reason = checkValue(RelayMessage, value);
 	// Checked just above.

@@ -23,15 +23,17 @@ import {
 import type { Context } from "@earendil-works/chord/context";
 import { createHttp, type HttpError } from "@earendil-works/chord/http";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
-import { BACKGROUND_CONTEXT, type FollowAttach, type P4Principal, Server, Session } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT, type P4Principal, Server, Session } from "@earendil-works/p4/v1";
 import type { ServerRuntime } from "@earendil-works/p4/v1/server";
 import { callerKey } from "@earendil-works/p4/v1/server";
 import { builtInPlugin, ids, pluginFacet } from "@earendil-works/p4/v1/testing";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { SERVER, workerPrincipal } from "../src/app.ts";
+import { openConfig } from "../src/config/config-reader.ts";
+import { configPlaces, NO_ADMIN } from "../src/config/places.ts";
 import { CurrentWorkers } from "../src/current-workers.ts";
-import { inOneDirectory } from "../src/files.ts";
+import { inOneDirectory, serverLog } from "../src/files.ts";
 import { idlePluginsView } from "../src/idle-plugins-view.ts";
 import { PluginFailures } from "../src/plugin-failures.ts";
 import { admitRoute, serverCoreFacet, usedRunner } from "../src/server.ts";
@@ -92,8 +94,6 @@ export type Topology = {
 	readonly closed: readonly string[];
 	/** The Chord incarnation of session `session`'s current worker as the server records it (`ServerRuntime`'s). */
 	currentWorker(session: string): string | undefined;
-	/** Follows whether session `session` has a current worker (`ServerRuntime.followWorker`). */
-	followWorker(session: string): FollowAttach<boolean>;
 	/** The sum of the server's metric `name` so far (`chord.query.runs`, `chord.query.probes`, ...). */
 	count(name: string): number;
 	/** A client host connected to the server as `principal`, loaded with no plugins. */
@@ -166,10 +166,13 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 	const failures = new PluginFailures();
 	const used = usedRunner(server, context);
 	const dirs = inOneDirectory(dataDir);
+	const { reader } = await openConfig(await configPlaces(dirs.config, NO_ADMIN), context);
 	const runtime: ServerRuntime = {
+		config: reader,
 		dataDir,
 		stateDir: dirs.state,
 		cacheDir: dirs.cache,
+		modelCatalogOrigin: null,
 		// No environments plugin here: nothing reads it.
 		home: ids.folder(join(root, "home")),
 		machine: { user: userInfo().username, hostname: hostname() },
@@ -179,17 +182,20 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 		worker: { entry: "", execArgv: [] },
 		workerIdleMs: idleMs,
 		workerScripts: async () => [],
+		excluded: () => [],
 		listening: () => undefined,
 		apply: () => Promise.reject(new Error("topology: no apply")),
 		// No apply and no runner here: its workers are hosts, which report nothing.
 		plugins: idlePluginsView(failures),
 		workerReported: (session, report) => failures.worker(session, report),
 		currentWorker: (session) => current.of(session),
-		followWorker: (session) => current.follow(session),
 		runner: (ctx) => used.now(ctx),
 		supervised: false,
 		stop: () => {},
 		restart: () => {},
+		startCheck: () => Promise.reject(new Error("topology: no restart")),
+		failedStarts: [],
+		log: serverLog(dirs.state),
 		// No listener: no link to close.
 		closeLinks: () => {},
 	};
@@ -208,7 +214,6 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 		errors,
 		closed,
 		currentWorker: (session) => current.of(ids.session(session)),
-		followWorker: (session) => current.follow(ids.session(session)),
 		count: (name) =>
 			telemetry
 				.getMetrics()
@@ -244,6 +249,7 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 			}
 			await http.close(context);
 			await server.close(context);
+			reader.close();
 			await store.close(context);
 			await rm(root, { recursive: true, force: true });
 		},

@@ -1,26 +1,72 @@
-// The providers plugin's contract for server code (`@earendil-works/p4/v1/server/providers`): pi-ai's providers
-// the built-in kinds sign in with (`ModelProviderTypes`), where a model provider kind defines its models
-// (`ModelDefinitions`), whether a list offers a model (`listOffers`), and logins following variables (`EnvLogins`).
-// The model providers' store, one provider's account models and the computation of which model providers reach some
-// agents are the plugin's own (`own.server.ts`).
+// The providers plugin's contract for server code (`@earendil-works/p4/v1/server/providers`).
+// A pi-ai credential a plugin stores in Secrets is refreshed under its row's lease, as the built-in kinds keep theirs.
 
-import {
-	arr,
-	bool,
-	type Ctx,
-	type JsonValue,
-	type KindName,
-	method,
-	obj,
-	type P4Principal,
-	type Provider,
-	str,
-	type TableItem,
+import type {
+	Api,
+	Context,
+	Ctx,
+	EpochMs,
+	Host,
+	JsonValue,
+	KindName,
+	Model,
+	P4Principal,
+	Provider,
+	Reference,
+	TableItem,
+	ThingId,
 } from "@earendil-works/p4/v1";
-import type { ModelId, ProviderId, ProviderTypeId } from "./contract.ts";
+import type { Secrets } from "@earendil-works/p4/v1/server/secrets";
+import type { ModelId, ProviderId, ProviderTypeId, SignInMethod, TypedModelInfo } from "./contract.ts";
 import { providersPlugin } from "./plugin.ts";
+import type { CredentialChange } from "./stored-credential.ts";
 
+export { AccountCatalog, usableModels } from "./catalog-models.ts";
+export { CheckSchedule } from "./check-schedule.ts";
+export { piAiFlow } from "./credential-flows.ts";
 export { listOffers } from "./list-offers.ts";
+export { modelDefinition, modelInfo, typedModelInfo } from "./model-definitions.ts";
+export { ModelRows, modelRows } from "./model-rows.ts";
+export { setPromptCache } from "./prompt-cache.ts";
+export { authorizeStored, CredentialChange, redactedAnswer, settleStored } from "./stored-credential.ts";
+
+/**
+ * A pi-ai credential stored in Secrets under thing `thing` at `token`, as the owner's row selecting it has it: how it
+ * signs in, when it last needed a sign-in (0: it works), and which server host holds its refresh lease (`""`: none).
+ */
+export type StoredCredential = {
+	readonly thing: ThingId;
+	readonly token: string;
+	readonly method: SignInMethod;
+	readonly failedAt: EpochMs;
+	readonly holder: string;
+};
+
+/**
+ * What `authorizeStored` needs of a stored credential's owner: its Secrets, the server's host (whose incarnation holds
+ * a refresh lease, and through which writes that outlive the owner's object go), one transactional step on its row and
+ * the models its account's cut is made from; the rules on the row (a change counts only while it selects the token)
+ * are `authorizeStored`'s and `settleStored`'s.
+ */
+export type CredentialRow = {
+	readonly secrets: Reference<typeof Secrets>;
+	readonly host: Host<P4Principal>;
+	/**
+	 * In one transaction: `decide` gets the row (`undefined`: none) and answers what to write on it (`change`, none:
+	 * nothing) and what to answer.
+	 */
+	step<T>(
+		decide: (row: StoredCredential | undefined) => { readonly change?: CredentialChange; readonly answer: T },
+		context: Context,
+	): Promise<T>;
+	/** `settleStored` through the owner's current object, under no caller's context: for a refresh that outlived it. */
+	settleLater(token: string, change: CredentialChange): Promise<boolean>;
+	/**
+	 * The models a rotated credential's account is cut from (its provider's live catalog now): read only when its
+	 * provider cuts (`filterModels`).
+	 */
+	models(ctx: Ctx<P4Principal>): Promise<readonly Model<Api>[]>;
+};
 
 /**
  * A pi-ai provider the built-in kinds sign in, refresh and list models with: its id (`providerType`), its name, and
@@ -48,29 +94,16 @@ export const ModelProviderTypes = providersPlugin.registry<
 export type ModelDefinitionSource = {
 	readonly kind: KindName;
 	definition(provider: ProviderId, model: ModelId, ctx: Ctx<P4Principal>): Promise<JsonValue | undefined>;
+	/**
+	 * Thing `provider`'s image and classifier models now, each one `definition` answers (none: a kind without any). An id
+	 * a chat model of the thing has is never one of them: definitions are looked up by id.
+	 */
+	typed?(provider: ProviderId, ctx: Ctx<P4Principal>): Promise<readonly TypedModelInfo[]>;
 };
 
 /** The model definitions by kind name: one entry per kind; the first by plugin name wins, a duplicate is reported. */
+// 2: `typed`, a kind's image and classifier models.
 export const ModelDefinitions = providersPlugin.registry<
 	readonly ModelDefinitionSource[],
 	ReadonlyMap<KindName, TableItem<ModelDefinitionSource>>
->("model-definitions", { version: 1 });
-
-/**
- * The model providers whose key follows an environment variable (their source, `LoginSource`), for the server code
- * that follows those variables (the login import, which makes such logins). `variables`: the variables they follow.
- * `keyChanged`: variable `variable` now holds `key`, and every login following it that holds another key takes it, at
- * its credential's place as a rotation does, so a sign-in again meanwhile keeps its own; whether one did. Keys are
- * compared on the server only and never logged. `notFollowed`: the variables whose changes are not picked up now, all
- * of them (until the server starts again; kept in memory only): their logins keep their last key, and their `source`
- * says so (`followed` false). Server code only.
- */
-export const EnvLogins = providersPlugin.local("env-logins", {
-	version: 1,
-	params: {},
-	members: {
-		variables: method(obj({}), arr(str())),
-		keyChanged: method(obj({ variable: str(), key: str({ min: 1 }) }), bool()),
-		notFollowed: method(obj({ variables: arr(str()) })),
-	},
-});
+>("model-definitions", { version: 2 });

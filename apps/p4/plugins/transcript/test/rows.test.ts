@@ -9,7 +9,10 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
+import { ids } from "@earendil-works/p4/v1/testing";
 import type { EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
+import type { NestedCall } from "../contract.web.ts";
+import { Layout } from "../list/layout.ts";
 import { RowCache } from "../row-cache.ts";
 import {
 	afterKey,
@@ -18,7 +21,10 @@ import {
 	committedRows,
 	goingIndex,
 	goingRow,
+	type ResultPlacement,
 	type Row,
+	scrollAnchor,
+	scrollAnchorAlias,
 	type TailRow,
 	tailRows,
 } from "../rows.ts";
@@ -71,11 +77,55 @@ function fixture(): TranscriptItem[] {
 const NONE: ReadonlySet<string> = new Set();
 
 /** No call makes a result for the reader. */
-const NO_RESULTS = () => false as const;
+const NO_RESULTS: ResultPlacement = { of: () => false, nested: () => [] };
 
 const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 
 describe("committed rows", () => {
+	it("keeps a committed answer's scroll anchor when an older answer has the same timestamp", () => {
+		const answer = (text: string) =>
+			entry("pi.assistant", {
+				role: "assistant",
+				timestamp: 700,
+				stopReason: "stop",
+				content: [{ type: "text", text }],
+			});
+		const older = answer("Older answer");
+		const held = answer("Already visible answer");
+		assert.ok(held.kind === "entry");
+		const rows = new RowCache<Row>();
+		const calls = new CallCache();
+		const layout = (items: TranscriptItem[]) => {
+			const drawn = committedRows(items, rows, calls, NONE, NO_RESULTS, 1);
+			return new Layout(
+				drawn.map(scrollAnchor),
+				new Map(),
+				() => 10,
+				(index) => scrollAnchorAlias(drawn[index]!),
+			);
+		};
+		const id = `entry:${held.entry.id}`;
+		const streaming: TailRow = { kind: "streaming", key: answerKey({ timestamp: 700 }), alone: undefined };
+		const saved = scrollAnchor(streaming);
+		const afterCommit = layout([held]);
+		assert.ok(afterCommit.indexOf(id) !== undefined);
+		assert.equal(afterCommit.indexOf(saved), afterCommit.indexOf(id), "the streaming anchor names the committed row");
+		const afterPaging = layout([older, held]);
+		assert.ok(afterPaging.indexOf(id) !== undefined, "the committed anchor still resolves after paging");
+		assert.equal(afterPaging.indexOf(saved), undefined, "a shared timestamp cannot select either committed answer");
+	});
+
+	it("shows the exact answer's text when it would be grouped under Steps", () => {
+		const note = assistant([{ type: "text", text: "Looking." }, call("seek")], "toolUse");
+		assert.ok(note.kind === "entry");
+		const items = [user("Check this"), note, result("seek"), assistant([{ type: "text", text: "Done." }])];
+		const usual = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1);
+		assert.ok(!usual.some((row) => row.kind === "answer" && row.entry.id === note.entry.id));
+		const revealed = committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 1, note.entry.id);
+		assert.ok(revealed.some((row) => row.kind === "answer" && row.entry.id === note.entry.id));
+		assert.ok(revealed.some((row) => row.kind === "activity" && row.steps.some((step) => step.kind === "call")));
+	});
+
 	it("draws an input entry as a user row, as Durable's own pi.user", () => {
 		id = 0;
 		const author = { kind: "person", person: "p1", name: "Ann" };
@@ -191,7 +241,7 @@ describe("standalone tools' calls", () => {
 		});
 	const listed = (n: number, name: string) => ({ id: n, name, args: "{}", status: "ok" });
 
-	it("puts a settled script's calls of one right after the script, ending its activity, each with its turn", () => {
+	it("puts a settled script's calls of one right after the script, ending its activity", () => {
 		id = 0;
 		const items: TranscriptItem[] = [
 			input(anna),
@@ -207,7 +257,7 @@ describe("standalone tools' calls", () => {
 			["edge", "e:1", "act:e:1", "n:s1/c2", "act:n:s1/c2"],
 		);
 		const nested = rows[3] as Extract<Row, { kind: "nested" }>;
-		assert.deepEqual([nested.call.toolCall, nested.toolCall, nested.call.turn], ["s1", "s1/c2", anna]);
+		assert.deepEqual([nested.call.toolCall, nested.toolCall], ["s1", "s1/c2"]);
 		// Without the tool standalone: one activity, as before.
 		assert.deepEqual(kinds(committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2)), [
 			"edge",
@@ -229,35 +279,6 @@ describe("standalone tools' calls", () => {
 			committedRows(items, new RowCache(), new CallCache(), SHOWN, NO_RESULTS, 2).map((row) => row.key),
 			["edge", "e:1", "act:e:1", "c:o1", "act:c:o1"],
 		);
-	});
-
-	it("knows a turn's author only from an input after a turn's end, never above the loaded entries or a gap", () => {
-		id = 0;
-		const bob = { kind: "person", person: "p2", name: "Bob" };
-		const turnOf = (items: TranscriptItem[]) =>
-			committedRows(items, new RowCache(), new CallCache(), NONE, NO_RESULTS, 2)
-				.flatMap((row) => (row.kind === "activity" ? row.steps : []))
-				.flatMap((step) => (step.kind === "call" ? [(step.call.turn as { name?: string } | undefined)?.name] : []));
-		// A steer by Bob within Anna's turn keeps Anna's; after the answer, Bob's own turn.
-		assert.deepEqual(
-			turnOf([
-				input(anna),
-				assistant([call("c1")], "toolUse"),
-				result("c1"),
-				input(bob),
-				assistant([call("c2")], "toolUse"),
-				result("c2"),
-				assistant([{ type: "text", text: "done" }]),
-				input(bob),
-				assistant([call("c3")], "toolUse"),
-				result("c3"),
-			]),
-			["Anna", "Anna", "Bob"],
-		);
-		// Entries above to load: the first input may be a steer, so unknown until a turn ends.
-		assert.deepEqual(turnOf([{ kind: "earlier" }, input(bob), assistant([call("c4")], "toolUse"), result("c4")]), [
-			undefined,
-		]);
 	});
 
 	it("shows a running script's calls of one in the live tail, keyed as their settled rows", () => {
@@ -322,6 +343,24 @@ describe("the live tail", () => {
 		);
 	});
 
+	it("keeps every other queued row's object when one is taken back", () => {
+		const queued = Array.from({ length: 20 }, (_, id) => ({ id, mode: "followUp" as const }));
+		const first = tailRows(slices(undefined, { busy: false, queued }), new Set(), ASKED, NONE, 2, []);
+		const next = tailRows(
+			slices(undefined, { busy: false, queued: queued.slice(0, -1) }),
+			new Set(),
+			ASKED,
+			NONE,
+			2,
+			first,
+		);
+		assert.equal(next.length, 19);
+		assert.ok(
+			next.every((row, at) => row === first[at]),
+			"each row the same object: its memo row renders not",
+		);
+	});
+
 	it("stands for the run with a line keyed as its activity will be, until a committed activity does", () => {
 		const line = afterKey("act", ASKED.key);
 		assert.deepEqual(
@@ -344,7 +383,7 @@ describe("the live tail", () => {
 		const key = answerKey({ timestamp: 5 });
 		const tail = (text: string, previous: readonly TailRow[] = []) =>
 			tailRows(slices(streaming([{ type: "text", text }])), new Set(), ASKED, NONE, 2, previous);
-		for (const held of ["```", "```ty", "```typescript", "| a | b |"])
+		for (const held of ["```", "```ty", "```typescript", "| a | b |", "<details>", "<table><tr><td>", "<!-- a note"])
 			assert.deepEqual(keys(tail(held)), [line], `held back: ${JSON.stringify(held)}`);
 		assert.deepEqual(keys(tail("```ts\nconst a = 1;")), [key], "a line of code");
 		const drawn = tail("Here");
@@ -422,10 +461,23 @@ describe("an answer's thinking", () => {
 	});
 });
 
+/** A settled script's call `toolCall` of `write`, as `resultPlacement` builds it. */
+const written = (toolCall: string): NestedCall => ({
+	name: "write",
+	args: { kind: "cut", text: "{…" },
+	status: "done",
+	session: ids.session("s"),
+	toolCall,
+	depth: 1,
+	subject: { path: "a.txt" },
+});
+
 describe("results for the reader", () => {
 	/** `c1`'s result shows after the turn's answer, `c3`'s in place: the rest none. */
-	const placed = (call: { readonly toolCall: string }) =>
-		call.toolCall === "c1" ? ("after" as const) : call.toolCall === "c3" ? ("inline" as const) : false;
+	const placed: ResultPlacement = {
+		of: (call) => (call.toolCall === "c1" ? "after" : call.toolCall === "c3" ? "inline" : false),
+		nested: () => [],
+	};
 
 	it("puts a result placed after its turn's answer below that answer, keyed after it", () => {
 		id = 0;
@@ -441,9 +493,70 @@ describe("results for the reader", () => {
 		const results = rows.at(-1) as Extract<Row, { kind: "results" }>;
 		assert.deepEqual([results.key, results.placed], [`r:${rows.at(-2)!.key}`, "after"]);
 		assert.deepEqual(
-			results.calls.map((each) => each.toolCall),
+			results.results.map((each) => each.call.toolCall),
 			["c1"],
 		);
+	});
+
+	it("puts a settled script's calls' results after the answer at the script's place, in its calls' order", () => {
+		id = 0;
+		const items = [
+			user("go"),
+			assistant([call("c1"), call("s1", "codemode")], "toolUse"),
+			result("c1"),
+			result("s1"),
+			assistant([call("c4")], "toolUse"),
+			result("c4"),
+			assistant([{ type: "text", text: "Done." }]),
+		];
+		const scripted = (listed: readonly string[]): ResultPlacement => ({
+			of: (each) => (each.toolCall === "c1" || each.toolCall === "c4" ? "after" : false),
+			nested: (each) => (each.name === "codemode" ? listed.map((at) => written(`${each.toolCall}/${at}`)) : []),
+		});
+		const cache = new RowCache<Row>();
+		const calls = new CallCache();
+		const rows = committedRows(items, cache, calls, NONE, scripted(["c1", "c2"]), 2);
+		const results = rows.at(-1) as Extract<Row, { kind: "results" }>;
+		assert.deepEqual(
+			results.results.map((each) =>
+				each.kind === "call" ? each.call.toolCall : `${each.nested.toolCall} ${each.nested.name}`,
+			),
+			["c1", "s1/c1 write", "s1/c2 write", "c4"],
+			"a script's calls at its place, in order",
+		);
+		assert.equal(committedRows(items, cache, calls, NONE, scripted(["c1", "c2"]), 2).at(-1), results, "kept");
+		const other = committedRows(items, cache, calls, NONE, scripted(["c1", "c3"]), 2).at(-1);
+		assert.notEqual(other, results, "another script's call: another row");
+	});
+
+	it("puts a script's calls' results after the answer also when the script runs in place of a run's steps (detail 4)", () => {
+		id = 0;
+		const items = [
+			user("go"),
+			assistant([call("s1", "codemode")], "toolUse"),
+			result("s1"),
+			assistant([{ type: "text", text: "Done." }]),
+		];
+		const placement: ResultPlacement = {
+			of: () => false,
+			nested: (each) => (each.name === "codemode" ? [written("s1/c1")] : []),
+		};
+		const rows = committedRows(items, new RowCache(), new CallCache(), NONE, placement, 4);
+		assert.deepEqual(kinds(rows), ["edge", "user", "step", "answer", "results"]);
+	});
+
+	it("asks no script's calls of a call known only by its result", () => {
+		id = 0;
+		const asked: string[] = [];
+		const placement: ResultPlacement = {
+			of: () => false,
+			nested: (each) => {
+				asked.push(each.toolCall);
+				return [];
+			},
+		};
+		committedRows([result("s0"), user("go")], new RowCache(), new CallCache(), NONE, placement, 2);
+		assert.deepEqual(asked, []);
 	});
 
 	it("waits for the turn's end: nothing while the turn goes on", () => {
@@ -509,8 +622,10 @@ describe("detail levels", () => {
 			assistant([{ type: "text", text: "Done." }]),
 		];
 	}
-	const placed = (call: { readonly toolCall: string }) =>
-		call.toolCall === "c1" ? ("after" as const) : call.toolCall === "c3" ? ("inline" as const) : false;
+	const placed: ResultPlacement = {
+		of: (call) => (call.toolCall === "c1" ? "after" : call.toolCall === "c3" ? "inline" : false),
+		nested: () => [],
+	};
 	const stepKinds = (row: Row | undefined) =>
 		row?.kind === "activity" ? row.steps.map((step) => step.kind) : undefined;
 
@@ -520,7 +635,7 @@ describe("detail levels", () => {
 		assert.deepEqual(stepKinds(rows[2]), ["note", "call", "thought", "call"]);
 		const results = rows.at(-1) as Extract<Row, { kind: "results" }>;
 		assert.deepEqual(
-			results.calls.map((each) => each.toolCall),
+			results.results.map((each) => each.call.toolCall),
 			["c1", "c3"],
 		);
 	});

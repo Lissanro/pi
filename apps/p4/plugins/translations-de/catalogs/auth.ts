@@ -21,6 +21,11 @@ export const catalog = {
 		otherWay: "Auf andere Weise anmelden",
 		cancel: "Abbrechen",
 		noSignIn: "Bei diesem Anbieter kannst du dich hier nicht anmelden.",
+		signIn: "Anmelden",
+		doesntWork: "Klappt nicht?",
+		pasteEndedOn: "Füge die Adresse ein, auf der du gelandet bist",
+		pasteReturn: (address: string) =>
+			`Nach der Anmeldung zeigt dein Browser eine Seite, die nicht lädt (${address}). Kopiere die Adresse dieser Seite und füge sie hier ein.`,
 		chooseMethod: "Wie möchtest du dich anmelden?",
 		withBrowser: "Mit dem Browser anmelden",
 		pasteCode: "Stattdessen einen Code einfügen",
@@ -35,8 +40,6 @@ export const catalog = {
 		enablingAccess: (provider: string) => `API-Zugang bei ${provider} wird freigeschaltet…`,
 		failed: "Anmelden ist fehlgeschlagen.",
 		failedTo: (provider: string) => `Anmelden bei ${provider} ist fehlgeschlagen.`,
-		failedWith: (why: string) => why,
-		failedPiAi: (why: string) => why,
 		olderCode:
 			"Dieser Code stammt von einem früheren Versuch, dich anzumelden. Versuche es erneut und füge dann den neuen Code ein.",
 		olderAddress:
@@ -58,7 +61,6 @@ export const catalog = {
 		declined: (provider: string) => `Anmelden bei ${provider} wurde abgelehnt. Melde dich erneut an.`,
 		cancelled: "Anmelden wurde abgebrochen.",
 		slowAnswer: (provider: string) => `${provider} hat zu lange nicht geantwortet. Melde dich erneut an.`,
-		noReturn: (provider: string) => `Pi hat von ${provider} nichts zurückbekommen. Melde dich erneut an.`,
 		noCodeSignIn: (provider: string) =>
 			`Bei ${provider} kannst du dich hier nicht mit einem Code anmelden. Melde dich stattdessen mit dem Browser an.`,
 		noApiKey: (provider: string) =>

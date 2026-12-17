@@ -2,8 +2,8 @@
 // decision 172): a thing held by a person or an agent has exactly what their role's ticks give, Chord's closure included
 // (Moderate's `notes`); a changed role rebuilds that caller's object once and its reference rebinds on the same hold,
 // nobody else's; a denial carries its message; the server is granted every tick while the thing exists, and denied once
-// it is gone; a thing of another kind is denied; `name` is on every reference, and a rename re-admits each holder once,
-// a call running on it rejected `unavailable` (pinned, ERNDL-1182); holding 40 things in one workspace attaches once
+// it is gone; a thing of another kind is denied; `name` is on every reference, read live (never admitted): a rename
+// re-admits nobody, keeps each holder's object and its list rows, and a call running on it answers; holding 40 things in one workspace attaches once
 // and runs no live query; a role row asks only its party's views, recomputing nothing available; a kind's plugin
 // reloaded at a next version keeps a renamed tick's reach and admits the new contract; a kind's plugin removed leaves
 // its things answered by its recorded ticks at version 0; reloads of the things plugin and of a kind's plugin while
@@ -20,11 +20,11 @@ import {
 	BACKGROUND_CONTEXT as context,
 	createHost,
 	defineFacet,
-	isChordError,
 	memoryLinkPair,
 	method,
 	type P4Principal,
 	type Party,
+	PI_WORKSPACE,
 	plugin,
 	type Reference,
 	type Role,
@@ -35,6 +35,7 @@ import {
 } from "@earendil-works/p4/v1";
 import { Gives, thingServer } from "@earendil-works/p4/v1/server";
 import { ids, within } from "@earendil-works/p4/v1/testing";
+import { ThingCalls } from "../../src/things/calls.ts";
 import { type AccessHandle, AccessHandles, ThingsStore } from "../../src/things/contract.server.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
@@ -237,8 +238,95 @@ describe("a thing held by a person or an agent", () => {
 	});
 });
 
+describe("calls after a thing went (target §22)", () => {
+	it("a reference held across the removal starts no call: its handler never runs, for the server, a person, an agent", async () => {
+		const ada = await person("Ada");
+		await put(pi, { kind: "person", person: ada.person });
+		await put(pi, { kind: "agent", session: ids.session("s1") });
+		const thing = await board(pi, "Sketch");
+		const calls = (await w.host.registry(ThingCalls, context)).value;
+		const watch = calls.watch(thing);
+		try {
+			const server = await w.host.get(Board.contract, { workspace: pi, thing }, context);
+			const read = server.doRead!;
+			await store.remove({ workspace: pi, thing }, context);
+			await until(
+				server.state,
+				(state) => state.kind === "failed" && state.cause.kind === "denied",
+				within("denied once gone", context),
+			);
+			const before = watch.mark().starts;
+			await assert.rejects(read(context));
+			for (const principal of [ada, { kind: "worker", session: ids.session("s1") } as const]) {
+				await assert.rejects(as(principal, (ctx) => ctx.get(Board.contract, { workspace: pi, thing })));
+			}
+			assert.equal(watch.mark().starts, before);
+			server.release();
+		} finally {
+			watch.release();
+		}
+	});
+
+	it("a server reference held in a workspace that went is denied, though its thing lives on elsewhere", async () => {
+		const team = await plain(pi, "Team");
+		const thing = await board(pi, "Shared");
+		const held = await w.host.get(Board.contract, { workspace: team, thing }, context);
+		const read = held.doRead!;
+		assert.equal(await read(context), "server");
+		await store.removeWorkspace({ workspace: team }, context);
+		await until(
+			held.state,
+			(state) => state.kind === "failed" && state.cause.kind === "denied",
+			within("denied once its workspace is gone", context),
+		);
+		await assert.rejects(read(context), "no call writes for a workspace that went");
+		// The thing lives on: held where it lives, it is let in.
+		const here = await w.host.get(Board.contract, { workspace: pi, thing }, context);
+		assert.equal(await here.doRead!(context), "server");
+		here.release();
+		held.release();
+	});
+
+	it("an archive denies the server the things in it, held there or at Pi, already or anew; a restore lets them in", async () => {
+		const team = await plain(pi, "Team");
+		const thing = await board(team, "Archived");
+		const here = await w.host.get(Board.contract, { workspace: team, thing }, context);
+		const atPi = await w.host.get(Board.contract, { workspace: pi, thing }, context);
+		assert.equal(await atPi.doRead!(context), "server");
+		await store.setArchived({ parent: pi, workspace: team, archived: true }, context);
+		for (const held of [here, atPi]) {
+			await until(
+				held.state,
+				(state) => state.kind === "failed" && state.cause.kind === "denied",
+				within("denied once archived", context),
+			);
+		}
+		// An archived thing has no live row: `gone`, which binds server code like any block.
+		await assert.rejects(w.host.get(Board.contract, { workspace: team, thing }, context), { code: "forbidden" });
+		await assert.rejects(w.host.get(Board.contract, { workspace: pi, thing }, context), { code: "forbidden" });
+		await store.setArchived({ parent: pi, workspace: team, archived: false }, context);
+		await until(atPi.state, (state) => state.kind === "live", within("let in once restored", context));
+		assert.equal(await atPi.doRead!(context), "server");
+		here.release();
+		atPi.release();
+	});
+
+	it("a server reference held through Pi's alias (`PI_WORKSPACE`) is let in: Pi is never removed", async () => {
+		const thing = await board(pi, "Shared");
+		const read = await w.host.get(Board.contract, { workspace: PI_WORKSPACE, thing }, context).then(
+			async (held) => {
+				const answer = await held.doRead!(context);
+				held.release();
+				return answer;
+			},
+			() => "denied",
+		);
+		assert.equal(read, "server", "a reference held at Pi's alias is admitted");
+	});
+});
+
 describe("a thing's name", () => {
-	it("is on every reference from the answer; a rename re-admits each holder once and nobody else", async () => {
+	it("is on every reference from the answer; a rename re-admits nobody: each holder's object stays", async () => {
 		const [ada, kim] = [await person("Ada"), await person("Kim")];
 		await put(pi, { kind: "person", person: ada.person });
 		await put(pi, { kind: "person", person: kim.person });
@@ -253,16 +341,15 @@ describe("a thing's name", () => {
 				await store.rename({ thing, name: "Plan B" }, context);
 				await until(mine.name, (name) => name === "Plan B", within("Ada's new name", ctx));
 				await until(hers.name, (name) => name === "Plan B", within("Kim's new name", kctx));
-				// Each holder of the renamed thing built once more; the other thing's holder not.
-				assert.equal(BUILDS.length - builds, 2);
+				// The name is no part of the admission: nobody's object is built again.
+				assert.equal(BUILDS.length - builds, 0);
 				assert.equal(log.name.value, "Log");
 			});
 		});
 	});
 
-	it("a rename while a call runs rejects the call `unavailable` (today's behaviour)", async () => {
-		// Pinned as Chord behaves today: a new decision seals the attempt, and calls running on it are rejected
-		// `unavailable` (design §6); ERNDL-1182 (a regrant lets calls under way finish) would let it finish.
+	it("a rename while a call runs lets the call answer", async () => {
+		// A rename changes no decision (the name is read live), so the attempt the call runs on stays.
 		const ada = await person("Ada");
 		await put(pi, { kind: "person", person: ada.person });
 		const thing = await board(pi, "Plan");
@@ -274,10 +361,9 @@ describe("a thing's name", () => {
 				const ref = await ctx.get(Board.contract, { workspace: pi, thing });
 				const call = ref.doWrite!(ctx);
 				await store.rename({ thing, name: "Plan B" }, context);
-				await assert.rejects(call, (error: unknown) => isChordError(error) && error.code === "unavailable");
-				// The old attempt's call still runs on the server until it answers; then the next attempt binds.
-				held.resolve();
 				await until(ref.name, (name) => name === "Plan B", within("the new name", ctx));
+				held.resolve();
+				await call;
 			});
 		} finally {
 			held.resolve();

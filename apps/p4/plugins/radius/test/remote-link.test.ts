@@ -6,23 +6,29 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { ORGANIZATION } from "../../../test/radius-stand-in.ts";
+import { onlyBuiltIns } from "../../../test/support.ts";
 import { heartbeat } from "../remote-link.ts";
 import { controlText } from "../remote-protocol.ts";
 import { OWNER } from "./fake-relay.ts";
-import { ORGANIZATION } from "./oauth-stand-in.ts";
+import { RADIUS_BUILT_INS } from "./radius-world.ts";
 import { type RemoteWorld, remoteWorld } from "./remote-world.ts";
 
 let w: RemoteWorld;
 
-beforeEach(async () => {
-	w = await remoteWorld();
-});
-
-afterEach(() => w?.close());
+/** Each case turns the registration on; the heartbeat calculation needs neither server nor relay. */
+function eachCase(): void {
+	beforeEach(async () => {
+		w = await remoteWorld({ leaveOut: onlyBuiltIns(...RADIUS_BUILT_INS) });
+	});
+	afterEach(() => w?.close());
+}
 
 describe("whose channels", () => {
+	eachCase();
+
 	it("refuses no principal, another, a guest, a stream and a Pi client's with 1008", async () => {
-		await w.connected();
+		await w.online();
 		const opens: Readonly<Record<string, unknown>>[] = [
 			{ principal: undefined },
 			{ principal: { kind: "user", id: "principal-2", organization_id: ORGANIZATION, email: "b@example.com" } },
@@ -51,14 +57,17 @@ describe("whose channels", () => {
 });
 
 describe("holding the server", () => {
-	it("waits without replace=1 after another host replaced it, and replaces again once it is the host", async () => {
-		await w.connected();
+	eachCase();
+
+	// The link waits out RETRY_MIN_MS (1 s), twice that after the refusal, then 1 s after the drop.
+	it("waits without replace=1 after another host replaced it, and replaces again once it is the host (slow)", async () => {
+		await w.online();
 		const from = w.relay.attempts.length;
 		w.relay.replaced();
 		const waiting = await w.relay.attempt(from);
 		assert.equal(waiting.url.searchParams.get("replace"), null, "no replace=1 once replaced");
 		assert.equal(waiting.refused, 409);
-		await w.linkUntil((link) => link.status === "retrying" && link.problem.message.key === "remoteTaken", "taken");
+		await w.statusUntil((now) => now.status === "offline" && now.problem.message.key === "remoteTaken", "taken");
 		w.relay.occupied = false;
 		const taken = await w.relay.attempt(from + 1);
 		assert.equal(taken.url.searchParams.get("replace"), null);
@@ -70,30 +79,25 @@ describe("holding the server", () => {
 		await w.relay.connected();
 	});
 
-	it("says why Radius refused the handshake, and waits out a 429's Retry-After", async () => {
+	// Real 1 s and 2 s retries. The 429 must hold it longer than the 4 s backoff that would follow.
+	it("says why Radius refused the handshake, and waits out a 429's Retry-After (slow)", async () => {
 		const refusals: [number, string][] = [
-			[401, "signInRefused"],
+			[401, "sessionEnded"],
 			[403, "remoteNotEnabled"],
 		];
 		await w.setRemote(true);
 		for (const [status, key] of refusals) {
 			w.relay.refusing = { status };
-			await w.linkUntil(
-				(link) => link.status === "retrying" && link.problem.message.key === key,
-				`${status}: ${key}`,
-			);
+			await w.statusUntil((now) => now.status === "offline" && now.problem.message.key === key, `${status}: ${key}`);
 		}
 		w.relay.refusing = { status: 429, retryAfter: "5" };
 		const limited = await w.relay.attempt(w.relay.attempts.length);
-		await w.linkUntil(
-			(link) => link.status === "retrying" && link.problem.message.key === "remoteRateLimited",
-			"429",
-		);
+		await w.statusUntil((now) => now.status === "offline" && now.problem.message.key === "remoteRateLimited", "429");
 		w.relay.refusing = undefined;
 		const after = await w.relay.attempt(w.relay.attempts.indexOf(limited) + 1);
 		// A lower bound only: the wait began once the refusal was read.
 		assert.ok(after.at - limited.at >= 4_900, `waited ${after.at - limited.at} ms`);
-		await w.linkUntil((link) => link.status === "connected", "connected");
+		await w.statusUntil((now) => now.status === "online", "online");
 	});
 });
 

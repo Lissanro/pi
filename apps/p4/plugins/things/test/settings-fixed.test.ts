@@ -1,8 +1,11 @@
 // A fixed thing's Settings (made in its workspace's own commit; target §8 "Things a workspace is made with") in a
-// browser, on the real store, at both widths, light and dark: its face with Rename and no Move or Delete though linked
-// only there, the line saying why right under its head (no Manage heading) worded by its workspace kind (or the things layer's), shown only once that kind is
-// known; its row's sheet on the workspace's face saying the same, with no Move or Delete. Skipped without
-// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// browser, on the real store (its face and its row's sheet at both widths on page stand-ins,
+// `settings-fixed.stand-ins.test.tsx`, ERNDL-1768): its face with Rename and no Move or Delete though linked
+// only there, the line saying why right under its head (no Manage heading) worded by its workspace kind (or the things
+// layer's), shown only once that kind is known; its row's sheet on the workspace's face saying the same, with no Move
+// or Delete. One nobody is let in on (Global's Subagents, an agents' tick alone): its row opens its face too, with its
+// head and the 🔒 line alone, and has no ⋯ (its sheet would hold no action). Skipped without `P4_BROWSER_TESTS=1` and
+// `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -18,7 +21,11 @@ const BY = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 const THINGS_PROBE = ["test/plugins/things-probe"];
 
 describe("a fixed thing's Settings", { skip: BROWSER_SKIP }, () => {
-	for (const { viewport, colorScheme } of LOOKS) {
+	// One run, the desktop's in light: the line never showing the generic words first (every value its marker took). The
+	// face, its line and its row's sheet at both widths are on page stand-ins (`settings-fixed.stand-ins.test.tsx`).
+	for (const { viewport, colorScheme } of LOOKS.filter(
+		(look) => !look.viewport.phone && look.colorScheme === "light",
+	)) {
 		const look = `${viewport.phone ? "phone" : "desktop"}, ${colorScheme}`;
 		it(`has Rename and no Move or Delete, its line worded by its workspace kind, its row's sheet saying it (${look})`, async () => {
 			const w = await pageWorld({ plugins: [...THINGS_PROBE, "test/plugins/fixed-probe"], viewport, colorScheme });
@@ -56,10 +63,10 @@ describe("a fixed thing's Settings", { skip: BROWSER_SKIP }, () => {
 				);
 				assert.doesNotMatch(await w.page.browser.text("[data-things-thing-settings]"), /Manage/);
 				await w.page.browser.screenshot(join(SHOTS, `settings-fixed-${look.replace(", ", "-")}.png`));
-				// Its row's sheet on the workspace's face: no Move or Delete, the same line saying why.
+				// Its row's sheet (its ⋯'s) on the workspace's face: no Move or Delete, the same line saying why.
 				await w.probe("settings", { w: crew.workspace });
 				const sheet = `[data-things-thing-sheet="${crew.badge}"]`;
-				await press(w, `${FACE} [data-things-row="${crew.badge}"]`);
+				await press(w, `${FACE} [data-things-row-more="${crew.badge}"]`);
 				await w.page.browser.settled(sheet);
 				await w.shows(`${sheet} [data-things-row-rename="${crew.badge}"]`);
 				for (const absent of ["[data-things-row-move]", "[data-things-row-delete]"])
@@ -69,6 +76,38 @@ describe("a fixed thing's Settings", { skip: BROWSER_SKIP }, () => {
 				const bare = await made(ids.kind("p4-test-fixed-probe.bare"), "Bare");
 				await w.probe("settings-thing", { w: bare.workspace, t: bare.badge });
 				await lineReads("Part of this workspace: it can't be removed or moved.");
+				assert.deepEqual(w.page.browser.errors, []);
+				assert.deepEqual(w.page.server.errors, []);
+			} finally {
+				await w.close();
+			}
+		});
+	}
+
+	for (const { viewport, colorScheme } of LOOKS) {
+		const look = `${viewport.phone ? "phone" : "desktop"}, ${colorScheme}`;
+		it(`one nobody is let in on (Global's Subagents): its row opens its face, the head and the 🔒 line alone; no ⋯ (${look})`, async () => {
+			const w = await pageWorld({ as: "owner", plugins: THINGS_PROBE, viewport, colorScheme });
+			try {
+				// The subagent tools: seeded in Pi, fixed, only an agents' tick, so no person is let in.
+				const tools = await w.store(
+					async (store, ctx) =>
+						(await store.placesIn(w.pi, ctx)).find(({ kind }) => kind === "pi.subagents.tools")!.thing,
+				);
+				const row = `${FACE} [data-things-row="${tools}"]`;
+				await w.probe("settings", { w: w.pi });
+				await w.shows(row);
+				// Its sheet would hold no action for the owner (no Open, no Rename, fixed): no ⋯.
+				assert.ok(await w.gone(`[data-things-row-more="${tools}"]`), "no ⋯ over an empty sheet");
+				await press(w, row);
+				await w.page.browser.wait(`location.pathname.endsWith(${JSON.stringify(`/t/${tools}/settings`)})`);
+				// Its face: the head (its name, where it lives) and the 🔒 line; no part, Share or Manage.
+				await w.probe("settings-thing", { w: w.pi, t: tools });
+				await w.shows("[data-things-thing-settings]:not([data-drawing]) [data-things-fixed-line]");
+				assert.equal(await w.page.browser.text("[data-things-head] [data-things-name]"), "Subagents");
+				for (const absent of ["[data-things-share]", "[data-things-manage]", "[data-things-rename-open]"])
+					assert.ok(await w.gone(absent), absent);
+				await w.page.browser.screenshot(join(SHOTS, `settings-not-let-in-${look.replace(", ", "-")}.png`));
 				assert.deepEqual(w.page.browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);
 			} finally {

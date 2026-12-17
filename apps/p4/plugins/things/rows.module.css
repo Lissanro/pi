@@ -144,7 +144,7 @@ a.row:hover {
 	white-space: nowrap;
 }
 
-/* A label with its muted line under it (a switch row's `description`). */
+/* A label with its muted line under it (a row's `description`). */
 .labelLines {
 	display: flex;
 	flex-direction: column;
@@ -196,6 +196,11 @@ a.row:hover {
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
+}
+
+.row:not(button, a) :is(.value, .text) {
+	-webkit-user-select: text;
+	user-select: text;
 }
 
 /* A text row's text: muted, up to two lines (all of them with `whole`, below). */

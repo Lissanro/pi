@@ -20,6 +20,11 @@ const SILENCE_LIMIT_MS = 30_000;
 /** How long starting the daemon and its `hello` may take. */
 const START_TIMEOUT_MS = 60_000;
 /**
+ * How long a closed connection's daemon has on Windows to end what its commands started and exit before it is
+ * terminated. Elsewhere `kill` sends `SIGTERM`, on which the daemon does the same; Windows has no such signal.
+ */
+const STOP_GRACE_MS = 2000;
+/**
  * How long an aborted request waits for the daemon's answer to its cancel before it settles as aborted on its own. A live
  * daemon answers within a round trip, with its own result (an `exec`'s spill file); a connection that died unnoticed (a
  * rebooting host) would otherwise hold the request until the keepalive gives up.
@@ -61,6 +66,8 @@ export interface RemoteInfo {
 	/** Windows: per-drive working directories (`C:` → `C:\\work`) of the `=C:` variables. */
 	driveCwds: Record<string, string>;
 	pid: number;
+	/** The daemon binary's full path, which starts its other modes (`openHttp`); absent from older daemons. */
+	exe?: string;
 	/** Operations added to protocol 1 that this daemon supports, such as `listFiles`; absent from older daemons. */
 	features?: string[];
 }
@@ -94,8 +101,8 @@ export interface Transport {
 	/** Bytes to the daemon: frames, as on its stdin. */
 	write(data: Uint8Array): void;
 	/**
-	 * Ends the stream; the daemon then kills everything it started for it, as on stdin EOF. A promise resolves once the
-	 * stream is gone (a daemon's process exited, say): `Connection.close` waits for it.
+	 * Ends the stream, as on stdin EOF. Kept terminals detach; other programs stop. A promise resolves once the stream
+	 * is gone (a daemon's process exited, say): `Connection.close` waits for it.
 	 */
 	close(): void | Promise<void>;
 }
@@ -309,8 +316,8 @@ export class Connection {
 	}
 
 	/**
-	 * Stop the daemon; it kills everything it started. Resolves once a start in flight stopped (`command`'s and
-	 * `transport`'s signal) and every transport the connection opened is gone, as far as it tells (`Transport.close`).
+	 * Stop the daemon. Kept terminals detach; use `closeTerminal` to end them. Resolves once a start in flight stopped
+	 * (`command`'s and `transport`'s signal) and every transport is gone, as far as it tells (`Transport.close`).
 	 */
 	async close(): Promise<void> {
 		this.#closed = true;
@@ -581,8 +588,14 @@ function spawnTransport(
 	return {
 		write: (data) => child.stdin.write(data),
 		close: () => {
+			// The end of its input stops the daemon as `SIGTERM` does.
 			child.stdin.end();
-			child.kill();
+			if (process.platform === "win32") {
+				const stop = setTimeout(() => child.kill(), STOP_GRACE_MS);
+				void exited.then(() => clearTimeout(stop));
+			} else {
+				child.kill();
+			}
 			return exited;
 		},
 	};
