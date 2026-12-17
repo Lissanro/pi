@@ -210,7 +210,9 @@ export async function catchOAuthRedirectInApp<T>(
 		cancel: () => {
 			if (!claimed) cancelled.resolve(undefined);
 		},
-		close: () => stop.abort(),
+		close: async () => {
+			stop.abort();
+		},
 	};
 }
 
