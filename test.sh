@@ -171,7 +171,12 @@ echo "Running tests without API keys in isolated home: $test_root/home"
 
 # Arguments replace the command run in the isolated environment
 # (CI runs one suite: scripts/test-suite.sh <suite>).
-[[ $# -gt 0 ]] || set -- npm test
+if [[ $# -gt 0 ]]; then
+	custom_command=1
+else
+	custom_command=0
+	set -- npm test
+fi
 
 # Run the suite, capturing every package's vitest summary so we can aggregate a
 # final total. The pipe exit status is taken from the test command (via PIPESTATUS),
@@ -187,8 +192,9 @@ set -e
 #   Test Files  241 passed | 11 skipped (252)
 #       Tests  2025 passed | 143 skipped (2168)
 # We sum the passed/failed/skipped numbers across all packages for a single total.
-awk '
+awk -v custom="$custom_command" '
 /^[[:space:]]+Tests[[:space:]]/ {
+	matched++
 	line = $0
 	# Normalize the count labels so we can total them regardless of order.
 	passed = 0; failed = 0; skipped = 0
@@ -203,6 +209,18 @@ awk '
 	TP += passed; TF += failed; TS += skipped
 }
 END {
+	if (matched == 0) {
+		# A missing vitest summary is never a zero count: the default run must end
+		# with its own summary line, and its absence means the run was interrupted,
+		# crashed, or otherwise never reached the end. Say so instead of printing
+		# a plausible-looking 0/0/0.
+		if (custom) {
+			printf "\n=== TOTAL: no vitest summary in the output (a custom command ran; its own exit status is the verdict) ===\n"
+			exit 0
+		}
+		printf "\n=== TOTAL: no vitest summary found - the suite ended before printing one (interrupted or crashed run?) ===\n" > "/dev/stderr"
+		exit 2
+	}
 	printf "\n=== TOTAL: %d passed, %d failed, %d skipped ===\n", TP, TF, TS
 	if (TF > 0) exit 1
 }
