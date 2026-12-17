@@ -276,6 +276,12 @@ const modelDefinitionSchemas = {
 };
 
 export type ModelsJsonModel = Static<typeof ModelDefinitionSchema>;
+export type ModelsJsonChatModel = Static<typeof ChatModelDefinitionSchema>;
+
+/** Whether a models entry is a chat entry: only chat entries carry the chat-specific fields. */
+export function isChatModelEntry(entry: ModelsJsonModel): entry is ModelsJsonChatModel {
+	return (entry.type ?? "chat") === "chat";
+}
 export type ModelsJsonModelOverride = Static<typeof ModelOverrideSchema>;
 export type ModelsJsonImageModelOverride = Static<typeof ImageModelOverrideSchema>;
 export type ModelsJsonClassifierModelOverride = Static<typeof ClassifierModelOverrideSchema>;
@@ -370,6 +376,7 @@ function validateTextReplacementUniqueness(providers: Record<string, ModelsJsonP
 	for (const [providerId, provider] of Object.entries(providers)) {
 		errors.push(...textReplacementErrors(providerId, "textReplacements", provider.textReplacements));
 		for (const model of provider.models ?? []) {
+			if (!isChatModelEntry(model)) continue;
 			errors.push(
 				...textReplacementErrors(
 					providerId,

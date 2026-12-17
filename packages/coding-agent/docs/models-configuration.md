@@ -67,7 +67,6 @@ The provider `api` applies to chat models. Image and decision models set `api` t
 | `modelSection` | `false \| string` |  | Template for the system prompt's model section: false omits the section; a string replaces the default text with {model} (the identity the provider reports as resident, else the declared name), {name} (the declared name), {id}, and {provider} substituted. The template is frozen with a session's prompt; the substituted values follow the model the next request goes to. Default: a neutral line naming the model. |
 | `samplingParams` | object |  | Fields merged into every request body. Applies only to OpenAI-compatible APIs. |
 | `samplingParamsByThinkingLevel` | object |  | samplingParams per thinking level, merged over samplingParams. |
-| `headers` | object |  | Request headers. Values resolve like apiKey. |
 | `textReplacements` | `object[]` |  | Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules. |
 | `textReplacements[].from` | string |  | Required. Literal text to hide from the model. |
 | `textReplacements[].to` | string |  | Required. Safe placeholder sent to the model instead. |

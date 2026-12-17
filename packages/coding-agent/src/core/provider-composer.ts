@@ -32,13 +32,15 @@ import {
 import { getApiProvider, getClassifierApiProvider, getImagesApiProvider } from "@earendil-works/pi-ai/compat";
 import { classifierErrorResult, imageErrorResult } from "@earendil-works/pi-ai/utils/model-operations";
 import { catalogIdMatches, probeModelCatalog } from "./model-catalog.ts";
-import type {
-	ModelConfig,
-	ModelsJsonClassifierModelOverride,
-	ModelsJsonImageModelOverride,
-	ModelsJsonModel,
-	ModelsJsonModelOverride,
-	ModelsJsonProvider,
+import {
+	isChatModelEntry,
+	type ModelConfig,
+	type ModelsJsonChatModel,
+	type ModelsJsonClassifierModelOverride,
+	type ModelsJsonImageModelOverride,
+	type ModelsJsonModel,
+	type ModelsJsonModelOverride,
+	type ModelsJsonProvider,
 } from "./model-config.ts";
 import {
 	clearConfigValueCache,
@@ -745,7 +747,8 @@ function resolveTextReplacements(
 ): readonly TextReplacement[] | undefined {
 	return (
 		config?.modelOverrides?.[model.id]?.textReplacements ??
-		config?.models?.find((entry) => entry.id === model.id)?.textReplacements ??
+		config?.models?.find((entry): entry is ModelsJsonChatModel => entry.id === model.id && isChatModelEntry(entry))
+			?.textReplacements ??
 		config?.textReplacements
 	);
 }
@@ -754,7 +757,8 @@ function resolveTextReplacements(
 function resolveVerifyModel(model: Model<Api>, config: ModelsJsonProvider | undefined): string | undefined {
 	return (
 		config?.modelOverrides?.[model.id]?.verifyModel ??
-		config?.models?.find((entry) => entry.id === model.id)?.verifyModel
+		config?.models?.find((entry): entry is ModelsJsonChatModel => entry.id === model.id && isChatModelEntry(entry))
+			?.verifyModel
 	);
 }
 
@@ -863,7 +867,7 @@ export function composeModelProvider(
 				let response: AsyncIterable<AssistantMessageEvent>;
 				if (extension?.streamSimple && model.api === extension.api) {
 					response = extension.streamSimple(model, requestContext, guarded as SimpleStreamOptions);
-				} else if (base && supportsBaseApi(model)) {
+				} else if (base && baseImplements(model)) {
 					response = simple
 						? base.streamSimple(model, requestContext, guarded as SimpleStreamOptions)
 						: base.stream(model, requestContext, guarded);

@@ -50,6 +50,29 @@
               },
               "description": "Request headers. Values resolve like apiKey."
             },
+            "textReplacements": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "from",
+                  "to"
+                ],
+                "properties": {
+                  "from": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Literal text to hide from the model."
+                  },
+                  "to": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Safe placeholder sent to the model instead."
+                  }
+                }
+              },
+              "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
+            },
             "compat": {
               "$ref": "#/$defs/ProviderCompat",
               "description": "Provider and model compatibility overrides."
@@ -147,6 +170,24 @@
                         "default": 16384,
                         "description": "Maximum output tokens."
                       },
+                      "verifyModel": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification."
+                      },
+                      "modelSection": {
+                        "anyOf": [
+                          {
+                            "type": "boolean",
+                            "const": false
+                          },
+                          {
+                            "type": "string",
+                            "minLength": 1
+                          }
+                        ],
+                        "description": "Template for the system prompt's model section: false omits the section; a string replaces the default text with {model} (the identity the provider reports as resident, else the declared name), {name} (the declared name), {id}, and {provider} substituted. The template is frozen with a session's prompt; the substituted values follow the model the next request goes to. Default: a neutral line naming the model."
+                      },
                       "samplingParams": {
                         "type": "object",
                         "patternProperties": {
@@ -201,6 +242,29 @@
                           }
                         },
                         "description": "samplingParams per thinking level, merged over samplingParams."
+                      },
+                      "textReplacements": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "required": [
+                            "from",
+                            "to"
+                          ],
+                          "properties": {
+                            "from": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Literal text to hide from the model."
+                            },
+                            "to": {
+                              "type": "string",
+                              "minLength": 1,
+                              "description": "Safe placeholder sent to the model instead."
+                            }
+                          }
+                        },
+                        "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
                       },
                       "compat": {
                         "$ref": "#/$defs/ProviderCompat",
@@ -496,6 +560,24 @@
                       "exclusiveMinimum": 0,
                       "description": "Maximum output tokens."
                     },
+                    "verifyModel": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "llama.cpp requirement: the server's resident (loaded) model must match this id (exact or substring, case-insensitive) before requests are sent, and the model reported inside the response stream must keep matching while the response is produced; a mid-stream mismatch aborts the response without retries. Absent disables verification."
+                    },
+                    "modelSection": {
+                      "anyOf": [
+                        {
+                          "type": "boolean",
+                          "const": false
+                        },
+                        {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      ],
+                      "description": "Template for the system prompt's model section: false omits the section; a string replaces the default text with {model} (the identity the provider reports as resident, else the declared name), {name} (the declared name), {id}, and {provider} substituted. The template is frozen with a session's prompt; the substituted values follow the model the next request goes to. Default: a neutral line naming the model."
+                    },
                     "samplingParams": {
                       "type": "object",
                       "patternProperties": {
@@ -559,6 +641,29 @@
                         }
                       },
                       "description": "Request headers. Values resolve like apiKey."
+                    },
+                    "textReplacements": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "from",
+                          "to"
+                        ],
+                        "properties": {
+                          "from": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Literal text to hide from the model."
+                          },
+                          "to": {
+                            "type": "string",
+                            "minLength": 1,
+                            "description": "Safe placeholder sent to the model instead."
+                          }
+                        }
+                      },
+                      "description": "Literal prompt replacements. The model sees each placeholder instead of the original text; streamed text and tool arguments are restored before display or execution. Rules on a model override provider rules, and modelOverrides replace the model's rules. An empty array disables inherited rules."
                     },
                     "compat": {
                       "$ref": "#/$defs/ProviderCompat",
@@ -969,6 +1074,11 @@
           "type": "boolean",
           "description": "Whether the provider supports stream_options.include_usage for token usage in streaming responses.",
           "default": true
+        },
+        "supportsPrefillContinuation": {
+          "type": "boolean",
+          "description": "Whether the endpoint supports llama-server return_prefill with byte-identical reasoning, text, and tool-call echo. Enables continuation of interrupted assistant messages; without it /continue refuses an interrupted response (regenerate with /swipe) instead of requiring the endpoint to echo partial output.",
+          "default": false
         },
         "supportsFinishReason": {
           "type": "boolean",

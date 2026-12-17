@@ -71,7 +71,7 @@ import { getAgentDir } from "../config.ts";
 import { operationSignal, raceWithAbortSignal } from "../utils/abort.ts";
 import { AuthStorage as DefaultAuthStorage } from "./auth-storage.ts";
 import { PI_GOOGLE_AI_ULTRA_CLIENT } from "./client-identity.ts";
-import { ModelConfig } from "./model-config.ts";
+import { isChatModelEntry, ModelConfig, type ModelsJsonChatModel } from "./model-config.ts";
 import { FileModelsStore, InMemoryCodingAgentModelsStore } from "./models-store.ts";
 import {
 	type AuthStatus,
@@ -467,7 +467,9 @@ export class ModelRuntime implements Models {
 		if (!provider) return undefined;
 		const override = provider.modelOverrides?.[modelId];
 		if (override) return { modelSection: override.modelSection };
-		const entry = provider.models?.find((model) => model.id === modelId);
+		const entry = provider.models?.find(
+			(model): model is ModelsJsonChatModel => model.id === modelId && isChatModelEntry(model),
+		);
 		if (!entry) return undefined;
 		return { modelSection: entry.modelSection };
 	}
