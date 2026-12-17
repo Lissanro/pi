@@ -136,7 +136,6 @@ describe.skipIf(process.env.PI_DISABLE_CLOUD_PROVIDERS === "1")("Models with cla
 		}
 	});
 
->>>>>>> refs/remotes/origin/main
 	it("keeps chat and classifier entries with the same provider and id separate", async () => {
 		const chat = chatModel("test", "shared");
 		const classifier = classifierModel("test", "shared");

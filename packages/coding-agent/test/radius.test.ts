@@ -62,34 +62,35 @@ describe("Radius provider", () => {
 			});
 			const offline = await ModelRuntime.create({
 				credentials,
-			modelsStore: new InMemoryModelsStore(),
-			modelsPath: null,
-			allowModelNetwork: false,
-		});
+				modelsStore: new InMemoryModelsStore(),
+				modelsPath: null,
+				allowModelNetwork: false,
+			});
 
-		expect(offline.getModel(RADIUS_PROVIDER_ID, "auto")).toBeUndefined();
-		expect(offline.getProvider(RADIUS_PROVIDER_ID)?.name).toBe("Radius");
-		expect(offline.hasConfiguredAuth(RADIUS_PROVIDER_ID)).toBe(true);
+			expect(offline.getModel(RADIUS_PROVIDER_ID, "auto")).toBeUndefined();
+			expect(offline.getProvider(RADIUS_PROVIDER_ID)?.name).toBe("Radius");
+			expect(offline.hasConfiguredAuth(RADIUS_PROVIDER_ID)).toBe(true);
 
-		vi.spyOn(globalThis, "fetch").mockImplementation(
-			async () =>
-				new Response(JSON.stringify(radiusConfig("https://radius.example.com/v1")), {
-					status: 200,
-					headers: { "content-type": "application/json" },
-				}),
-		);
-		const online = await ModelRuntime.create({
-			credentials,
-			modelsStore: new InMemoryModelsStore(),
-			modelsPath: null,
-			allowModelNetwork: true,
-		});
+			vi.spyOn(globalThis, "fetch").mockImplementation(
+				async () =>
+					new Response(JSON.stringify(radiusConfig("https://radius.example.com/v1")), {
+						status: 200,
+						headers: { "content-type": "application/json" },
+					}),
+			);
+			const online = await ModelRuntime.create({
+				credentials,
+				modelsStore: new InMemoryModelsStore(),
+				modelsPath: null,
+				allowModelNetwork: true,
+			});
 
-		expect(online.getModel(RADIUS_PROVIDER_ID, "auto")).toMatchObject({
-			api: "pi-messages",
-			baseUrl: "https://radius.example.com/v1",
-		});
-	});
+			expect(online.getModel(RADIUS_PROVIDER_ID, "auto")).toMatchObject({
+				api: "pi-messages",
+				baseUrl: "https://radius.example.com/v1",
+			});
+		},
+	);
 
 	it.skipIf(cloudDisabled)("fetches and stores the catalog for configured Radius auth", async () => {
 		vi.spyOn(globalThis, "fetch").mockResolvedValue(
