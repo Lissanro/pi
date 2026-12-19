@@ -13,6 +13,7 @@ import type {
 	AssistantMessage,
 	ImageContent,
 	JsonObject,
+	JsonValue,
 	Message,
 	TextContent,
 	ThinkingContent,
@@ -20,6 +21,7 @@ import type {
 	ToolResultMessage,
 	UserMessage,
 } from "@earendil-works/pi-ai/compat";
+import { parseStreamingJson } from "@earendil-works/pi-ai/compat";
 
 export interface ParsedEditBlock {
 	id: number;
@@ -29,6 +31,8 @@ export interface ParsedEditBlock {
 	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
 	/** Tool results carried with their tool calls; undefined when the block has none. */
 	toolResults?: ParsedToolResult[];
+	/** A validation failure to report on apply, preserving this block's draft. */
+	parseError?: string;
 }
 
 /**
@@ -45,6 +49,8 @@ export interface ParsedSwipeBlock {
 	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
 	/** Tool results carried with their tool calls; undefined when the block has none. */
 	toolResults?: ParsedToolResult[];
+	/** A validation failure to report on apply, preserving this block's draft. */
+	parseError?: string;
 }
 
 /**
@@ -141,7 +147,7 @@ function findNextTag(text: string, pos: number): TagMatch | undefined {
 		let nameEnd = nameStart;
 		while (nameEnd < text.length && /[\w:-]/.test(text[nameEnd])) nameEnd++;
 		const name = text.slice(nameStart, nameEnd);
-		if (!KNOWN_PI_TAGS.has(name)) {
+		if (!KNOWN_PI_TAGS.has(name) && !name.startsWith("pi_tool_call_")) {
 			searchPos = start + 1;
 			continue;
 		}
@@ -282,7 +288,18 @@ export function isMessageEdit(text: string): boolean {
  */
 export function parseMessageEditsAndSwipes(text: string): { edits: ParsedEditBlock[]; swipes: ParsedSwipeBlock[] } {
 	const parsed = parseMessageEditsAndSwipesWithSources(text);
-	return { edits: parsed.edits.map((entry) => entry.block), swipes: parsed.swipes.map((entry) => entry.block) };
+	const strip = <T extends ParsedEditBlock | ParsedSwipeBlock>(block: T): T => ({
+		...block,
+		content: block.content.map((content) => {
+			if (content.type !== "toolCall") return content;
+			const { editState: _state, ...toolCall } = content as EditableToolCall;
+			return toolCall;
+		}),
+	});
+	return {
+		edits: parsed.edits.map((entry) => strip(entry.block)),
+		swipes: parsed.swipes.map((entry) => strip(entry.block)),
+	};
 }
 
 /** Parse edit blocks together with their exact source XML and original ordering. */
@@ -322,12 +339,14 @@ export function parseMessageEditsAndSwipesWithSources(text: string): {
 			const id = Number.parseInt(openTag.attributes.id ?? "", 10);
 			if (Number.isNaN(id)) return empty;
 			const block: ParsedEditBlock = { id, role, aborted, content: parsed.content };
+			if (parsed.parseError) block.parseError = parsed.parseError;
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
 			result.edits.push({ block, source, order: order++ });
 		} else {
 			const timestamp = openTag.attributes.timestamp ?? "";
 			if (timestamp === "") return empty;
 			const block: ParsedSwipeBlock = { timestamp, role, aborted, content: parsed.content };
+			if (parsed.parseError) block.parseError = parsed.parseError;
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
 			result.swipes.push({ block, source, order: order++ });
 		}
@@ -350,7 +369,11 @@ export function parseMessageEdits(text: string): ParsedEditBlock[] {
 function parseInnerContent(
 	content: string,
 	role: "user" | "assistant",
-): { content: (TextContent | ThinkingContent | ToolCall | ImageContent)[]; toolResults: ParsedToolResult[] } {
+): {
+	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
+	toolResults: ParsedToolResult[];
+	parseError?: string;
+} {
 	const blocks: (TextContent | ThinkingContent | ToolCall | ImageContent)[] = [];
 	let rest = content;
 
@@ -422,7 +445,7 @@ function parseInnerContent(
 						return { content: [{ type: "text", text: content }], toolResults: [] };
 					}
 					blocks.push(...parsed.toolCalls);
-					return { content: blocks, toolResults: parsed.toolResults };
+					return { content: blocks, toolResults: parsed.toolResults, parseError: parsed.parseError };
 				}
 				const specialBlocks = parseSpecialBlocksForward(rest.slice(contentClose.end), "pi_image", role);
 				if (specialBlocks === undefined) {
@@ -440,11 +463,11 @@ function parseInnerContent(
 
 	// Legacy bare-text format: text runs up to the trailing special blocks.
 	if (role === "assistant") {
-		const { toolCalls, toolResults, textEnd } = parseTrailingAssistantSpecialBlocks(rest);
+		const { toolCalls, toolResults, textEnd, parseError } = parseTrailingAssistantSpecialBlocks(rest);
 		const text = rest.slice(0, textEnd);
 		if (text.trim().length > 0) blocks.push({ type: "text", text });
 		blocks.push(...toolCalls);
-		return { content: blocks, toolResults };
+		return { content: blocks, toolResults, parseError };
 	}
 	const { specialBlocks, textEnd } = parseTrailingSpecialBlocks(rest, "pi_image", role);
 	const text = rest.slice(0, textEnd);
@@ -465,6 +488,121 @@ function findFirstSpecialTagOpen(text: string, pos: number, tagNames: string[]):
 	return undefined;
 }
 
+/** Whether a tool-argument closing tag is at the field's end, before another field or the body end. */
+function argumentClosingHasValidFollower(text: string, closeEnd: number): boolean {
+	let after = closeEnd;
+	while (after < text.length && /\s/.test(text[after])) after++;
+	if (after >= text.length) return true;
+	const follower = findNextTag(text, after);
+	return (
+		follower !== undefined &&
+		follower.start === after &&
+		!follower.isClosing &&
+		follower.name.startsWith("pi_tool_call_")
+	);
+}
+
+/** Find the last context-valid closing tag for a `pi_tool_call_<field>` body. */
+function findLastArgumentClosingTag(
+	text: string,
+	fromPos: number,
+	tagName: string,
+): { start: number; end: number } | undefined {
+	let last: { start: number; end: number } | undefined;
+	let pos = fromPos;
+	while (pos < text.length) {
+		const tag = findNextTag(text, pos);
+		if (!tag) break;
+		if (tag.name === tagName && tag.isClosing && argumentClosingHasValidFollower(text, tag.end)) {
+			last = { start: tag.start, end: tag.end };
+		}
+		pos = tag.end;
+	}
+	return last;
+}
+
+/** Parse one typed tool argument, returning a validation error instead of silently coercing bad text. */
+function parseToolCallArgumentValue(
+	field: string,
+	type: string | undefined,
+	text: string,
+): { value?: JsonValue; error?: string } {
+	if (type === undefined || type === "string") return { value: text };
+	try {
+		const parsed = JSON.parse(text) as JsonValue;
+		if (type === "number" && typeof parsed === "number" && Number.isFinite(parsed)) return { value: parsed };
+		if (type === "boolean" && typeof parsed === "boolean") return { value: parsed };
+		if (type === "json") return { value: parsed };
+		return { error: `<pi_tool_call_${field}> expects ${type}, but its body is not a valid ${type} value` };
+	} catch {
+		return { error: `<pi_tool_call_${field}> expects ${type}, but its body is not a valid ${type} value` };
+	}
+}
+
+/**
+ * Parse a tool call body. Current edits use `<pi_tool_call_<field>>` arguments with literal text,
+ * `type="number"|"boolean"|"json"` for non-string values, and reserved `<pi_tool_call_raw>` for
+ * the raw stream tokens a partial call resumes from. Legacy JSON bodies remain accepted.
+ */
+type ToolCallEditState = "partial" | "aborted" | "done";
+type EditableToolCall = ToolCall & { editState?: ToolCallEditState };
+
+function parseToolCallBody(
+	inner: string,
+	attributes: Record<string, string>,
+): { toolCall: EditableToolCall; parseError?: string } {
+	const args: JsonObject = {};
+	let parseError: string | undefined;
+	const state = attributes.state as ToolCallEditState | undefined;
+	if (state !== undefined && !["partial", "aborted", "done"].includes(state)) {
+		parseError = `invalid tool call state "${state}"`;
+	}
+	if (inner.trimStart().startsWith("{") || inner.trim() === "") {
+		Object.assign(args, parseStreamingJson(inner));
+	} else {
+		let pos = 0;
+		let sawField = false;
+		while (pos < inner.length) {
+			const open = findNextTag(inner, pos);
+			if (!open) break;
+			if (inner.slice(pos, open.start).trim()) {
+				parseError = "unexpected literal text between tool argument fields";
+				break;
+			}
+			if (open.isClosing || !open.name.startsWith("pi_tool_call_")) {
+				pos = open.end;
+				continue;
+			}
+			const field = open.name.slice("pi_tool_call_".length);
+			const close = findLastArgumentClosingTag(inner, open.end, open.name);
+			if (!close) {
+				parseError = `<pi_tool_call_${field}> has no context-valid closing tag`;
+				break;
+			}
+			const text = inner.slice(open.end, close.start);
+			const parsed = parseToolCallArgumentValue(field, open.attributes.type, text);
+			if (parsed.error) {
+				parseError = parsed.error;
+				break;
+			}
+			args[field] = parsed.value!;
+			sawField = true;
+			pos = close.end;
+		}
+		if (!sawField && !parseError) parseError = "the tool call has no readable argument fields";
+		if (!parseError && inner.slice(pos).trim()) parseError = "unexpected literal text between tool argument fields";
+	}
+	const toolCall: EditableToolCall = {
+		type: "toolCall",
+		id: attributes.id ?? "",
+		name: attributes.name ?? "",
+		arguments: args,
+	};
+	if (attributes.thoughtSignature) toolCall.thoughtSignature = attributes.thoughtSignature;
+	if (state !== undefined) toolCall.editState = state;
+	return { toolCall, parseError };
+}
+
 /**
  * Parse the assistant special-block region (everything after the
  * `<pi_content>` wrapper): `<pi_tool_call>` blocks, each optionally followed
@@ -475,9 +613,10 @@ function findFirstSpecialTagOpen(text: string, pos: number, tagNames: string[]):
  */
 function parseAssistantSpecialBlocks(
 	region: string,
-): { toolCalls: ToolCall[]; toolResults: ParsedToolResult[] } | undefined {
+): { toolCalls: ToolCall[]; toolResults: ParsedToolResult[]; parseError?: string } | undefined {
 	const toolCalls: ToolCall[] = [];
 	const toolResults: ParsedToolResult[] = [];
+	let parseError: string | undefined;
 	let pos = 0;
 	while (pos < region.length) {
 		const open = findNextTag(region, pos);
@@ -494,20 +633,9 @@ function parseAssistantSpecialBlocks(
 		if (!close) return undefined;
 		const inner = region.slice(open.end, close.start);
 		if (open.name === "pi_tool_call") {
-			let args: JsonObject = {};
-			try {
-				args = JSON.parse(inner) as JsonObject;
-			} catch {
-				args = {};
-			}
-			const toolCall: ToolCall = {
-				type: "toolCall",
-				id: open.attributes.id ?? "",
-				name: open.attributes.name ?? "",
-				arguments: args,
-			};
-			if (open.attributes.thoughtSignature) toolCall.thoughtSignature = open.attributes.thoughtSignature;
-			toolCalls.push(toolCall);
+			const body = parseToolCallBody(inner, open.attributes);
+			toolCalls.push(body.toolCall);
+			parseError ??= body.parseError;
 		} else {
 			toolResults.push({
 				id: open.attributes.id ?? "",
@@ -517,7 +645,7 @@ function parseAssistantSpecialBlocks(
 		}
 		pos = close.end;
 	}
-	return { toolCalls, toolResults };
+	return { toolCalls, toolResults, parseError };
 }
 
 /**
@@ -561,9 +689,11 @@ function parseTrailingAssistantSpecialBlocks(content: string): {
 	toolCalls: ToolCall[];
 	toolResults: ParsedToolResult[];
 	textEnd: number;
+	parseError?: string;
 } {
 	const toolCalls: ToolCall[] = [];
 	const toolResults: ParsedToolResult[] = [];
+	let parseError: string | undefined;
 	let end = content.length;
 	while (true) {
 		while (end > 0 && /\s/.test(content[end - 1])) end--;
@@ -579,20 +709,9 @@ function parseTrailingAssistantSpecialBlocks(content: string): {
 		if (!open) break;
 		const inner = content.slice(open.end, closeStart);
 		if (tagName === "pi_tool_call") {
-			let args: JsonObject = {};
-			try {
-				args = JSON.parse(inner) as JsonObject;
-			} catch {
-				args = {};
-			}
-			const toolCall: ToolCall = {
-				type: "toolCall",
-				id: open.attributes.id ?? "",
-				name: open.attributes.name ?? "",
-				arguments: args,
-			};
-			if (open.attributes.thoughtSignature) toolCall.thoughtSignature = open.attributes.thoughtSignature;
-			toolCalls.unshift(toolCall);
+			const body = parseToolCallBody(inner, open.attributes);
+			toolCalls.unshift(body.toolCall);
+			parseError ??= body.parseError;
 		} else {
 			toolResults.unshift({
 				id: open.attributes.id ?? "",
@@ -602,7 +721,7 @@ function parseTrailingAssistantSpecialBlocks(content: string): {
 		}
 		end = open.start;
 	}
-	return { toolCalls, toolResults, textEnd: end };
+	return { toolCalls, toolResults, textEnd: end, parseError };
 }
 
 /**
@@ -631,17 +750,11 @@ function parseSpecialBlocksForward(
 		const inner = region.slice(open.end, close.start);
 
 		if (role === "assistant") {
-			let args: JsonObject = {};
-			try {
-				args = JSON.parse(inner) as JsonObject;
-			} catch {
-				args = {};
-			}
 			const toolCall: ToolCall = {
 				type: "toolCall",
 				id: open.attributes.id ?? "",
 				name: open.attributes.name ?? "",
-				arguments: args,
+				arguments: parseStreamingJson<JsonObject>(inner),
 			};
 			if (open.attributes.thoughtSignature) toolCall.thoughtSignature = open.attributes.thoughtSignature;
 			blocks.push(toolCall);
@@ -671,18 +784,11 @@ function parseTrailingSpecialBlocks(
 		if (!open) break;
 
 		if (role === "assistant") {
-			const argsText = content.slice(open.end, closeStart);
-			let args: JsonObject = {};
-			try {
-				args = JSON.parse(argsText) as JsonObject;
-			} catch {
-				args = {};
-			}
 			const toolCall: ToolCall = {
 				type: "toolCall",
 				id: open.attributes.id ?? "",
 				name: open.attributes.name ?? "",
-				arguments: args,
+				arguments: parseStreamingJson<JsonObject>(content.slice(open.end, closeStart)),
 			};
 			if (open.attributes.thoughtSignature) toolCall.thoughtSignature = open.attributes.thoughtSignature;
 			specialBlocks.unshift(toolCall);
@@ -794,6 +900,31 @@ function formatUserMessageContent(message: UserMessage): string {
 	return inner;
 }
 
+/** Format a tool call body as literal argument fields; only unsafe field names use legacy JSON. */
+function formatToolCallBody(block: ToolCall): string {
+	const entries = Object.entries(block.arguments);
+	if (!entries.every(([name]) => /^[\w:-]+$/.test(name))) {
+		return JSON.stringify(block.arguments);
+	}
+	let inner = "";
+	for (const [name, value] of entries) {
+		const tag = `pi_tool_call_${name}`;
+		if (typeof value === "string") {
+			inner += `<${tag}>${value}</${tag}>`;
+		} else {
+			const type = typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : "json";
+			inner += `<${tag} type="${type}">${JSON.stringify(value)}</${tag}>`;
+		}
+	}
+	return inner;
+}
+
+function formatToolCallState(message: AssistantMessage, call: ToolCall, result?: ToolResultMessage): ToolCallEditState {
+	if (message.stopReason === "aborted" && (call.raw !== undefined || !result)) return "partial";
+	if (result?.isError) return "aborted";
+	return "done";
+}
+
 function formatAssistantMessageContent(
 	message: AssistantMessage,
 	toolResults?: ReadonlyMap<string, ToolResultMessage>,
@@ -813,10 +944,11 @@ function formatAssistantMessageContent(
 				inner += `<pi_content>${textBuffer}</pi_content>`;
 				textBuffer = "";
 			}
-			let attrs = ` id="${escapeXmlAttr(block.id)}" name="${escapeXmlAttr(block.name)}"`;
-			if (block.thoughtSignature) attrs += ` thoughtSignature="${escapeXmlAttr(block.thoughtSignature)}"`;
-			inner += `<pi_tool_call${attrs}>${JSON.stringify(block.arguments)}</pi_tool_call>`;
 			const result = toolResults?.get(block.id);
+			let attrs = ` id="${escapeXmlAttr(block.id)}" name="${escapeXmlAttr(block.name)}"`;
+			attrs += ` state="${formatToolCallState(message, block, result)}"`;
+			if (block.thoughtSignature) attrs += ` thoughtSignature="${escapeXmlAttr(block.thoughtSignature)}"`;
+			inner += `<pi_tool_call${attrs}>${formatToolCallBody(block)}</pi_tool_call>`;
 			if (result) inner += formatToolResultBlock(result);
 		}
 	}
@@ -848,9 +980,23 @@ function formatToolResultBlock(result: ToolResultMessage): string {
  * Build a `Message` from a parsed edit block and optional base assistant fields.
  * For new assistant messages (negative ids) baseAssistant must be provided.
  */
+function editedPartialRaw(original: ToolCall | undefined, edited: EditableToolCall): string | undefined {
+	if (!original?.raw) return undefined;
+	let raw = original.raw;
+	for (const [name, value] of Object.entries(edited.arguments)) {
+		const before = original.arguments[name];
+		if (before === value) continue;
+		if (typeof before !== "string" || typeof value !== "string" || !raw.includes(before)) return raw;
+		raw = raw.replace(before, value);
+	}
+	return raw;
+}
+
 export function editBlockToMessage(
 	block: ParsedEditBlock | ParsedSwipeBlock,
-	baseAssistant?: Pick<AssistantMessage, "api" | "provider" | "model" | "usage" | "timestamp">,
+	baseAssistant?: Pick<AssistantMessage, "api" | "provider" | "model" | "usage" | "timestamp"> & {
+		content?: AssistantMessage["content"];
+	},
 ): Message {
 	const timestamp = baseAssistant?.timestamp ?? Date.now();
 
@@ -862,10 +1008,24 @@ export function editBlockToMessage(
 		};
 	}
 
-	const assistantContent = block.content.filter(
-		(c): c is TextContent | ThinkingContent | ToolCall =>
-			c.type === "text" || c.type === "thinking" || c.type === "toolCall",
-	);
+	const assistantContent = block.content
+		.filter(
+			(c): c is TextContent | ThinkingContent | EditableToolCall =>
+				c.type === "text" || c.type === "thinking" || c.type === "toolCall",
+		)
+		.map((content) => {
+			if (content.type !== "toolCall") return content;
+			const original = baseAssistant?.content?.find(
+				(candidate): candidate is ToolCall => candidate.type === "toolCall" && candidate.id === content.id,
+			);
+			const mapped: ToolCall = { ...content };
+			delete (mapped as EditableToolCall).editState;
+			if (content.editState === "partial") {
+				const raw = editedPartialRaw(original, content);
+				if (raw !== undefined) mapped.raw = raw;
+			}
+			return mapped;
+		});
 	const hasToolCall = assistantContent.some((c) => c.type === "toolCall");
 	const stopReason: AssistantMessage["stopReason"] = hasToolCall ? "toolUse" : "stop";
 

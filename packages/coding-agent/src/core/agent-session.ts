@@ -334,7 +334,7 @@ function getMessageTextContent(message: AgentMessage): string | undefined {
 	return text.trim() || undefined;
 }
 
-/** Compare editable content, excluding raw tool tokens that the edit XML does not expose. */
+/** Compare editable content. Raw tool tokens count when the edit exposes them; derived parse errors do not. */
 function editableContentUnchanged(
 	original: UserMessage["content"] | AssistantMessage["content"],
 	replacement: UserMessage["content"] | AssistantMessage["content"],
@@ -348,9 +348,10 @@ function editableContentUnchanged(
 		const replacementBlock = replacementBlocks[i];
 		if (originalBlock.type !== replacementBlock.type) return false;
 		if (originalBlock.type === "toolCall" && replacementBlock.type === "toolCall") {
-			const { raw: _originalRaw, ...originalEditable } = originalBlock;
-			const { raw: _replacementRaw, ...replacementEditable } = replacementBlock;
+			const { raw: originalRaw, argumentsError: _originalError, ...originalEditable } = originalBlock;
+			const { raw: replacementRaw, argumentsError: _replacementError, ...replacementEditable } = replacementBlock;
 			if (!isDeepStrictEqual(originalEditable, replacementEditable)) return false;
+			if (replacementRaw !== undefined && originalRaw !== replacementRaw) return false;
 		} else if (!isDeepStrictEqual(originalBlock, replacementBlock)) {
 			return false;
 		}
@@ -2981,6 +2982,7 @@ export class AgentSession {
 			}> = [];
 
 			for (const { block, order } of edits) {
+				if (block.parseError) continue;
 				if (block.id === 0) {
 					// The id=0 edit becomes a new swipe version of the latest message
 					// instead of replacing it. Targets resolve from the snapshot so
@@ -3035,6 +3037,7 @@ export class AgentSession {
 			// so snapshot entry ids of replacement targets stay valid.
 			let versioned = 0;
 			for (const { block, order, target } of versionTargets) {
+				if (block.parseError) continue;
 				const changed = this._appendEditAsNewSwipeVersion(block, target);
 				appliedOrders.add(order);
 				if (changed) {
@@ -3060,6 +3063,7 @@ export class AgentSession {
 
 			let swiped = 0;
 			for (const { block, order } of swipes) {
+				if (block.parseError) continue;
 				const changed = this._applySwipeEdit(block);
 				appliedOrders.add(order);
 				if (changed) {
@@ -3068,6 +3072,9 @@ export class AgentSession {
 					unchanged++;
 				}
 			}
+
+			const parseErrors = [...edits, ...swipes].filter((entry) => entry.block.parseError !== undefined);
+			if (parseErrors.length > 0) throw new Error(parseErrors[0]!.block.parseError!);
 
 			const sessionContext = this.sessionManager.buildSessionContext();
 			this.agent.state.messages = sessionContext.messages;
@@ -3377,6 +3384,20 @@ export class AgentSession {
 		after: AgentMessage[],
 		originalStopReason?: AssistantMessage["stopReason"],
 	): AssistantMessage["stopReason"] {
+		const states = block.content
+			.filter(
+				(content): content is ToolCall & { editState?: "partial" | "aborted" | "done" } =>
+					content.type === "toolCall",
+			)
+			.map((content) => content.editState)
+			.filter((state) => state !== undefined);
+		if (states.includes("partial")) return "aborted";
+		if (states.length > 0) {
+			if (originalStopReason && originalStopReason !== "aborted" && originalStopReason !== "error") {
+				return originalStopReason;
+			}
+			return this._completedAssistantStopReason(block);
+		}
 		const aborted = block.aborted;
 		if (aborted === "true") return "aborted";
 		if (aborted === "false") {

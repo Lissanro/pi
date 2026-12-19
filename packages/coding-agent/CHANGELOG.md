@@ -29,6 +29,7 @@
 
 ### Fixed
 
+- Fixed `/edit` losing interrupted tool calls: arguments now use literal `<pi_tool_call_<field>>` text with typed non-string fields instead of fragile JSON, while `state="partial|aborted|done"` controls continuation. Partial edits reconstruct raw continuation tokens internally, completed states continue with a fresh response, unchanged edits avoid spurious swipes, and a malformed typed field preserves only its own edit block while other blocks apply
 - Fixed the self-hosted model catalog probe treating an empty catalog as an undetermined provider: a server still loading its model is retryable, so the `<model>` section keeps probing instead of sending the declared models.json identity just before the loaded server answers
 - Fixed the `powershell` and `bash` tools on Windows looking their shell up before every command, which started `where.exe` (and for Git outside `Program Files` also `git var`) and blocked pi for ~100 to 250 ms each time: they keep the shell found, including a Store (MSIX) `pwsh.exe`, and look again only once its file is gone (a `pwsh` command took ~456 ms, now ~331 ms). Linux and macOS are unchanged
 - Fixed continuation decisions reading a trailing system prompt patch as conversation: after `/update` applied its patch while idle, prefill detection lost an interrupted response, the completed-response refusal turned into a silent regeneration, and swipe grouping found no unit. Continuations now look past trailing prompt patches

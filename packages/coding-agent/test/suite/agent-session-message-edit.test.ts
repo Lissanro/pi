@@ -13,6 +13,7 @@ import {
 	formatMessageContent,
 	formatMessageForEdit,
 	isMessageEdit,
+	MessageEditApplyError,
 	parseMessageEdits,
 } from "../../src/core/message-edit.ts";
 import type { CompactionEntry, SessionMessageEntry } from "../../src/core/session-manager.ts";
@@ -66,8 +67,29 @@ describe("message edit XML format", () => {
 		});
 		const xml = formatMessageForEdit(0, message);
 		expect(xml).toBe(
-			'<pi_edit id="0" role="assistant" aborted="false"><pi_content>ok</pi_content><pi_tool_call id="call_1" name="read">{"path":"/foo"}</pi_tool_call></pi_edit>',
+			'<pi_edit id="0" role="assistant" aborted="false"><pi_content>ok</pi_content><pi_tool_call id="call_1" name="read" state="done"><pi_tool_call_path>/foo</pi_tool_call_path></pi_tool_call></pi_edit>',
 		);
+	});
+
+	it("keeps edited arguments when an interrupted tool call's JSON is unfinished", () => {
+		const edited =
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write">{"path":"/tmp/example.txt","content":"draft\\nmore</pi_tool_call></pi_edit>';
+		const blocks = parseMessageEdits(edited);
+		expect(blocks).toEqual([
+			{
+				id: 0,
+				role: "assistant",
+				aborted: "true",
+				content: [
+					{
+						type: "toolCall",
+						id: "tc1",
+						name: "write",
+						arguments: { path: "/tmp/example.txt", content: "draft\nmore" },
+					},
+				],
+			},
+		]);
 	});
 
 	it("formats an aborted assistant message with aborted=true", () => {
@@ -111,7 +133,7 @@ describe("message edit XML format", () => {
 			],
 		]);
 		expect(formatMessageForEdit(0, message, results)).toBe(
-			'<pi_edit id="0" role="assistant" aborted="false"><pi_content>ok</pi_content><pi_tool_call id="tc1" name="bash">{"command":"ls"}</pi_tool_call><pi_tool_result id="tc1">line one\nline two</pi_tool_result><pi_tool_call id="tc2" name="read">{"path":"/a"}</pi_tool_call><pi_tool_result id="tc2" isError="true">boom</pi_tool_result></pi_edit>',
+			'<pi_edit id="0" role="assistant" aborted="false"><pi_content>ok</pi_content><pi_tool_call id="tc1" name="bash" state="done"><pi_tool_call_command>ls</pi_tool_call_command></pi_tool_call><pi_tool_result id="tc1">line one\nline two</pi_tool_result><pi_tool_call id="tc2" name="read" state="aborted"><pi_tool_call_path>/a</pi_tool_call_path></pi_tool_call><pi_tool_result id="tc2" isError="true">boom</pi_tool_result></pi_edit>',
 		);
 	});
 
@@ -158,7 +180,7 @@ describe("message edit XML format", () => {
 			],
 		]);
 		expect(formatMessageForEdit(0, message, results)).toBe(
-			'<pi_edit id="0" role="assistant" aborted="false"><pi_tool_call id="tc1" name="screenshot">{}</pi_tool_call><pi_tool_result id="tc1">captured<pi_image mimeType="image/png">base64abc</pi_image></pi_tool_result></pi_edit>',
+			'<pi_edit id="0" role="assistant" aborted="false"><pi_tool_call id="tc1" name="screenshot" state="done"></pi_tool_call><pi_tool_result id="tc1">captured<pi_image mimeType="image/png">base64abc</pi_image></pi_tool_result></pi_edit>',
 		);
 	});
 
@@ -178,7 +200,7 @@ describe("message edit XML format", () => {
 		const message = fauxAssistantMessage([fauxText("hello"), fauxToolCall("bash", { command: "ls" }, { id: "c1" })]);
 		const content = formatMessageContent(message);
 		expect(content).toContain("hello");
-		expect(content).toContain('<pi_tool_call id="c1" name="bash">');
+		expect(content).toContain('<pi_tool_call id="c1" name="bash" state="done">');
 		expect(content).not.toContain("<pi_edit");
 	});
 });
@@ -262,7 +284,7 @@ describe("message edit XML parsing", () => {
 
 	it("parses trailing tool calls after text", () => {
 		const blocks = parseMessageEdits(
-			'<pi_edit id="0" role="assistant">ok<pi_tool_call id="call_1" name="read">{"path":"/foo"}</pi_tool_call></pi_edit>',
+			'<pi_edit id="0" role="assistant">ok<pi_tool_call id="call_1" name="read" state="done"><pi_tool_call_path>/foo</pi_tool_call_path></pi_tool_call></pi_edit>',
 		);
 		expect(blocks[0]?.content).toEqual([
 			{ type: "text", text: "ok" },
@@ -283,7 +305,7 @@ describe("message edit XML parsing", () => {
 
 	it("parses tool results carried with their tool calls", () => {
 		const blocks = parseMessageEdits(
-			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="bash">{"command":"ls"}</pi_tool_call><pi_tool_result id="tc1" isError="true">line one</pi_tool_result></pi_edit>',
+			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="bash" state="done"><pi_tool_call_command>ls</pi_tool_call_command></pi_tool_call><pi_tool_result id="tc1" isError="true">line one</pi_tool_result></pi_edit>',
 		);
 		expect(blocks[0]?.content).toEqual([{ type: "toolCall", id: "tc1", name: "bash", arguments: { command: "ls" } }]);
 		expect(blocks[0]?.toolResults).toEqual([
@@ -459,6 +481,199 @@ describe("AgentSession.applyMessageEdits", () => {
 		expect(getMessageText(group!.versions[0].message)).toBe("hi");
 	});
 
+	it("saves edited arguments of an interrupted write call instead of creating an empty swipe", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("write", { path: "/tmp/example.txt", content: "draft" }, { id: "tc1" })], {
+				stopReason: "aborted",
+			}),
+		]);
+		await harness.session.prompt("write");
+
+		const edited =
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write">{"path":"/tmp/example.txt","content":"draft\\nmore</pi_tool_call></pi_edit>';
+		const result = harness.session.applyMessageEdits(edited);
+		expect(result).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+		const current = harness.session.messages.at(-1);
+		expect(current?.role).toBe("assistant");
+		if (current?.role !== "assistant") throw new Error("expected an assistant message");
+		expect(current.content).toEqual([
+			{
+				type: "toolCall",
+				id: "tc1",
+				name: "write",
+				arguments: { path: "/tmp/example.txt", content: "draft\nmore" },
+			},
+		]);
+		const group = harness.session.getSwipeGroup();
+		expect(group?.versions).toHaveLength(2);
+		expect(group?.currentIndex).toBe(1);
+		const original = group!.versions[0].message;
+		expect(original.role).toBe("assistant");
+		if (original.role !== "assistant") throw new Error("expected the original assistant message");
+		expect(original.content).toEqual([
+			{ type: "toolCall", id: "tc1", name: "write", arguments: { path: "/tmp/example.txt", content: "draft" } },
+		]);
+	});
+
+	it("round-trips literal tool argument fields and raw continuation tokens without a spurious swipe", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const raw = '<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha\n"quoted"';
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					{
+						...fauxToolCall("write", { path: "/tmp/example.txt", content: 'alpha\n"quoted"' }, { id: "tc1" }),
+						raw,
+					},
+				],
+				{ stopReason: "aborted" },
+			),
+		]);
+		await harness.session.prompt("write");
+		const message = harness.session.messages.at(-1)!;
+		const xml = formatMessageForEdit(0, message)!;
+		expect(xml).toContain("<pi_tool_call_path>/tmp/example.txt</pi_tool_call_path>");
+		expect(xml).toContain('<pi_tool_call_content>alpha\n"quoted"</pi_tool_call_content>');
+		expect(xml).toContain('state="partial"');
+		expect(xml).not.toContain("\\n");
+
+		const result = harness.session.applyMessageEdits(xml);
+		expect(result).toEqual({ edited: 0, added: 0, versioned: 0, swiped: 0, unchanged: 1 });
+		expect(harness.session.messages.at(-1)).toBe(message);
+	});
+
+	it("keeps stray argument closing tags and literal quotes as plain content", () => {
+		const edited =
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_content>alpha </pi_tool_call_content> still alpha\n"quoted"</pi_tool_call_content></pi_tool_call></pi_edit>';
+		const blocks = parseMessageEdits(edited);
+		expect(blocks[0]?.parseError).toBeUndefined();
+		expect(blocks[0]?.content).toEqual([
+			{
+				type: "toolCall",
+				id: "tc1",
+				name: "write",
+				arguments: { path: "/tmp/example.txt", content: 'alpha </pi_tool_call_content> still alpha\n"quoted"' },
+			},
+		]);
+	});
+
+	it("parses typed tool argument fields and rejects an invalid number without coercion", () => {
+		const valid =
+			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="read"><pi_tool_call_limit type="number">20</pi_tool_call_limit><pi_tool_call_all type="boolean">true</pi_tool_call_all><pi_tool_call_filter type="json">{"names":["foo","bar"]}</pi_tool_call_filter></pi_tool_call></pi_edit>';
+		expect(parseMessageEdits(valid)[0]?.content).toEqual([
+			{
+				type: "toolCall",
+				id: "tc1",
+				name: "read",
+				arguments: { limit: 20, all: true, filter: { names: ["foo", "bar"] } },
+			},
+		]);
+		const invalid =
+			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="read"><pi_tool_call_limit type="number">many</pi_tool_call_limit></pi_tool_call></pi_edit>';
+		expect(parseMessageEdits(invalid)[0]?.parseError).toContain("expects number");
+	});
+
+	it("resumes an edited interrupted tool call from the edited raw tokens", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		const raw = "<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha";
+		const editedRaw = `${raw} beta`;
+		harness.setResponses([
+			fauxAssistantMessage(
+				[{ ...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha" }, { id: "tc1" }), raw }],
+				{
+					stopReason: "aborted",
+				},
+			),
+			(context, options) => {
+				expect(options?.returnPrefill).toBe(true);
+				const last = context.messages.at(-1);
+				expect(last?.role).toBe("assistant");
+				if (last?.role !== "assistant" || !Array.isArray(last.content)) throw new Error("expected a prefill");
+				expect(last.content.find((block) => block.type === "toolCall")?.raw).toBe(editedRaw);
+				return fauxAssistantMessage(
+					[
+						{
+							...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha beta done" }, { id: "tc1" }),
+							raw: `${editedRaw} done</parameter></function></tool_call>`,
+						},
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+		]);
+		await harness.session.prompt("write");
+		const edited = `<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_content>alpha beta</pi_tool_call_content></pi_tool_call></pi_edit>`;
+		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+		await harness.session.continue();
+	});
+
+	it("marks an edited partial call done and continues with a fresh response", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		const raw = "<tool_call><function=write><parameter=content>alpha";
+		harness.setResponses([
+			fauxAssistantMessage(
+				[{ ...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha" }, { id: "tc1" }), raw }],
+				{
+					stopReason: "aborted",
+				},
+			),
+		]);
+		await harness.session.prompt("write");
+		harness.sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: "tc1",
+			toolName: "write",
+			content: [{ type: "text", text: "written" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+		const edited =
+			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="write" state="done"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_content>alpha beta</pi_tool_call_content></pi_tool_call></pi_edit>';
+		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+		const current = harness.session.messages.at(-2);
+		expect(current?.role).toBe("assistant");
+		if (current?.role !== "assistant") throw new Error("expected the edited assistant message");
+		expect(current.stopReason).toBe("toolUse");
+		const call = current.content.find((content) => content.type === "toolCall");
+		expect(call?.arguments).toEqual({ path: "/tmp/example.txt", content: "alpha beta" });
+		expect(call?.raw).toBeUndefined();
+
+		harness.setResponses([fauxAssistantMessage("fresh response")]);
+		await harness.session.continue();
+		expect(getAssistantTexts(harness)).toEqual(["", "fresh response"]);
+	});
+
+	it("keeps only the invalid typed edit block in the draft while valid blocks apply", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("original")]);
+		await harness.session.prompt("question");
+		const valid = '<pi_edit id="1" role="user">edited question</pi_edit>';
+		const invalid =
+			'<pi_edit id="0" role="assistant"><pi_tool_call id="tc1" name="read"><pi_tool_call_limit type="number">many</pi_tool_call_limit></pi_tool_call></pi_edit>';
+		let failure: MessageEditApplyError | undefined;
+		try {
+			harness.session.applyMessageEdits(`${valid}
+${invalid}`);
+		} catch (error: unknown) {
+			expect(error).toBeInstanceOf(MessageEditApplyError);
+			failure = error as MessageEditApplyError;
+		}
+		expect(failure?.unappliedText).toBe(invalid);
+		expect(failure?.hasApplied).toBe(true);
+		expect(getMessageText(harness.session.messages[1])).toBe("edited question");
+		expect(getAssistantTexts(harness)).toEqual(["original"]);
+	});
+
 	it("edits the message before the latest", async () => {
 		const harness = await createHarness();
 		harnesses.push(harness);
@@ -572,7 +787,7 @@ describe("AgentSession.applyMessageEdits", () => {
 		await harness.session.prompt("user");
 
 		const xml =
-			'<pi_edit id="0" role="assistant">ok<pi_tool_call id="call_1" name="read">{"path":"/foo"}</pi_tool_call></pi_edit>';
+			'<pi_edit id="0" role="assistant">ok<pi_tool_call id="call_1" name="read" state="done"><pi_tool_call_path>/foo</pi_tool_call_path></pi_tool_call></pi_edit>';
 		harness.session.applyMessageEdits(xml);
 
 		const assistantMessage = harness.session.messages.find((m) => m.role === "assistant");
@@ -1135,7 +1350,7 @@ describe("AgentSession.applyMessageEdits", () => {
 
 		seedToolCallUnit(harness, "the result text");
 		const xml = harness.session.formatEditableMessageForEdit(0);
-		expect(xml).toContain('<pi_tool_call id="tc1" name="read">');
+		expect(xml).toContain('<pi_tool_call id="tc1" name="read" state="done">');
 		expect(xml).toContain('<pi_tool_result id="tc1">the result text</pi_tool_result>');
 	});
 
@@ -1284,7 +1499,9 @@ describe("AgentSession.getEditableMessagesContaining", () => {
 		await harness.session.prompt("user");
 
 		expect(harness.session.getEditableMessagesContaining("secret plan")).toHaveLength(1);
-		expect(harness.session.getEditableMessagesContaining('{"path":"/foo"}')).toHaveLength(1);
+		expect(harness.session.getEditableMessagesContaining("<pi_tool_call_path>/foo</pi_tool_call_path>")).toHaveLength(
+			1,
+		);
 		expect(harness.session.getEditableMessagesContaining("pi_reasoning_content")).toHaveLength(1);
 	});
 
