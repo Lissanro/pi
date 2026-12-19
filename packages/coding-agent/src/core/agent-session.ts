@@ -2497,49 +2497,40 @@ export class AgentSession {
 		// user message met is the unit. A harness assistant message directly
 		// after a non-assistant entry is a degenerate (aborted empty) version
 		// and stays swipeable, so the group is never lost after an abort.
-		let unit: SessionMessageEntry | undefined;
-		// A real response takes precedence over trailing empty abort notices. Without this,
-		// a chain of aborted empty continuations hid the meaningful message's whole swipe group.
+		type Candidate = { unit: SessionMessageEntry; versions: SessionMessageEntry[]; currentIndex: number };
+		const candidates: Candidate[] = [];
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const entry = entries[i];
-			if (entry.type !== "message") continue;
+			if (entry.type !== "message" || entry.parentId === null) continue;
 			const message = entry.message;
 			if (message.role === "toolResult" || message.role === "system") continue;
-			if (message.role === "assistant" && isHarnessMessage(message)) continue;
-			unit = entry;
-			break;
-		}
-		if (!unit) {
-			// Only an empty aborted response exists: keep the degenerate version swipeable.
-			for (let i = entries.length - 1; i >= 0; i--) {
-				const entry = entries[i];
-				if (entry.type !== "message") continue;
-				const message = entry.message;
-				if (message.role === "toolResult" || message.role === "system") continue;
-				unit = entry;
-				break;
+			const role = message.role === "user" ? "user" : "assistant";
+			const versions: SessionMessageEntry[] = [];
+			for (const child of this.sessionManager.getEntries()) {
+				if (child.type !== "message") continue;
+				if (child.parentId !== entry.parentId) continue;
+				if (child.deletedAt !== undefined || child.supersededBy !== undefined) continue;
+				if (child.message.role !== role) continue;
+				versions.push(child);
 			}
+			versions.sort(this._versionOrder());
+			const currentIndex = versions.findIndex((child) => child.id === entry.id);
+			if (currentIndex >= 0) candidates.push({ unit: entry, versions, currentIndex });
 		}
-		if (!unit || unit.parentId === null) return undefined;
-		const anchorEntryId = unit.parentId;
+		// A degenerate abort version belongs to the response it aborted, but a one-off empty
+		// continuation must not hide an earlier response's real versions. Prefer the first tail
+		// candidate with multiple versions; a meaningful response wins when every candidate is
+		// single-version, and a lone degenerate response stays reachable as the last fallback.
+		const preferred =
+			candidates.find((candidate) => candidate.versions.length > 1) ??
+			candidates.find((candidate) => !isHarnessMessage(candidate.unit.message)) ??
+			candidates[0];
+		if (!preferred) return undefined;
+		const unit = preferred.unit;
+		const anchorEntryId = unit.parentId!;
 		const role = unit.message.role === "user" ? "user" : "assistant";
-
-		// Every non-deleted, non-superseded child of the anchor with the
-		// unit's role roots one version (harness aborts included: they can be
-		// navigated, continued over, or deleted). Superseded entries are
-		// leftovers of in-place replacements and tail clones on abandoned
-		// branches, not real alternative versions.
-		const versions: SessionMessageEntry[] = [];
-		for (const entry of this.sessionManager.getEntries()) {
-			if (entry.type !== "message") continue;
-			if (entry.parentId !== anchorEntryId) continue;
-			if (entry.deletedAt !== undefined || entry.supersededBy !== undefined) continue;
-			if (entry.message.role !== role) continue;
-			versions.push(entry);
-		}
-		versions.sort(this._versionOrder());
-		const currentIndex = versions.findIndex((entry) => entry.id === unit.id);
-		if (currentIndex < 0) return undefined;
+		const versions = preferred.versions;
+		const currentIndex = preferred.currentIndex;
 		return { anchorEntryId, versions, currentIndex, role };
 	}
 
