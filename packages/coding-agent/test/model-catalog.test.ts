@@ -156,6 +156,19 @@ describe("model catalog", () => {
 			}
 		});
 
+		test("an empty catalog is retryable while a self-hosted server loads its model", async () => {
+			const stub = respond(() => Response.json({ data: [] }));
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "unreachable",
+					reason: "the model catalog is empty while the server loads a model",
+					retryable: true,
+				});
+			} finally {
+				stub.restore();
+			}
+		});
+
 		test("a missing catalog endpoint is not retryable, but a loading server is", async () => {
 			const missing = respond(() => new Response("missing", { status: 404 }));
 			try {

@@ -113,7 +113,20 @@ export async function probeModelCatalog(baseUrl: string, signal: AbortSignal | u
 				if (response.status >= 500) retryable = true;
 				continue;
 			}
-			const ids = residentCatalogIds(await response.json());
+			const payload = await response.json();
+			const ids = residentCatalogIds(payload);
+			// An empty catalog is a server still loading its model, not a multi-model provider whose
+			// catalog determines nothing. Retrying closes the race between loading and the request.
+			const empty =
+				Array.isArray((payload as { data?: unknown } | null)?.data) &&
+				(payload as { data: unknown[] }).data.length === 0;
+			if (ids === undefined && empty) {
+				return {
+					kind: "unreachable",
+					reason: "the model catalog is empty while the server loads a model",
+					retryable: true,
+				};
+			}
 			return ids === undefined ? { kind: "undetermined" } : { kind: "resident", ids };
 		} catch (error) {
 			retryable = true;
