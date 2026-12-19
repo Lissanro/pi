@@ -661,6 +661,46 @@ describe("system prompt updates", () => {
 		}
 	});
 
+	test("/update model adopts only the new model template and keeps every other saved input", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-model-only-update-"));
+		const modelsJson = (template: string) => ({
+			providers: { faux: { modelOverrides: { "faux-1": { modelSection: template } } } },
+		});
+		try {
+			const first = await createHarness({
+				modelsJson: modelsJson("Alpha serves {model}."),
+				sessionManager: SessionManager.create(dir, join(dir, "sessions")),
+			});
+			first.setResponses([fauxAssistantMessage("first")]);
+			await first.session.prompt("one");
+			const sessionFile = first.sessionManager.getSessionFile()!;
+			const savedBefore = first.sessionManager.getSavedSystemPrompt()!;
+			first.cleanup();
+
+			const second = await createHarness({
+				modelsJson: modelsJson("Bravo serves {model}."),
+				sessionManager: SessionManager.open(sessionFile),
+			});
+			try {
+				second.session.reloadModelSectionFromFiles();
+				const savedAfter = second.sessionManager.getSavedSystemPrompt()!;
+				expect(savedAfter.sections?.model).toBe("<model>\nBravo serves Faux Model.\n</model>");
+				const beforeOther = Object.fromEntries(
+					Object.entries(savedBefore.sections ?? {}).filter(([name]) => name !== "model"),
+				);
+				const afterOther = Object.fromEntries(
+					Object.entries(savedAfter.sections ?? {}).filter(([name]) => name !== "model"),
+				);
+				expect(afterOther).toEqual(beforeOther);
+				expect(savedAfter.options?.customPrompt).toEqual(savedBefore.options?.customPrompt);
+			} finally {
+				second.cleanup();
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	test("resume keeps the saved section template and re-renders its values", async () => {
 		// Only the template is frozen with a session: a resumed session keeps the spelling its
 		// prompt was built with, while the values substituted into it follow the model the next

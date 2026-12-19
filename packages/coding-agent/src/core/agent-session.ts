@@ -3594,7 +3594,9 @@ export class AgentSession {
 			hiddenTools: [...this._hiddenDeclarations],
 			// A restored session rebuilds with its saved section template (captured.model carries
 			// it, or its absence); only a fresh session reads models.json.
-			model: captured ? captured.model : (this._baseSystemPromptOptions.model ?? this._promptModel()),
+			model: captured
+				? (captured.model ?? this._promptModel())
+				: (this._baseSystemPromptOptions.model ?? this._promptModel()),
 			toolSnippets: captured ? this._mergeCapturedInputs(captured.toolSnippets, liveSnippets) : liveSnippets,
 			toolGuidelines: captured ? this._mergeCapturedInputs(captured.toolGuidelines, liveGuidelines) : liveGuidelines,
 		});
@@ -3964,7 +3966,7 @@ export class AgentSession {
 	 * base system prompt once. Use to update a resumed session with the latest
 	 * APPEND_SYSTEM.md / SYSTEM.md / skill contents.
 	 */
-	private reloadFromFiles(options: { systemPrompt?: boolean; skills?: boolean }): void {
+	private reloadFromFiles(options: { systemPrompt?: boolean; skills?: boolean; modelSection?: boolean }): void {
 		// A merged replay never holds null (nulls delete entries), but the
 		// SystemMessage type allows them, so narrow to plain sections here.
 		const currentSections: Record<string, string> = {};
@@ -3985,12 +3987,16 @@ export class AgentSession {
 			this._resourceLoader.reloadSkills();
 			this._effectiveSkills = undefined;
 		}
-		// An explicit reload deliberately refreshes from disk; the prompt built
-		// here becomes the new baseline once persisted, rendered dynamically.
-		// Dropping the frozen model section template lets the reload adopt the
-		// current models.json one - this command is the way to force that.
-		this._restoredPromptInputs = undefined;
-		this._baseSystemPromptOptions.model = undefined;
+		if (options.modelSection) {
+			// Model-only reloads keep every other captured input; clearing just the captured template
+			// lets the rebuild adopt models.json without rereading context files or skills.
+			if (this._restoredPromptInputs) this._restoredPromptInputs.model = undefined;
+			this._baseSystemPromptOptions.model = undefined;
+		} else {
+			// An explicit full reload deliberately refreshes from disk and adopts models.json too.
+			this._restoredPromptInputs = undefined;
+			this._baseSystemPromptOptions.model = undefined;
+		}
 		this._commitBaseSystemPrompt(this._rebuildSystemPrompt(this.getActiveToolNames()), true);
 		this._applyPromptToTranscript();
 	}
@@ -4010,6 +4016,11 @@ export class AgentSession {
 	 */
 	reloadSkillsFromFiles(): void {
 		this.reloadFromFiles({ skills: true });
+	}
+
+	/** Reload only the models.json model-section template, keeping every other saved prompt input. */
+	reloadModelSectionFromFiles(): void {
+		this.reloadFromFiles({ modelSection: true });
 	}
 
 	/** Reload both the system prompt and skills from disk, then persist. */

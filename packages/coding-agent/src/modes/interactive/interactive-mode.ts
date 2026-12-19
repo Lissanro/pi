@@ -8884,7 +8884,12 @@ export class InteractiveMode {
 			this.showUpdateResult(before, "Updated skills from current files");
 			return;
 		}
-		this.showError(`Unknown /update target: ${arg}. Usage: /update [all|system-prompt|skills|undo]`);
+		if (target === "model" || target === "model-template") {
+			this.session.reloadModelSectionFromFiles();
+			this.showUpdateResult(before, "Updated model section template from models.json");
+			return;
+		}
+		this.showError(`Unknown /update target: ${arg}. Usage: /update [all|system-prompt|skills|model|undo]`);
 	}
 
 	/**
@@ -8945,7 +8950,7 @@ export class InteractiveMode {
 			info += `${theme.fg("dim", "Append:")}\n${appendPaths}\n`;
 		}
 		info += `${theme.fg("dim", "Length:")} ${prompt.length} characters\n`;
-		info += `\n${theme.fg("dim", "Usage:")} /system-prompt [set <text>|clear] | /update [all|system-prompt|skills]\n`;
+		info += `\n${theme.fg("dim", "Usage:")} /system-prompt [set <text>|clear] | /update [all|system-prompt|skills|model]\n`;
 
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new Text(info, 1, 0));
