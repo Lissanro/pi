@@ -3785,10 +3785,15 @@ export class AgentSession {
 				const savedTemplate = savedModel?.template ?? legacyModelSection;
 				const pinnedModel: SystemPromptModel = {
 					...currentModel,
+					// A snapshot that has options.model but no template yet froze values, not a template.
+					// Only the legacy modelSection field is literal; otherwise the live default/models.json
+					// template renders the resident identity read before each request.
 					template:
 						savedSection === undefined
 							? false
-							: (savedTemplate ?? savedSection.replace(/^<model>\n/, "").replace(/\n<\/model>$/, "")),
+							: savedModel !== undefined
+								? (savedTemplate ?? currentModel.template)
+								: (savedTemplate ?? savedSection.replace(/^<model>\n/, "").replace(/\n<\/model>$/, "")),
 				};
 				if (this._noModelSection) pinnedModel.template = false;
 				if (saved.options) {

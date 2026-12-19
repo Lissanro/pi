@@ -1,5 +1,9 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, getCurrentSystemMessage, type TranscriptContext } from "@earendil-works/pi-ai";
 import { describe, expect, test } from "vitest";
+import { SessionManager } from "../src/core/session-manager.ts";
 import { createHarness, type Harness } from "./suite/harness.ts";
 
 /** The model section the request's system messages resolve to. */
@@ -199,6 +203,40 @@ describe("model section resident identity", () => {
 		} finally {
 			stub.restore();
 			harness.cleanup();
+		}
+	});
+
+	test("resume without a saved template uses the live template instead of the rendered text", async () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-resident-resume-"));
+		const sessionManager = SessionManager.create(dir, join(dir, "sessions"));
+		const modelsJson = { providers: { faux: { baseUrl: "http://localhost:5000/v1" } } };
+		const first = await createHarness({ sessionManager, modelsJson });
+		first.setResponses([fauxAssistantMessage("first")]);
+		await first.session.prompt("one");
+		const saved = sessionManager.getSavedSystemPrompt();
+		expect(saved?.options?.model?.template).toBeUndefined();
+		expect(saved?.sections?.model).toContain("Faux Model");
+		first.cleanup();
+
+		const second = await createHarness({ sessionManager, modelsJson });
+		// The resume restores the saved model id; give that model its real endpoint without
+		// triggering a model switch, which would intentionally re-adopt the template.
+		second.session.agent.state.model = { ...second.session.agent.state.model, baseUrl: "http://localhost:5000/v1" };
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			second.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("second");
+				},
+			]);
+			await second.session.prompt("two");
+			expect(requestModelSection(requests[0]!)).toContain("Kimi-K3-2.8t");
+			expect(requestModelSection(requests[0]!)).not.toContain("Running model Faux Model");
+		} finally {
+			stub.restore();
+			second.cleanup();
 		}
 	});
 
