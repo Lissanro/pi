@@ -614,6 +614,59 @@ describe("AgentSession.applyMessageEdits", () => {
 		await harness.session.continue();
 	});
 
+	it("turns a completed call partial, removes its result, and resumes from the truncated raw", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		const completeRaw =
+			"<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha</parameter></function></tool_call>";
+		const partialRaw = "<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha beta";
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					{
+						...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha" }, { id: "tc1" }),
+						raw: completeRaw,
+					},
+				],
+				{ stopReason: "toolUse" },
+			),
+			(context, options) => {
+				expect(options?.returnPrefill).toBe(true);
+				const last = context.messages.at(-1);
+				expect(last?.role).toBe("assistant");
+				if (last?.role !== "assistant" || !Array.isArray(last.content)) throw new Error("expected a prefill");
+				expect(last.content.find((block) => block.type === "toolCall")?.raw).toBe(partialRaw);
+				return fauxAssistantMessage(
+					[
+						{
+							...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha beta done" }, { id: "tc1" }),
+							raw: `${partialRaw} done</parameter></function></tool_call>`,
+						},
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+		]);
+		await harness.session.prompt("write");
+		harness.sessionManager.appendMessage({
+			role: "toolResult",
+			toolCallId: "tc1",
+			toolName: "write",
+			content: [{ type: "text", text: "written" }],
+			isError: false,
+			timestamp: Date.now(),
+		});
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+		const edited =
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_content>alpha beta</pi_tool_call_content></pi_tool_call></pi_edit>';
+		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+		expect(harness.session.messages.at(-1)?.role).toBe("assistant");
+		await harness.session.continue();
+	});
+
 	it("marks an edited partial call done and continues with a fresh response", async () => {
 		const harness = await createHarness();
 		harnesses.push(harness);

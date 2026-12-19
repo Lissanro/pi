@@ -3211,6 +3211,12 @@ export class AgentSession {
 		const followerEntries = branch.slice(targetIndex + 1);
 		const overrideById = new Map((block.toolResults ?? []).map((result) => [result.id, result]));
 		const blockCallIds = new Set(block.content.filter((c) => c.type === "toolCall").map((c) => c.id));
+		const partialCallIds = new Set(
+			block.content
+				.filter((c): c is ToolCall & { editState?: "partial" | "aborted" | "done" } => c.type === "toolCall")
+				.filter((c) => c.editState === "partial")
+				.map((c) => c.id),
+		);
 
 		// Translations from old follower entry ids to the copies appended on the
 		// new branch, used to repoint a carried compaction's firstKeptEntryId at
@@ -3245,6 +3251,8 @@ export class AgentSession {
 			const followerMessage = followerEntry.message as Message | CustomMessage | BashExecutionMessage;
 			if (followerMessage.role === "toolResult") {
 				const toolCallId = (followerMessage as ToolResultMessage).toolCallId;
+				// A partial call has not run, so its original result never follows the edited version.
+				if (partialCallIds.has(toolCallId) && !overrideById.has(toolCallId)) continue;
 				if (!blockCallIds.has(toolCallId) && !overrideById.has(toolCallId)) continue;
 				const override = overrideById.get(toolCallId);
 				if (override) {

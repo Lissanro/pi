@@ -30,6 +30,7 @@
 
 ### Fixed
 
+- Fixed completed tool calls edited back to `state="partial"`: raw continuation tokens now stop at the edited argument's ending instead of retaining closing tags, and tool results omitted from a partial edit are not copied onto the new swipe, so `/continue` resumes the edited partial call
 - Fixed resumed sessions freezing a rendered `<model>` section as a literal template when their saved options predated the template field: the live default or models.json template now renders the probed resident model instead of keeping the declared name and invalidating the cache. Only the legacy `modelSection` field remains a literal template
 - Fixed `/edit` losing interrupted tool calls: arguments now use literal `<pi_tool_call_<field>>` text with typed non-string fields instead of fragile JSON, while `state="partial|aborted|done"` controls continuation. Partial edits reconstruct raw continuation tokens internally, completed states continue with a fresh response, unchanged edits avoid spurious swipes, and a malformed typed field preserves only its own edit block while other blocks apply
 - Fixed the self-hosted model catalog probe treating an empty catalog as an undetermined provider: a server still loading its model is retryable, so the `<model>` section keeps probing instead of sending the declared models.json identity just before the loaded server answers

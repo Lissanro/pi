@@ -989,6 +989,14 @@ function editedPartialRaw(original: ToolCall | undefined, edited: EditableToolCa
 		if (typeof before !== "string" || typeof value !== "string" || !raw.includes(before)) return raw;
 		raw = raw.replace(before, value);
 	}
+	// A completed call carries closing tags after its last argument. Partial means the stream
+	// stops at the edited argument's ending, so those tags are removed before prefill continuation.
+	const last = Object.values(edited.arguments).at(-1);
+	if (typeof last === "string") {
+		const end = raw.lastIndexOf(last);
+		const suffix = end >= 0 ? raw.slice(end + last.length) : "";
+		if (end >= 0 && /^(?:\s*<\/[^>]+>)+\s*$/u.test(suffix)) raw = raw.slice(0, end + last.length);
+	}
 	return raw;
 }
 
