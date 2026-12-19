@@ -2992,7 +2992,7 @@ export class AgentSession {
 					// The id=0 edit becomes a new swipe version of the latest message
 					// instead of replacing it. Targets resolve from the snapshot so
 					// appends applied later cannot shift them.
-					const target = editableEntries[editableEntries.length - 1];
+					const target = this._editZeroTarget(block, editableEntries);
 					if (!target) {
 						throw new Error("No message to edit at id=0");
 					}
@@ -3249,6 +3249,9 @@ export class AgentSession {
 			}
 			if (followerEntry.type !== "message") continue;
 			const followerMessage = followerEntry.message as Message | CustomMessage | BashExecutionMessage;
+			// A partial edit resumes from its own point in the transcript: later conversation stays
+			// on the original version instead of becoming a completed continuation target.
+			if (partialCallIds.size > 0 && followerMessage.role !== "toolResult") continue;
 			if (followerMessage.role === "toolResult") {
 				const toolCallId = (followerMessage as ToolResultMessage).toolCallId;
 				// A partial call has not run, so its original result never follows the edited version.
@@ -3438,6 +3441,33 @@ export class AgentSession {
 	/** Completed stop reason for an edited assistant message: toolUse if it has tool calls, stop otherwise. */
 	private _completedAssistantStopReason(block: ParsedEditBlock | ParsedSwipeBlock): AssistantMessage["stopReason"] {
 		return block.content.some((c) => c.type === "toolCall") ? "toolUse" : "stop";
+	}
+
+	/**
+	 * Target for an id=0 edit. A block that edits an existing tool call belongs to that call's
+	 * message even when later assistant responses followed it; targeting by id preserves the raw
+	 * continuation state and attaches the new swipe to the correct message.
+	 */
+	private _editZeroTarget(
+		block: ParsedEditBlock,
+		editableEntries: Array<{ entryId: string; message: AgentMessage }>,
+	): { entryId: string; message: AgentMessage } {
+		const callIds = new Set(
+			block.content.filter((content) => content.type === "toolCall").map((content) => content.id),
+		);
+		if (callIds.size > 0) {
+			for (let index = editableEntries.length - 1; index >= 0; index--) {
+				const candidate = editableEntries[index]!;
+				if (candidate.message.role !== "assistant") continue;
+				const content = (candidate.message as AssistantMessage).content;
+				if ([...callIds].every((id) => content.some((block) => block.type === "toolCall" && block.id === id))) {
+					return candidate;
+				}
+			}
+		}
+		const latest = editableEntries[editableEntries.length - 1];
+		if (!latest) throw new Error("No message to edit at id=0");
+		return latest;
 	}
 
 	private getEditableMessageEntries(): Array<{ entryId: string; message: AgentMessage }> {
