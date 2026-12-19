@@ -2498,26 +2498,27 @@ export class AgentSession {
 		// after a non-assistant entry is a degenerate (aborted empty) version
 		// and stays swipeable, so the group is never lost after an abort.
 		let unit: SessionMessageEntry | undefined;
+		// A real response takes precedence over trailing empty abort notices. Without this,
+		// a chain of aborted empty continuations hid the meaningful message's whole swipe group.
 		for (let i = entries.length - 1; i >= 0; i--) {
 			const entry = entries[i];
 			if (entry.type !== "message") continue;
 			const message = entry.message;
-			if (message.role === "toolResult") continue;
-			// A system message at the tail is a prompt patch: prompt state, not a
-			// swipe unit. The swipeable unit sits before it.
-			if (message.role === "system") continue;
-			if (message.role === "assistant") {
-				if (isHarnessMessage(message)) {
-					const parent = entry.parentId ? this.sessionManager.getEntry(entry.parentId) : undefined;
-					if (parent?.type === "message" && parent.message.role === "assistant") continue;
-				}
-				unit = entry;
-			} else if (message.role === "user") {
-				// User messages cannot be regenerated, but they can be versioned
-				// by /edit, and their versions are navigable.
-				unit = entry;
-			}
+			if (message.role === "toolResult" || message.role === "system") continue;
+			if (message.role === "assistant" && isHarnessMessage(message)) continue;
+			unit = entry;
 			break;
+		}
+		if (!unit) {
+			// Only an empty aborted response exists: keep the degenerate version swipeable.
+			for (let i = entries.length - 1; i >= 0; i--) {
+				const entry = entries[i];
+				if (entry.type !== "message") continue;
+				const message = entry.message;
+				if (message.role === "toolResult" || message.role === "system") continue;
+				unit = entry;
+				break;
+			}
 		}
 		if (!unit || unit.parentId === null) return undefined;
 		const anchorEntryId = unit.parentId;
@@ -6802,7 +6803,10 @@ export class AgentSession {
 	private _continuationTail(): AgentMessage | undefined {
 		const stripped = stripTrailingHarnessMessages(this.agent.state.messages);
 		for (let i = stripped.length - 1; i >= 0; i--) {
-			if (stripped[i]!.role !== "system") return stripped[i];
+			const message = stripped[i]!;
+			// Prompt patches and empty abort notices can interleave at the tail. Skip both so a
+			// meaningful response before them remains the continuation and swipe unit.
+			if (message.role !== "system" && !isHarnessMessage(message)) return message;
 		}
 		return undefined;
 	}

@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- Fixed trailing abort notices and prompt patches hiding a meaningful response: continuation and swipe-unit selection now skip both interleaved empty abort messages and system patches, restoring `/continue` for reasoning-only responses and the full swipe group instead of a single empty version
 - Fixed partial edits applied to a current tool-call version that already lost its raw tokens: raw continuation state is now reconstructed from any earlier raw-bearing version of the same call id, so reapplying the edit creates a continuable swipe instead of an unchanged raw-less message
 - Fixed `/edit id=0` targeting the latest assistant message instead of the message owning the edited tool call when later responses exist: target lookup now uses the tool-call id, raw continuation state is preserved, and later conversation followers stay on the original version so `/continue` resumes the edited partial call
 - Fixed completed tool calls edited back to `state="partial"`: raw continuation tokens now stop at the edited argument's ending instead of retaining closing tags, and tool results omitted from a partial edit are not copied onto the new swipe, so `/continue` resumes the edited partial call

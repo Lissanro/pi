@@ -110,6 +110,36 @@ describe("AgentSession continue with prefill", () => {
 		expect(getMessageText(harness.session.messages[2]!)).toBe("Partial response continued");
 	});
 
+	it("continues a reasoning-only response past trailing abort notices and prompt patches", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage([fauxThinking("partial thought")], { stopReason: "aborted" }),
+			fauxAssistantMessage([fauxThinking("partial thought"), fauxText("continued thought")]),
+		]);
+		await harness.session.prompt("think");
+		const meaningful = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		harness.sessionManager.appendMessage(fauxAssistantMessage([], { stopReason: "aborted" }));
+		harness.sessionManager.appendMessage({
+			role: "system",
+			content: "",
+			sections: { model: "<model>updated</model>" },
+			timestamp: Date.now(),
+		});
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+
+		const group = harness.session.getSwipeGroup();
+		expect(group?.anchorEntryId).toBe(meaningful?.parentId);
+		expect(group?.versions).toHaveLength(1);
+		await harness.session.continue();
+		expect(getAssistantTexts(harness)).toEqual(["", "continued thought"]);
+	});
+
 	it("resumes an interrupted tool call without losing the original reasoning or raw tokens", async () => {
 		const writeSchema = {
 			type: "object",
