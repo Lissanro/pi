@@ -26,6 +26,7 @@ function createSession(options: {
 	toolUsage?: AssistantUsage;
 	usingSubscription?: boolean;
 	routedModel?: { model: { id: string }; thinkingLevel?: string };
+	residentModelName?: string;
 }): AgentSession {
 	const usage = options.usage;
 	const entries: Array<Record<string, unknown>> = [];
@@ -84,6 +85,7 @@ function createSession(options: {
 		},
 		getContextUsage: () => ({ contextWindow: 200_000, percent: 12.3, tokens: 24_600 }),
 		routedModel: options.routedModel,
+		residentModelName: options.residentModelName,
 		modelRuntime: {
 			isUsingSubscription: () => options.usingSubscription ?? false,
 		},
@@ -191,6 +193,25 @@ describe("FooterComponent width handling", () => {
 		const statsLine = stripAnsi(footer.render(120)[1]);
 
 		expect(statsLine).toContain("auto \u2022 high \u2192 gpt-5.6-luna \u2022 medium");
+	});
+
+	it("shows the resident model and truncates its ending to fit", () => {
+		const resident = "Kimi-K3.1-Pro-GGUF-KLX-IQ2_XXS-00001-of-00017";
+		const session = createSession({ sessionName: "", modelId: "primary", residentModelName: resident });
+		const footer = new FooterComponent(session, createFooterData(1));
+
+		expect(stripAnsi(footer.render(120)[1])).toContain(resident);
+		const narrow = stripAnsi(footer.render(60)[1]);
+		expect(visibleWidth(narrow)).toBeLessThanOrEqual(60);
+		expect(narrow).toContain("Kimi-K3.1-Pro-GGUF-KLX-IQ2");
+		expect(narrow).not.toContain(resident);
+		expect(narrow).not.toContain("primary");
+	});
+
+	it("keeps the declared model when the endpoint determines no resident identity", () => {
+		const session = createSession({ sessionName: "", modelId: "primary" });
+		const footer = new FooterComponent(session, createFooterData(1));
+		expect(stripAnsi(footer.render(120)[1])).toContain("primary");
 	});
 
 	it("includes summary and tool result usage in the total cost", () => {

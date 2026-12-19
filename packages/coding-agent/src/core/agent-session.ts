@@ -1999,6 +1999,11 @@ export class AgentSession {
 		return live.view;
 	}
 
+	/** The resident model name read from the last catalog probe, when the endpoint determines one. */
+	get residentModelName(): string | undefined {
+		return this._residentModelIdentity;
+	}
+
 	/**
 	 * Render the model section for the request about to be sent. A self-hosted server answers with
 	 * whatever core it was started with, so its catalog is read before every request. An unreachable

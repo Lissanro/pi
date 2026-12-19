@@ -228,8 +228,8 @@ export class FooterComponent implements Component {
 
 		let statsLeft = statsParts.join(" ");
 
-		// Add model name on the right side, plus thinking level if model supports it
-		const modelName = state.model?.id || "no-model";
+		// Add the resident model name when the endpoint reports one, plus thinking level.
+		const modelName = this.session.residentModelName ?? state.model?.id ?? "no-model";
 
 		let statsLeftWidth = visibleWidth(statsLeft);
 
