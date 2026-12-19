@@ -25,13 +25,16 @@ function createTempDir(): string {
 	return dir;
 }
 
-function createResourceLoader(append: string): ResourceLoader {
+function createResourceLoader(
+	append: string,
+	agentsFiles: Array<{ path: string; content: string }> = [],
+): ResourceLoader {
 	return {
 		getExtensions: () => ({ extensions: [], errors: [], runtime: createExtensionRuntime() }),
 		getSkills: () => ({ skills: [], diagnostics: [] }),
 		getPrompts: () => ({ prompts: [], diagnostics: [] }),
 		getThemes: () => ({ themes: [], diagnostics: [] }),
-		getAgentsFiles: () => ({ agentsFiles: [] }),
+		getAgentsFiles: () => ({ agentsFiles }),
 		getSystemPrompt: () => undefined,
 		getSystemPromptSource: () => undefined,
 		getAppendSystemPrompt: () => [append],
@@ -100,6 +103,29 @@ describe("system prompt persistence and restore", () => {
 		expect(resumed.systemPrompt).toBe(savedOnFirstRun);
 		expect(resumed.systemPrompt).toContain("append-v1");
 		expect(resumed.systemPrompt).not.toContain("append-v2");
+		resumed.dispose();
+	});
+
+	test("restores saved AGENTS.md inputs instead of rereading them on resume", async () => {
+		const cwd = createTempDir();
+		const sessionManager = SessionManager.create(cwd);
+		const first = await createSession(
+			cwd,
+			sessionManager,
+			createResourceLoader("append-v1", [{ path: "AGENTS.md", content: "saved agents text" }]),
+		);
+		expect(first.systemPrompt).toContain("saved agents text");
+		const savedOnFirstRun = sessionManager.getSavedSystemPrompt()?.systemPrompt;
+		first.dispose();
+
+		const resumed = await createSession(
+			cwd,
+			sessionManager,
+			createResourceLoader("append-v2", [{ path: "AGENTS.md", content: "changed agents text" }]),
+		);
+		expect(resumed.systemPrompt).toBe(savedOnFirstRun);
+		expect(resumed.systemPrompt).toContain("saved agents text");
+		expect(resumed.systemPrompt).not.toContain("changed agents text");
 		resumed.dispose();
 	});
 
