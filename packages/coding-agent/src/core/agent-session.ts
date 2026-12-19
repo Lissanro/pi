@@ -3144,6 +3144,32 @@ export class AgentSession {
 	}
 
 	/**
+	 * Supply an earlier raw-bearing version of each edited tool call when the current version lost
+	 * its raw tokens. A previous failed edit can leave the latest version with no raw state; the
+	 * original stream is still in the session history and is the continuation source to reconstruct.
+	 */
+	private _withRawToolCallSources(
+		baseAssistant?: Pick<AssistantMessage, "api" | "provider" | "model" | "usage" | "timestamp"> & {
+			content?: AssistantMessage["content"];
+		},
+	): typeof baseAssistant {
+		if (!baseAssistant?.content) return baseAssistant;
+		const content = baseAssistant.content.map((messageContent) => {
+			if (messageContent.type !== "toolCall" || messageContent.raw !== undefined) return messageContent;
+			for (const entry of this.sessionManager.getEntries()) {
+				if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+				const source = entry.message.content.find(
+					(candidate): candidate is ToolCall =>
+						candidate.type === "toolCall" && candidate.id === messageContent.id && candidate.raw !== undefined,
+				);
+				if (source) return source;
+			}
+			return messageContent;
+		});
+		return { ...baseAssistant, content };
+	}
+
+	/**
 	 * Tool results following the given entry, keyed by tool call id. Expected
 	 * to be the results answering the entry's own tool calls.
 	 */
@@ -3185,7 +3211,7 @@ export class AgentSession {
 	): boolean {
 		const targetEntry = this.sessionManager.getEntry(target.entryId);
 		const baseAssistant = target.message.role === "assistant" ? (target.message as AssistantMessage) : undefined;
-		const message = editBlockToMessage(block, baseAssistant);
+		const message = editBlockToMessage(block, this._withRawToolCallSources(baseAssistant));
 		if (message.role === "assistant") {
 			message.stopReason = this._editedAssistantStopReason(block, [], baseAssistant?.stopReason);
 		}

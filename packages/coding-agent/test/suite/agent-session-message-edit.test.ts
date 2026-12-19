@@ -708,6 +708,22 @@ describe("AgentSession.applyMessageEdits", () => {
 			.getBranch()
 			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
 		const originalParent = writeEntry?.parentId;
+		if (!writeEntry || writeEntry.type !== "message" || writeEntry.message.role !== "assistant") {
+			throw new Error("expected the original assistant entry");
+		}
+		if (!originalParent) throw new Error("expected the original parent entry");
+		// A later failed edit left the current version without raw tokens. The original version is
+		// still the only continuation source.
+		const withoutRaw = {
+			...writeEntry.message,
+			content: writeEntry.message.content.map((content) => {
+				if (content.type !== "toolCall") return content;
+				const { raw: _raw, ...call } = content;
+				return call;
+			}),
+		};
+		harness.sessionManager.branch(originalParent);
+		harness.sessionManager.appendMessage(withoutRaw);
 		harness.sessionManager.appendMessage({
 			role: "toolResult",
 			toolCallId: "tc1",

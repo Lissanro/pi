@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- Fixed partial edits applied to a current tool-call version that already lost its raw tokens: raw continuation state is now reconstructed from any earlier raw-bearing version of the same call id, so reapplying the edit creates a continuable swipe instead of an unchanged raw-less message
 - Fixed `/edit id=0` targeting the latest assistant message instead of the message owning the edited tool call when later responses exist: target lookup now uses the tool-call id, raw continuation state is preserved, and later conversation followers stay on the original version so `/continue` resumes the edited partial call
 - Fixed completed tool calls edited back to `state="partial"`: raw continuation tokens now stop at the edited argument's ending instead of retaining closing tags, and tool results omitted from a partial edit are not copied onto the new swipe, so `/continue` resumes the edited partial call
 - Fixed resumed sessions freezing a rendered `<model>` section as a literal template when their saved options predated the template field: the live default or models.json template now renders the probed resident model instead of keeping the declared name and invalidating the cache. Only the legacy `modelSection` field remains a literal template
