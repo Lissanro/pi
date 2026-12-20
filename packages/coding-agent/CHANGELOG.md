@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- Fixed `/continue` replaying empty abort/error notices after session projection rebuilds: harness-only assistant notices are now filtered at LLM conversion everywhere, so a completed tool result resumes without replayed empty assistant turns or synthetic `---` user separators
 - Fixed `/model` and model cycling leaving the previous resident model name in the footer until a later prompt: explicit switches now probe the selected self-hosted catalog immediately and clear an undetermined identity
 - Fixed the thinking level selectors showing token budgets (`high` as ~16k tokens, `xhigh` as ~32k) that most models do not use: adaptive Claude, GPT-5 and Gemini 3 models take an effort level, and budget-based models send 16k tokens for `xhigh` too. The selectors now describe the levels without token counts
 - Fixed the chat giving no sign that earlier messages are gone after a compaction while the session is open: the redrawn chat started at the first kept message, with the summary further down. The top of the chat now shows a box saying the earlier messages were compacted into the summary below and that `/tree` shows the full history. A reopened session already starts with the summary and shows no box

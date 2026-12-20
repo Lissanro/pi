@@ -5,7 +5,7 @@
  * and provides a transformer to convert them to LLM-compatible messages.
  */
 
-import type { AgentMessage } from "@earendil-works/pi-agent-core";
+import { type AgentMessage, isHarnessMessage } from "@earendil-works/pi-agent-core";
 import type { ImageContent, Message, TextContent } from "@earendil-works/pi-ai";
 import { separateConsecutiveAssistantMessages } from "@earendil-works/pi-ai";
 
@@ -191,9 +191,11 @@ export function convertToLlm(messages: AgentMessage[]): Message[] {
 						],
 						timestamp: m.timestamp,
 					};
+				case "assistant":
+					// Empty abort/error notices belong to the harness display, never to model context.
+					return isHarnessMessage(m) ? undefined : m;
 				case "system":
 				case "user":
-				case "assistant":
 				case "toolResult":
 					return m;
 				default:

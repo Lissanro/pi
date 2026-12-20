@@ -230,6 +230,41 @@ describe("AgentSession continue with prefill", () => {
 		}
 	});
 
+	it("resumes a completed tool result without replaying abort notices", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("doesnotexist", {}), { stopReason: "toolUse" }),
+			fauxAssistantMessage([], { stopReason: "aborted" }),
+		]);
+		await harness.session.prompt("start");
+		// Rebuilding from the log must not resurrect dismissed abort notifications into the request.
+		harness.sessionManager.appendMessage(fauxAssistantMessage([], { stopReason: "aborted" }));
+		const model = harness.getModel();
+		harness.sessionManager.appendModelChange(model.provider, model.id);
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+
+		let sent: Message[] | undefined;
+		let returnPrefill: boolean | undefined;
+		harness.setResponses([
+			(context, options) => {
+				sent = context.messages;
+				returnPrefill = options?.returnPrefill;
+				return fauxAssistantMessage("resumed");
+			},
+		]);
+		await harness.session.continue();
+
+		expect(returnPrefill).toBeFalsy();
+		expect(sent!.filter((message) => message.role !== "system").at(-1)?.role).toBe("toolResult");
+		expect(sent!.filter((message) => message.role === "user")).toHaveLength(1);
+		expect(sent!.some((message) => message.role === "user" && getMessageText(message) === "---")).toBe(false);
+		expect(sent!.some((message) => message.role === "assistant" && message.content.length === 0)).toBe(false);
+	});
+
 	it("refuses to continue a completed response instead of regenerating it", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
