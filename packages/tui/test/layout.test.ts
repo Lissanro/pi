@@ -26,6 +26,18 @@ function rowOf(components: readonly Component[], width: number, index: number): 
 	return components.slice(0, index).reduce((rows, component) => rows + component.render(width).length, 0);
 }
 
+/** Run a resize-anchoring test with the wrapping those row expectations depend on. */
+function itWithWrappedText(name: string, fn: () => void): void {
+	it(name, () => {
+		setWrapLinesToWidth(true);
+		try {
+			fn();
+		} finally {
+			setWrapLinesToWidth(false);
+		}
+	});
+}
+
 describe("viewport layout", () => {
 	it("allocates vertical grow space deterministically", () => {
 		const frame = renderLayoutFrame(
@@ -227,7 +239,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: a width change rewraps the transcript; the text at the top stays at the top.
-	it("keeps the top message in view when the width changes", () => {
+	itWithWrappedText("keeps the top message in view when the width changes", () => {
 		const messages = Array.from({ length: 10 }, (_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0));
 		const nested = new Container();
 		for (const message of messages.slice(2)) nested.addChild(message);
@@ -252,7 +264,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: rows of a message rewrap unevenly, so the row is found by the text above it, not by a fraction of rows.
-	it("finds the top row inside a message by the text above it", () => {
+	itWithWrappedText("finds the top row inside a message by the text above it", () => {
 		const long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike";
 		const messages = [
 			new Text(`a\nb\nc\n${long}`, 0, 0),
@@ -282,7 +294,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: a rule's length follows the width, so its characters are not counted as text.
-	it("does not count box-drawing decorations as text", () => {
+	itWithWrappedText("does not count box-drawing decorations as text", () => {
 		const body = new Text(WORDS, 0, 0);
 		const ruled: Component = { render: (width) => ["─".repeat(width), ...body.render(width)], invalidate: () => {} };
 		const document = new Container();
@@ -297,7 +309,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: each of several blank rows keeps its place.
-	it("keeps the place among blank rows", () => {
+	itWithWrappedText("keeps the place among blank rows", () => {
 		const messages: Component[] = Array.from(
 			{ length: 8 },
 			(_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0),
@@ -315,7 +327,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: a resize that reaches the end does not start following it, and resizing back returns to the anchor.
-	it("does not follow the end after a resize reaches it", () => {
+	itWithWrappedText("does not follow the end after a resize reaches it", () => {
 		const messages = Array.from({ length: 4 }, (_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0));
 		const document = new Container();
 		for (const message of messages) document.addChild(message);
@@ -336,7 +348,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: the same component instance shown more than once is told apart by its place in the tree.
-	it("anchors a repeated component instance at its own place", () => {
+	itWithWrappedText("anchors a repeated component instance at its own place", () => {
 		const separator = new Text("---", 0, 0);
 		const document = new Container();
 		for (let index = 0; index < 8; index++) {
@@ -354,7 +366,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: wrappers around the content's render() and the view's updateLayout() that keep the rows keep the anchoring.
-	it("anchors through wrappers of render() and updateLayout()", () => {
+	itWithWrappedText("anchors through wrappers of render() and updateLayout()", () => {
 		const messages = Array.from({ length: 10 }, (_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0));
 		const document = new Container();
 		for (const message of messages) document.addChild(message);
@@ -372,7 +384,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: a container whose render() adds or removes rows has no child lines matching them to anchor in.
-	it("keeps the row index when the content's rows differ from its child lines", () => {
+	itWithWrappedText("keeps the row index when the content's rows differ from its child lines", () => {
 		const messages = Array.from({ length: 10 }, (_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0));
 		const document = new Container();
 		for (const message of messages) document.addChild(message);
@@ -388,7 +400,7 @@ describe("viewport layout", () => {
 	});
 
 	// #13255: when the component at the top was replaced in the same frame, the row index is kept as before.
-	it("keeps the row index when the top component is gone", () => {
+	itWithWrappedText("keeps the row index when the top component is gone", () => {
 		const messages = Array.from({ length: 8 }, (_, index) => new Text(`message ${index + 1} ${WORDS}`, 0, 0));
 		const document = new Container();
 		for (const message of messages) document.addChild(message);
