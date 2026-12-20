@@ -1690,9 +1690,11 @@ export class AgentSession {
 	}
 
 	private _findPersistedMessageEntryId(message: AgentMessage): string | undefined {
+		const branch = this.sessionManager.getBranch();
 		const mapped = this._entryIdsByMessage.get(message);
-		if (mapped) return mapped;
-		for (const entry of [...this.sessionManager.getBranch()].reverse()) {
+		// Swipe branching can leave a message mapped to a superseded off-branch entry.
+		if (mapped && branch.some((entry) => entry.id === mapped)) return mapped;
+		for (const entry of [...branch].reverse()) {
 			if (entry.type === "message" && entry.message === message) return entry.id;
 		}
 

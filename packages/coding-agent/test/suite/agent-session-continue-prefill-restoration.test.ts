@@ -67,6 +67,36 @@ describe("AgentSession prefill restoration", () => {
 		expect(harness.sessionManager.getEntry(originalEntry!.id)).toBeDefined();
 	});
 
+	it("resolves a candidate on its current branch instead of its stale mapped entry", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("Partial response", { stopReason: "aborted" })]);
+		await harness.session.prompt("Hello");
+		const candidate = harness.session.messages.at(-1)!;
+		if (candidate.role !== "assistant") throw new Error("expected an assistant candidate");
+		const originalEntry = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		if (!originalEntry || !originalEntry.parentId) throw new Error("expected an anchored original entry");
+
+		// The map learned the original entry during the run. Reusing the candidate on a new branch
+		// leaves that mapping stale while the candidate has a perfectly valid current entry.
+		harness.sessionManager.branch(originalEntry.parentId);
+		harness.sessionManager.appendMessage(candidate);
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+		let returnPrefill: boolean | undefined;
+		harness.session.agent.streamFunction = ((_model, _context, options) => {
+			returnPrefill = options?.returnPrefill;
+			return responseStream(fauxAssistantMessage("Partial response continued"));
+		}) as StreamFn;
+
+		await harness.session.continue();
+		expect(returnPrefill).toBe(true);
+	});
+
 	it("refuses prefill capture for an unpersisted candidate without deleting it", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",

@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- Fixed `/continue` failing prefill capture after swipe branching: cached message-entry mappings are now accepted only when the entry is on the active branch, so a valid candidate falls back to its current entry instead of a superseded off-branch id
 - Fixed `/continue` refusing a pre-existing edited partial tool call whose current swipe lost raw tokens: candidate detection now reconstructs the partial stream from an earlier raw-bearing version with edited arguments and truncation preserved, and links the recovered prefill to its original session entry for capture
 - Fixed `/continue` replaying empty abort/error notices after session projection rebuilds: harness-only assistant notices are now filtered at LLM conversion everywhere, so a completed tool result resumes without replayed empty assistant turns or synthetic `---` user separators
 - Fixed `/model` and model cycling leaving the previous resident model name in the footer until a later prompt: explicit switches now probe the selected self-hosted catalog immediately and clear an undetermined identity
