@@ -1,9 +1,11 @@
-// The list's top edge (one height in every state) and a gap between held entries, which loads its entries once drawn.
-// A gap's failed load waits for Retry: the list draws the gap again at every frame it stays in range.
+// The list's top edge (one height in every state) and a gap between held entries, which loads its entries once drawn
+// near the reader (`list/near.ts`). A gap's failed load waits for Retry.
 
 import { Button, Text } from "@earendil-works/elanor-react";
-import { useAction, useMessages } from "@earendil-works/p4/v1/web";
-import { useEffect, useEffectEvent, useSyncExternalStore } from "react";
+import { HistoryIcon, useAction, useMessages } from "@earendil-works/p4/v1/web";
+import { useContext, useEffect, useEffectEvent, useState, useSyncExternalStore } from "react";
+import { useNear } from "../list/near.ts";
+import { RowsAbove } from "../list/rows-above.ts";
 import { messages } from "../messages.ts";
 import type { Gap } from "../rows.ts";
 import { useTranscript } from "../transcript-context.ts";
@@ -14,7 +16,9 @@ export function EdgeRow() {
 	const { t } = useMessages(messages);
 	const { model, feed, deferEarlier } = useTranscript();
 	const { overlap } = useAction(feed);
-	const earlier = useSyncExternalStore(model.subscribe, () => model.earlier());
+	const held = useSyncExternalStore(model.subscribe, () => model.earlier());
+	// Rows above the list's drawn ones: there is more, whatever the model holds.
+	const earlier = useContext(RowsAbove) && held !== "failed" ? "more" : held;
 	switch (earlier) {
 		case "failed":
 			return (
@@ -32,13 +36,37 @@ export function EdgeRow() {
 			if (deferEarlier)
 				return (
 					<div className={styles.edge} data-transcript-edge="more">
-						<Button density="compact" hierarchy="tertiary" onClick={() => model.loadEarlier(overlap)}>
-							{t("loadEarlier")}
-						</Button>
+						<LoadEarlier onClick={() => model.loadEarlier(overlap)} />
 					</div>
 				);
 			return <Edge text={t("earlier")} value={earlier} />;
 	}
+}
+
+/**
+ * The top edge of a conversation not held yet whose start is known (a new session's, its first message on its way): as
+ * the held list's edge will say it.
+ */
+export function StartEdge() {
+	const { t } = useMessages(messages);
+	return <Edge text={t("start")} value="start" />;
+}
+
+/** Manual history loading, at the edge and in the steps view of an older run. */
+export function LoadEarlier({ onClick }: { readonly onClick: () => void }) {
+	const { t } = useMessages(messages);
+	return (
+		<Button
+			className={styles.history}
+			data-transcript-load-earlier=""
+			density="compact"
+			hierarchy="tertiary"
+			iconStart={<HistoryIcon />}
+			onClick={onClick}
+		>
+			{t("loadEarlier")}
+		</Button>
+	);
 }
 
 /** The edge's words in one of its states. */
@@ -50,18 +78,20 @@ function Edge({ text, value }: { readonly text: string; readonly value: string }
 	);
 }
 
-/** A gap: its entries load when it is drawn; a failed load says so, with Retry. */
+/** A gap: its entries load when it is drawn near the reader; a failed load says so, with Retry. */
 export function GapRow({ gap }: { readonly gap: Gap }) {
 	const { t } = useMessages(messages);
 	const { model, feed, loadGapsManually } = useTranscript();
 	const action = useAction(feed);
 	const failed = useSyncExternalStore(model.subscribe, () => model.gapFailed(gap));
+	const [element, setElement] = useState<HTMLElement | null>(null);
+	const near = useNear(element);
 	// The run of the language now (a language change loads nothing again); a gap's page loads beside a page or another
 	// gap's (`overlap`).
 	const run = useEffectEvent(action.overlap);
 	useEffect(() => {
-		if (!loadGapsManually) model.fillGap(gap, run);
-	}, [model, gap, loadGapsManually]);
+		if (!loadGapsManually && near) model.fillGap(gap, run);
+	}, [model, gap, loadGapsManually, near]);
 	if (failed)
 		return (
 			<Failed
@@ -84,7 +114,7 @@ export function GapRow({ gap }: { readonly gap: Gap }) {
 			</div>
 		);
 	return (
-		<Text className={styles.edge} data-transcript-gap="">
+		<Text ref={setElement} className={styles.edge} data-transcript-gap="">
 			{t("gap")}
 		</Text>
 	);

@@ -6,7 +6,9 @@
 // place; a removal under way below it still sweeps everything (by parent); a racing archive and move end in one of
 // the two orders, never in between. Its report, read under the same check, names what is lost where the caller may see
 // it, counts the rest (a thing of a kind stacking nearest the destination replaces with its own is no loss), counts
-// the group uses and every contribution's stored choices, and says when archived sessions are left out.
+// the group uses and every contribution's stored choices, and says when archived sessions are left out. The held
+// preview's refusals the World tells already (no Move at either end, into itself or below it, a kind gone) are its
+// admission's, answered at once.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -183,19 +185,37 @@ describe("moving a workspace", () => {
 		assert.equal(lines().get(w1)!.parent, a);
 	});
 
-	it("needs Move where it is and where it goes, for a caller", async () => {
+	it("needs Move where it is and where it goes, and Share in what moves, for a caller", async () => {
 		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
 		const a = await make(pi, "A");
 		const b = await make(pi, "B");
 		const w1 = await make(a, "W");
 		const caller = { kind: "person", person: ada } as const;
-		// An Editor (Move) at A, a Viewer at B: refused; an Editor at B too: moved.
+		// An Editor (Move) at A, a Viewer at B: refused; an Editor at B too, but only an Editor in W: refused; its Admin
+		// too: moved.
 		await store.setRole({ workspace: a, party: caller, role: "editor", source: BY, by: BY }, context);
 		await store.setRole({ workspace: b, party: caller, role: "viewer", source: BY, by: BY }, context);
 		await refused(store.moveWorkspace({ parent: a, workspace: w1, to: b, caller }, context), "forbidden");
 		await store.setRole({ workspace: b, party: caller, role: "editor", source: BY, by: BY }, context);
+		await refused(store.moveWorkspace({ parent: a, workspace: w1, to: b, caller }, context), "forbidden");
+		await store.setRole({ workspace: w1, party: caller, role: "admin", source: BY, by: BY }, context);
 		await store.moveWorkspace({ parent: a, workspace: w1, to: b, caller }, context);
 		assert.equal(lines().get(w1)!.parent, b);
+	});
+
+	// The security review before the release: an Editor made a place below (its Admin as its maker) and moved a Private
+	// session they didn't see into it, becoming its Admin.
+	it("never lets an Editor take a workspace into a place they made to become its Admin", async () => {
+		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
+		const caller = { kind: "person", person: ada } as const;
+		const a = await make(pi, "A");
+		const kept = await make(a, "Carol's");
+		await store.setPrivate({ workspace: kept, private: true }, context);
+		await store.setRole({ workspace: a, party: caller, role: "editor", source: BY, by: BY }, context);
+		const b = await make(a, "Ada's");
+		await store.setRole({ workspace: b, party: caller, role: "admin", source: BY, by: BY }, context);
+		await refused(store.moveWorkspace({ parent: a, workspace: kept, to: b, caller }, context), "forbidden");
+		assert.equal(lines().get(kept)!.parent, a);
 	});
 
 	it("removes the uses of groups managed by a workspace it leaves; keeps those of groups that stay above", async () => {
@@ -315,6 +335,8 @@ describe("moving a workspace", () => {
 		for (const at of [a, b]) {
 			await store.setRole({ workspace: at, party: caller, role: "editor", source: BY, by: BY }, context);
 		}
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: w1, party: caller, role: "admin", source: BY, by: BY }, context);
 		const [linked] = await Promise.allSettled([
 			store.moveWorkspace({ parent: a, workspace: w1, to: b, caller }, context),
 			store.setRole({ workspace: b, party: caller, role: "viewer", source: BY, by: BY }, context),
@@ -385,6 +407,8 @@ describe("the pre-move report", () => {
 		for (const at of [a, b]) {
 			await store.setRole({ workspace: at, party: caller, role: "editor", source: BY, by: BY }, context);
 		}
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: w1, party: caller, role: "admin", source: BY, by: BY }, context);
 		await store.setRole(
 			{ workspace: a, party: { kind: "person", person: bob }, role: "editor", source: BY, by: BY },
 			context,
@@ -899,6 +923,11 @@ describe("the move's preview, held", () => {
 				{ workspace: at, party: { kind: "person", person: ada }, role: "editor", source: BY, by: BY },
 				context,
 			);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole(
+			{ workspace: moved, party: { kind: "person", person: ada }, role: "admin", source: BY, by: BY },
+			context,
+		);
 		const bobParty = { kind: "person", person: bob } as const;
 		await store.setRole({ workspace: a, party: bobParty, role: "editor", source: BY, by: BY }, context);
 		const lost = await store.make({ kind: Board.name, workspace: a, name: "Box", input: {}, by: BY }, context);
@@ -941,6 +970,11 @@ describe("the move's preview, held", () => {
 				{ workspace: at, party: { kind: "person", person: ada }, role: "editor", source: BY, by: BY },
 				context,
 			);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole(
+			{ workspace: moved, party: { kind: "person", person: ada }, role: "admin", source: BY, by: BY },
+			context,
+		);
 		await store.setRole(
 			{ workspace: a, party: { kind: "person", person: bob }, role: "editor", source: BY, by: BY },
 			context,
@@ -962,6 +996,8 @@ describe("the move's preview, held", () => {
 		const party = { kind: "person", person: ada } as const;
 		for (const at of [a, c])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		const defaults = { kind: Defaults.name, input: {}, by: BY };
 		const ofA = await store.make({ ...defaults, workspace: a, name: "A's defaults" }, context);
 		const group = await store.makeWorkspaceGroup({ workspace: a, name: "A's" }, context);
@@ -990,6 +1026,8 @@ describe("the move's preview, held", () => {
 		const other = await make(pi, "Other");
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		const lost = await store.make({ kind: Board.name, workspace: a, name: "Lost", input: {}, by: BY }, context);
 		const referring = await store.make(
 			{ kind: Board.name, workspace: inner, name: "Choice", input: {}, by: BY },
@@ -1019,6 +1057,8 @@ describe("the move's preview, held", () => {
 		const moved = await make(a, "W");
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		const lost = await store.make({ kind: Defaults.name, workspace: a, name: "Before", input: {}, by: BY }, context);
 		await holdingPreview(ada, { parent: a, workspace: moved, to: b }, async (report, _failures, ctx) => {
 			assert.deepEqual([report.value.things.length, report.value.choices.length], [1, 0]);
@@ -1058,6 +1098,8 @@ describe("the move's preview, held", () => {
 		const moved = await make(a, "W");
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		const box = await store.make({ kind: Board.name, workspace: a, name: "Box", input: {}, by: BY }, context);
 		await holdingPreview(ada, { parent: a, workspace: moved, to: b }, async (report, _failures, ctx) => {
 			const told: string[] = [];
@@ -1108,6 +1150,8 @@ describe("the move's preview, held", () => {
 		const inner = await make(moved, "Inner");
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		await store.setArchived({ parent: moved, workspace: inner, archived: true }, context);
 		await holdingPreview(ada, { parent: a, workspace: moved, to: b }, async (report, _failures, ctx) => {
 			assert.equal(report.value.archivedLeftOut, true);
@@ -1157,6 +1201,8 @@ describe("the move's preview, held", () => {
 		const party = { kind: "person", person: ada } as const;
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		await holdingPreview(ada, { parent: a, workspace: moved, to: b }, async (report, failures, ctx) => {
 			assert.equal(report.value.archivedLeftOut, false);
 			await store.setRole({ workspace: b, party, role: "viewer", source: BY, by: BY }, context);
@@ -1180,6 +1226,8 @@ describe("the move's preview, held", () => {
 		const party = { kind: "person", person: ada } as const;
 		for (const at of [a, b])
 			await store.setRole({ workspace: at, party, role: "editor", source: BY, by: BY }, context);
+		// Share in what moves: a move changes who gets it.
+		await store.setRole({ workspace: moved, party, role: "admin", source: BY, by: BY }, context);
 		const people: PersonId[] = [];
 		for (let i = 0; i < 4; i++) people.push(await store.createPerson({ name: `P${i}`, madeBy: BY }, context));
 		await holdingPreview(ada, { parent: a, workspace: moved, to: b }, async (report, _failures, ctx) => {
@@ -1223,6 +1271,56 @@ describe("the move's preview, held", () => {
 			context,
 		);
 		await assert.rejects(holdingPreview(ada, { parent: a, workspace: moved, to: b }, async () => {}));
+	});
+
+	// The security review before the release: an Editor at both ends read a report of any workspace below, a Private one
+	// they didn't see included (its kind's registration first).
+	it("is denied without Share in the workspace moved", async () => {
+		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
+		const a = await make(pi, "A");
+		const b = await make(pi, "B");
+		const moved = await make(a, "W");
+		for (const at of [a, b])
+			await store.setRole(
+				{ workspace: at, party: { kind: "person", person: ada }, role: "editor", source: BY, by: BY },
+				context,
+			);
+		await assert.rejects(
+			holdingPreview(ada, { parent: a, workspace: moved, to: b }, async () => {}),
+			/nothing given here/,
+		);
+	});
+
+	// A refusal the store's first read made failed the preview's source, which the hold waited out as a dependency's
+	// failure until the getter's deadline (60 s), then `unavailable` ("waiting for …"); the admission's is `forbidden`.
+	it("is refused in words at once into itself or below it, and without Move at the destination", async () => {
+		const owner = await store.machineOwner({}, context);
+		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
+		const a = await make(pi, "A");
+		const b = await make(pi, "B");
+		const moved = await make(a, "W");
+		const below = await make(moved, "Below");
+		const refusedAtOnce = (pattern: RegExp) => (error: unknown) =>
+			isChordError(error) && error.code === "forbidden" && pattern.test(error.message);
+		for (const to of [moved, below])
+			await assert.rejects(
+				holdingPreview(owner.person, { parent: a, workspace: moved, to }, async () => {}),
+				refusedAtOnce(/can't move into itself or below it/),
+				"into itself or below it: the admission's refusal",
+			);
+		await store.setRole(
+			{ workspace: a, party: { kind: "person", person: ada }, role: "admin", source: BY, by: BY },
+			context,
+		);
+		await store.setRole(
+			{ workspace: b, party: { kind: "person", person: ada }, role: "viewer", source: BY, by: BY },
+			context,
+		);
+		await assert.rejects(
+			holdingPreview(ada, { parent: a, workspace: moved, to: b }, async () => {}),
+			refusedAtOnce(/no Move in/),
+			"no Move at the destination: the admission's refusal",
+		);
 	});
 
 	// M2b review (Astra must 4): the move's check refuses every destination while the moved workspace's kind is gone; a
@@ -1289,7 +1387,7 @@ describe("the move's preview, held", () => {
 		// structure.
 		await assert.rejects(
 			holdingPreview(ada, params, async () => {}),
-			(error: unknown) => isChordError(error) && /no Move in/.test(error.message),
+			(error: unknown) => isChordError(error) && error.code === "forbidden" && /no Move in/.test(error.message),
 			"no Move at U: refused as the move would be, not for U's structure",
 		);
 		await w.reload("test-gone-kind", context, gone);

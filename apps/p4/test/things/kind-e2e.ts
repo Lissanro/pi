@@ -1,6 +1,6 @@
 // A kind's end-to-end tests' server: p4's real server (`testServer`) on the checkout's built-in plugins but a copy of
-// those a test edits, so it can edit a kind's facet and apply it as `p4 apply` does (the others load from the checkout,
-// whose builds the run's facet cache serves); people given Editor in Pi, things of a kind made there, roles
+// those a test edits, so it can edit a kind's facet and apply it as `pi-roam apply` does (the others load from the
+// checkout, whose builds the run's facet cache serves); people given Editor in Pi, things of a kind made there, roles
 // on them set, clients signed in as those people (over `/chord`, as a page), and `reload`, a real edit of a kind's
 // facet (its server facet by default) and its rollout.
 
@@ -8,19 +8,9 @@ import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-	type Context,
-	type Host,
-	type KindName,
-	type P4Principal,
-	type Party,
-	type Role,
-	type ThingId,
-	until,
-	type WorkspaceId,
-} from "@earendil-works/p4/v1";
+import type { Context, Host, KindName, P4Principal, Party, Role, ThingId, WorkspaceId } from "@earendil-works/p4/v1";
 import type { ApplyResult, RolloutResult } from "@earendil-works/p4/v1/server";
-import { ids, type TestServer, type TestServerOptions, testServer, within } from "@earendil-works/p4/v1/testing";
+import { type TestServer, type TestServerOptions, testServer } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../../src/things/contract.server.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import { BY, type Person } from "./kind-server.ts";
@@ -53,7 +43,8 @@ export type KindE2E = {
 const PLUGINS = fileURLToPath(new URL("../../plugins/", import.meta.url));
 
 /**
- * Starts p4's real server on the built-in plugins, those in the folders `edited` copies (no tests) loaded in their place,
+ * Starts p4's real server on the built-in plugins, those in the folders `edited` copies (no tests) loaded in their place
+ * as Pi's own (`shipped`),
  * with the plugins `plugins` names beside them (the test model provider for a `testHarness`). `leaveOut` names more
  * built-ins to omit; `bases` has `testServer`'s meaning.
  */
@@ -72,7 +63,7 @@ export async function kindE2E(
 		});
 	const copies = edited.map((folder) => join(root, folder));
 	const t = await testServer(
-		{ ...options, plugins: [...copies, ...plugins], leaveOut: [...edited, ...leaveOut] },
+		{ ...options, plugins, shipped: copies, leaveOut: [...edited, ...leaveOut] },
 		context,
 	).catch(async (error: unknown) => {
 		await rm(dir, { recursive: true, force: true });
@@ -101,11 +92,7 @@ export async function kindE2E(
 			// A new export each time: a second one of the same name would not build.
 			edits += 1;
 			await writeFile(file, `${await readFile(file, "utf8")}\nexport const RELOADED_${edits} = ${edits};\n`);
-			await until(
-				t.plugins,
-				(marks) => marks.dirty.includes(ids.pluginPath(folder)),
-				within("the watcher's marks", context),
-			);
+			// Apply scans the files again, so a missed filesystem event can't block the reload.
 			return t.apply(context);
 		},
 		close: async () => {

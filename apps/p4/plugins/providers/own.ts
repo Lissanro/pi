@@ -18,7 +18,7 @@ import {
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import {
-	type BUILT_IN_MODEL_PROVIDERS,
+	type BuiltInModelProvider,
 	builtInKindOf,
 	COMPATIBLE_APIS,
 	COMPATIBLE_TYPE,
@@ -36,8 +36,7 @@ import {
 import { messages } from "./messages.ts";
 import { providersPlugin } from "./plugin.ts";
 
-/** A built-in model provider kind (see `BUILT_IN_MODEL_PROVIDERS`). */
-export type BuiltInModelProvider = (typeof BUILT_IN_MODEL_PROVIDERS)[number];
+export type { BuiltInModelProvider };
 
 /**
  * One model provider's models (`provider`: its thing's id), one object for every session and page that holds it: its
@@ -110,13 +109,17 @@ export function accountTypeOf(kind: KindName): ProviderTypeId | undefined {
  * never a stored secret. Owners only (`admitOwner`).
  */
 export const ProviderKeys = providersPlugin.remote("keys", {
-	version: 1,
+	// 2: each set answers the revision it committed (what the owner's sheet binds its next save to).
+	version: 2,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
 	state: {},
 	methods: {
-		setKey: method(obj({ provider: ProviderId, value: str({ min: 1, max: 4000 }), revision: ConfigRevision })),
+		setKey: method(
+			obj({ provider: ProviderId, value: str({ min: 1, max: 4000 }), revision: ConfigRevision }),
+			obj({ revision: ConfigRevision }),
+		),
 		setHeader: method(
 			obj({
 				provider: ProviderId,
@@ -124,6 +127,7 @@ export const ProviderKeys = providersPlugin.remote("keys", {
 				value: union([str({ min: 1, max: 4000 }), nul()]),
 				revision: ConfigRevision,
 			}),
+			obj({ revision: ConfigRevision }),
 		),
 		values: method(obj({ provider: ProviderId }), obj({ key: opt(str()), headers: map(str()) })),
 	},

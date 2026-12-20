@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { copyFile, mkdir, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, LocaleChoice, type PersonId, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
@@ -20,6 +20,7 @@ import {
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
 import { meOver } from "../../../test/page-tools.ts";
+import { pluginFile } from "../../../test/support.ts";
 import { Language } from "../language-preference.ts";
 
 /** The person's own modal route at its Preferences section, the language's control there, over home. */
@@ -29,13 +30,13 @@ const trigger = `[data-preference-choice="${Language.name}"]`;
 const choice = `document.querySelector(${JSON.stringify(trigger)})`;
 
 /** The language the control shows. */
-const shown = `${choice}?.textContent`;
+const shown = `${choice}?.lastElementChild?.firstElementChild?.textContent`;
 
 /** Picks `value` from the language's control's list, closed again. */
 async function pick(browser: Browser, value: string) {
 	await browser.click(trigger);
-	await browser.click(`[data-preference-options][data-open] [data-preference-option="${value}"]`);
-	await browser.wait(`document.querySelector("[data-preference-options][data-open]") === null`);
+	await browser.click(`[data-pick-option="${value}"]`);
+	await browser.wait(`document.querySelector("[data-pick-option]") === null`);
 }
 
 async function languages(browser: Browser, locale: string) {
@@ -69,7 +70,7 @@ async function signIn(browser: Browser, page: OpenedPage, person: PersonId, name
 			),
 		context,
 	);
-	await browser.open(`${origin}/_p4/signed-in`);
+	await browser.open(`${origin}/_pi-roam/signed-in`);
 	await browser.evaluate(`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(signIn.token)})`);
 	await browser.open(`${origin}${LANGUAGE}`);
 	await browser.wait(`${choice} !== null`);
@@ -113,7 +114,7 @@ describe("personal language", { skip: BROWSER_SKIP }, () => {
 				assert.ok(await browser.evaluate('document.querySelector("[data-me]").textContent.includes("Sprache")'));
 				// The probe offers no Theme translation: its row's title still reads in English.
 				await browser.wait(
-					`document.querySelector('[data-preference="pi.chrome.theme"]')?.textContent?.startsWith("Theme") === true`,
+					`document.querySelector('[data-preference-choice="pi.chrome.theme"]')?.textContent?.startsWith("Theme") === true`,
 				);
 				await browser.evaluate("window.sameDocument = true");
 				await pick(browser, "en");
@@ -160,12 +161,12 @@ describe("personal language", { skip: BROWSER_SKIP }, () => {
 			await page.open(LANGUAGE);
 			await waitLanguage(browser, "de", "Deutsch");
 			await browser.click(trigger);
-			const option = `document.querySelector('[data-preference-options][data-open] [data-preference-option="de-DE-u-co-phonebk"]')`;
+			const option = `document.querySelector('[data-pick-option="de-DE-u-co-phonebk"]')`;
 			await browser.wait(`${option} !== null`);
 			assert.equal(await browser.evaluate(`${option}.textContent`), "de-DE-u-co-phonebk");
 			assert.equal(
 				await browser.evaluate(
-					`document.querySelector('[data-preference-option="de-Latn-DE-variant1-variant2-variant3"]') === null`,
+					`document.querySelector('[data-pick-option="de-Latn-DE-variant1-variant2-variant3"]') === null`,
 				),
 				true,
 			);
@@ -181,17 +182,17 @@ describe("personal language", { skip: BROWSER_SKIP }, () => {
 				await page.open(LANGUAGE);
 				await waitLanguage(browser, "en", "Browser language");
 				await mkdir(server.userRoot, { recursive: true });
-				const file = join(server.userRoot, "language-probe.web.ts");
+				const file = await pluginFile(server.userRoot, "language-probe", "web.ts");
 				const source = new URL("../../../test/plugins/language-probe/web.ts", import.meta.url);
 				await copyFile(source, file);
 				await server.apply(context);
 				await pick(browser, "de");
 				await waitLanguage(browser, "de", "Deutsch");
 				await browser.evaluate("window.sameDocument = true");
-				await rm(file);
+				await rm(dirname(file), { recursive: true });
 				await server.apply(context);
 				await waitLanguage(browser, "en", "de (not available)");
-				await copyFile(source, file);
+				await copyFile(source, await pluginFile(server.userRoot, "language-probe", "web.ts"));
 				await server.apply(context);
 				await waitLanguage(browser, "de", "Deutsch");
 				assert.equal(await browser.evaluate("window.sameDocument"), true);

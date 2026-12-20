@@ -6,19 +6,22 @@
 // any value or command text.
 
 import {
+	awaitWithContext,
+	BACKGROUND_CONTEXT,
 	type Context,
 	type MessageData,
 	PluginError,
 	type Provider,
 	type Reference,
 	type ThingId,
+	withAbortSignal,
 } from "@earendil-works/p4/v1";
 import { mergeHeaders } from "@earendil-works/p4/v1/server";
 import { parseConfigValue, resolveTemplate, variablesOf } from "./config-value.ts";
 import type { KeyProblem, RequestAuth } from "./contract.ts";
 import { runKeyCommand } from "./key-commands.ts";
 import { messages } from "./messages.ts";
-import type { ProviderVariables, StoredConfig, StoredHeader } from "./own.server.ts";
+import type { ProviderVariables, StoredHeader } from "./own.server.ts";
 import { problemMessage } from "./own.ts";
 import { providersPlugin } from "./plugin.ts";
 import { NO_AMBIENT, nameOf, requestAuth } from "./stored-credential.ts";
@@ -104,8 +107,11 @@ export async function keyAuth(thing: ThingId, pi: Provider, key: string, signal:
 	if (resolve === undefined) return { auth: { apiKey: key }, source: "configured key" };
 	let result: Awaited<ReturnType<typeof resolve>>;
 	try {
-		result = await resolve({ ctx: NO_AMBIENT, credential: { type: "api_key", key }, signal });
+		// The caller waits within `signal` (the request's budget), whether or not the resolver heeds it: its turn is freed.
+		const resolving = resolve({ ctx: NO_AMBIENT, credential: { type: "api_key", key }, signal });
+		result = await awaitWithContext(resolving, withAbortSignal(signal, BACKGROUND_CONTEXT));
 	} catch (error) {
+		signal.throwIfAborted();
 		// Nothing of the thrown value but pi-ai's error code: a provider's may carry the key.
 		throw new PluginError(
 			providersPlugin.id("auth-failed"),
@@ -137,23 +143,15 @@ export function withConfiguredAuth(
 }
 
 /**
- * The headers configured for a request of `model` (none: the provider's alone): the provider's (`provider`, resolved),
- * then the model's definition's, then its override's (pi's `rawModelHeaders`: the override wins), names compared
- * case-insensitively at each step; `undefined` for none. A model's are plain values by rule (`checkConfig`).
+ * The headers configured for a request: the provider's (`provider`, resolved), then its model's (`model`: its
+ * definition's and its override's, `SetupIndex.modelHeaders`) over them, names compared case-insensitively;
+ * `undefined` for none. A model's are plain values by rule (`checkConfig`).
  */
 export function configuredHeaders(
 	provider: Readonly<Record<string, string>>,
-	config: StoredConfig,
-	model: string | undefined,
+	model: Readonly<Record<string, string>> | undefined,
 ): Record<string, string | null> | undefined {
-	const definition = model === undefined ? undefined : config.models.find((one) => one.id === model)?.headers;
-	const override =
-		model !== undefined && Object.hasOwn(config.overrides, model) ? config.overrides[model]?.headers : undefined;
-	// Checked against pi's entry (`FileModel`, `FileOverride`: `map(str())`) before they were stored.
-	const merged = mergeHeaders(
-		mergeHeaders(provider, definition as Record<string, string> | undefined),
-		override as Record<string, string> | undefined,
-	);
+	const merged = mergeHeaders(provider, model);
 	return merged === undefined || Object.keys(merged).length === 0 ? undefined : merged;
 }
 

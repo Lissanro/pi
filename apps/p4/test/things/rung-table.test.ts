@@ -1,16 +1,18 @@
 // A kind's rung table (`rung-table.ts`, target §3, §11): per audience and rung the ticks it has (every tick whose
-// reach for that audience the rung meets, closed over `gives`), per plugin role the ticks it adds; the table a kind
-// computes once, and the same table from its record (what an uninstalled kind's things are answered by); then every
-// built-in kind's table against ERNDL-1534's matrix: kind × rung × audience → the ticks granted.
+// reach for that audience the rung meets, closed over `gives`), per plugin role the ticks it adds, per rung the `here`
+// ticks it has (read by the role at the place a thing is opened through) and the refusal of a here tick giving a
+// member; the table a kind computes once, and the same table from its record (what an uninstalled kind's things are
+// answered by); then every built-in kind's table against ERNDL-1534's matrix: kind × rung × audience → the ticks
+// granted, and the here ticks.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { admin, editor, Pi, participant, plugin, RUNGS, type Rung, viewer } from "@earendil-works/p4/v1";
+import { admin, editor, method, Pi, participant, plugin, RUNGS, type Rung, viewer } from "@earendil-works/p4/v1";
 import { BackupKind } from "@earendil-works/p4/v1/backup";
 import { Project } from "@earendil-works/p4/v1/coding";
 import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import { DocumentKind } from "@earendil-works/p4/v1/markdown-documents";
-import { BUILT_IN_MODEL_PROVIDERS } from "@earendil-works/p4/v1/providers";
+import { builtInModelProviders } from "@earendil-works/p4/v1/providers";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
@@ -43,6 +45,11 @@ const Thread = forums.thing("thread", {
 /** What each rung has, in order Viewer to Admin. */
 function rows(table: RungTable, audience: "people" | "agents", extras?: readonly string[]): string[][] {
 	return RUNGS.map((rung: Rung) => [...ticksAt(table, rung, audience, extras)].sort());
+}
+
+/** The here ticks each rung has, in order Viewer to Admin. */
+function hereRows(table: RungTable, audience: "people" | "agents"): string[][] {
+	return RUNGS.map((rung: Rung) => [...table.here[audience][rung]].sort());
 }
 
 describe("a rung table", () => {
@@ -78,8 +85,8 @@ describe("a rung table", () => {
 	it("gives a kind whose ticks have no `atLeast` only Admin anything", () => {
 		const table = rungTableOf(
 			[
-				{ name: "manage", for: "people", atLeast: ADMIN_REACH, gives: ["use"] },
-				{ name: "use", for: "all", atLeast: ADMIN_REACH, gives: [] },
+				{ name: "manage", for: "people", atLeast: ADMIN_REACH, here: false, gives: ["use"] },
+				{ name: "use", for: "all", atLeast: ADMIN_REACH, here: false, gives: [] },
 			],
 			"test.kind",
 		);
@@ -105,22 +112,22 @@ describe("a rung table", () => {
 			{
 				name: "Participant's write gives Viewer's read",
 				ticks: [
-					{ name: "read", for: "all", atLeast: reach(viewer), gives: [] },
-					{ name: "write", for: "all", atLeast: reach(participant), gives: ["read", "add"] },
+					{ name: "read", for: "all", atLeast: reach(viewer), here: false, gives: [] },
+					{ name: "write", for: "all", atLeast: reach(participant), here: false, gives: ["read", "add"] },
 				],
 			},
 			{
 				name: "Admin's tick gives a lower one",
 				ticks: [
-					{ name: "manage", for: "all", atLeast: ADMIN_REACH, gives: ["read"] },
-					{ name: "read", for: "all", atLeast: reach(viewer), gives: [] },
+					{ name: "manage", for: "all", atLeast: ADMIN_REACH, here: false, gives: ["read"] },
+					{ name: "read", for: "all", atLeast: reach(viewer), here: false, gives: [] },
 				],
 			},
 			{
 				name: "a lower tick gives a higher one: refused",
 				ticks: [
-					{ name: "moderate", for: "all", atLeast: reach(participant), gives: ["export"] },
-					{ name: "export", for: "all", atLeast: ADMIN_REACH, gives: [] },
+					{ name: "moderate", for: "all", atLeast: reach(participant), here: false, gives: ["export"] },
+					{ name: "export", for: "all", atLeast: ADMIN_REACH, here: false, gives: [] },
 				],
 				refused:
 					/test\.kind\.ticks\.moderate: at participant for people, gives "export", which is at admin: a rung's ticks are closed/,
@@ -128,44 +135,44 @@ describe("a rung table", () => {
 			{
 				name: "a plugin role only adds: Admin or Moderator locks, which gives Participant's post",
 				ticks: [
-					{ name: "post", for: "all", atLeast: reach(participant), gives: [] },
-					{ name: "lock", for: "all", atLeast: reach(admin, [MOD]), gives: ["post"] },
+					{ name: "post", for: "all", atLeast: reach(participant), here: false, gives: [] },
+					{ name: "lock", for: "all", atLeast: reach(admin, [MOD]), here: false, gives: ["post"] },
 				],
 			},
 			{
 				name: "rung entries are compared: Participant or Moderator gives an Editor tick, refused",
 				ticks: [
-					{ name: "edit", for: "all", atLeast: reach(editor), gives: [] },
-					{ name: "lock", for: "all", atLeast: reach(participant, [MOD]), gives: ["edit"] },
+					{ name: "edit", for: "all", atLeast: reach(editor), here: false, gives: [] },
+					{ name: "lock", for: "all", atLeast: reach(participant, [MOD]), here: false, gives: ["edit"] },
 				],
 				refused: /at participant for people, gives "edit", which is at editor/,
 			},
 			{
 				name: "the given tick's plugin roles don't count: Viewer's read gives Participant-or-Moderator's post, refused",
 				ticks: [
-					{ name: "post", for: "all", atLeast: reach(participant, [MOD]), gives: [] },
-					{ name: "read", for: "all", atLeast: reach(viewer), gives: ["post"] },
+					{ name: "post", for: "all", atLeast: reach(participant, [MOD]), here: false, gives: [] },
+					{ name: "read", for: "all", atLeast: reach(viewer), here: false, gives: ["post"] },
 				],
 				refused: /at viewer for people, gives "post", which is at participant/,
 			},
 			{
 				name: "per party kind: people's Editor and agents' Admin configure gives a Viewer read",
 				ticks: [
-					{ name: "read", for: "all", atLeast: reach(viewer), gives: [] },
-					{ name: "configure", for: "all", atLeast: each(editor, admin), gives: ["read"] },
+					{ name: "read", for: "all", atLeast: reach(viewer), here: false, gives: [] },
+					{ name: "configure", for: "all", atLeast: each(editor, admin), here: false, gives: ["read"] },
 				],
 			},
 			{
 				name: "closed for each party kind: Editor's tick gives one agents have only at Admin, refused",
 				ticks: [
-					{ name: "configure", for: "all", atLeast: each(editor, admin), gives: [] },
-					{ name: "tidy", for: "all", atLeast: reach(editor), gives: ["configure"] },
+					{ name: "configure", for: "all", atLeast: each(editor, admin), here: false, gives: [] },
+					{ name: "tidy", for: "all", atLeast: reach(editor), here: false, gives: ["configure"] },
 				],
 				refused: /test\.kind\.ticks\.tidy: at editor for agents, gives "configure", which is at admin/,
 			},
 			{
 				name: "a tick for people only declares one atLeast for both, refused otherwise",
-				ticks: [{ name: "sign", for: "people", atLeast: each(editor, admin), gives: [] }],
+				ticks: [{ name: "sign", for: "people", atLeast: each(editor, admin), here: false, gives: [] }],
 				refused: /test\.kind\.ticks\.sign: for people only, so its atLeast is one for both/,
 			},
 		];
@@ -177,9 +184,116 @@ describe("a rung table", () => {
 		}
 	});
 
+	describe("here ticks: read at the place a thing is opened through", () => {
+		const reach = (rung: Rung): Reach => ({ people: { rung, roles: [] }, agents: { rung, roles: [] } });
+		const MOD = "acme.forums.moderator";
+
+		it("gives each rung its here ticks, closed over the ticks they give; plugin roles add none", () => {
+			const table = rungTableOf(
+				[
+					{ name: "watch", for: "people", atLeast: reach(viewer), here: false, gives: [] },
+					{ name: "steer", for: "people", atLeast: reach(editor), here: true, gives: ["watch"] },
+					{ name: "drive", for: "agents", atLeast: reach(participant), here: true, gives: [] },
+					{
+						name: "tune",
+						for: "all",
+						atLeast: { people: { rung: admin, roles: [MOD] }, agents: { rung: admin, roles: [MOD] } },
+						here: false,
+						gives: ["doTune"],
+					},
+				],
+				"test.kind",
+			);
+			// A rung's own ticks are as without `here`: a here tick is a tick of its rung where the thing lives.
+			assert.deepEqual(rows(table, "people"), [
+				["watch"],
+				["watch"],
+				["steer", "watch"],
+				["steer", "tune", "watch"],
+			]);
+			assert.deepEqual(hereRows(table, "people"), [[], [], ["steer", "watch"], ["steer", "watch"]]);
+			assert.deepEqual(hereRows(table, "agents"), [[], ["drive"], ["drive"], ["drive"]]);
+		});
+
+		it("a kind without here ticks has none at any rung", () => {
+			assert.deepEqual(hereRows(Thread.info.table, "people"), [[], [], [], []]);
+			assert.deepEqual(hereRows(Thread.info.table, "agents"), [[], [], [], []]);
+		});
+
+		it("refuses a here tick giving a member of its kind: it gives only other ticks", () => {
+			assert.throws(
+				() =>
+					rungTableOf(
+						[
+							{ name: "read", for: "all", atLeast: reach(viewer), here: false, gives: [] },
+							{ name: "steer", for: "all", atLeast: reach(editor), here: true, gives: ["read", "setName"] },
+						],
+						"test.kind",
+					),
+				/test\.kind\.ticks\.steer: a here tick gives no members of its kind, only other ticks; it gives "setName"/,
+			);
+		});
+
+		it("refuses a here tick naming a plugin role: the role at a place below is read by its rung alone", () => {
+			assert.throws(
+				() =>
+					rungTableOf(
+						[
+							{
+								name: "steer",
+								for: "all",
+								atLeast: { people: { rung: editor, roles: [MOD] }, agents: { rung: editor, roles: [MOD] } },
+								here: true,
+								gives: [],
+							},
+						],
+						"test.kind",
+					),
+				/test\.kind\.ticks\.steer: a here tick names no plugin role \(it names "acme\.forums\.moderator"\): only rungs/,
+			);
+		});
+
+		it("refuses a here tick giving a member through a tick it gives", () => {
+			assert.throws(
+				() =>
+					rungTableOf(
+						[
+							{ name: "edit", for: "all", atLeast: reach(editor), here: false, gives: ["setName"] },
+							{ name: "steer", for: "all", atLeast: reach(editor), here: true, gives: ["edit"] },
+						],
+						"test.kind",
+					),
+				/test\.kind\.ticks\.steer: a here tick gives no members of its kind, only other ticks; it gives "setName" through "edit"/,
+			);
+		});
+
+		it("refuses it in a kind's declaration and in an interface's", () => {
+			assert.throws(
+				() =>
+					forums.thing("lathe", {
+						version: 1,
+						methods: { spin: method() },
+						ticks: { run: { label: label("run"), atLeast: editor, here: true, gives: ["spin"] } },
+					}),
+				/acme\.forums\.lathe\.ticks\.run: a here tick gives no members of its kind, only other ticks; it gives "spin"/,
+			);
+			assert.throws(
+				() =>
+					forums.interface("tool", {
+						version: 1,
+						methods: { spin: method() },
+						ticks: { run: { label: label("run"), atLeast: editor, here: true, gives: ["spin"] } },
+					}),
+				/acme\.forums\.tool v1\.ticks\.run: a here tick gives no members of its kind, only other ticks; it gives "spin"/,
+			);
+		});
+	});
+
 	it("is the same from the kind's record as from its declaration", () => {
 		const recorded: TableTick[] = recordedTicksOf(Thread.info).ticks;
 		assert.deepEqual(rungTableOf(recorded, Thread.name), Thread.info.table);
+		// A kind with a here tick: its record keeps it.
+		assert.deepEqual(rungTableOf(recordedTicksOf(ThisDevice.info).ticks, ThisDevice.name), ThisDevice.info.table);
 	});
 });
 
@@ -191,6 +305,8 @@ const MATRIX: readonly {
 	readonly kind: { readonly name: string; readonly info: { readonly table: RungTable } };
 	readonly people: readonly (readonly string[])[];
 	readonly agents: readonly (readonly string[])[];
+	/** The here ticks per rung, a person's and the agents' (none when left out). */
+	readonly here?: { readonly people: readonly (readonly string[])[]; readonly agents: readonly (readonly string[])[] };
 }[] = [
 	{
 		kind: DocumentKind,
@@ -222,12 +338,14 @@ const MATRIX: readonly {
 	},
 	{
 		kind: ThisDevice,
-		people: [["read"], ["read", "use"], ["read", "use"], ["read", "use"]],
+		// Use is hands-on, an Editor's, read at the place the machine is opened through.
+		people: [["read"], ["read"], ["read", "use"], ["read", "use"]],
 		agents: [["work"], ["work"], ["work"], ["work"]],
+		here: { people: [[], [], ["read", "use"], ["read", "use"]], agents: [[], [], [], []] },
 	},
 	{
 		// A built-in model provider's version 8: Configure (Admin's, for all) and Sign in (Admin's, people).
-		kind: BUILT_IN_MODEL_PROVIDERS[0]!,
+		kind: builtInModelProviders()[0]!,
 		people: [["read"], ["read"], ["read"], ["configure", "manage", "read", "signIn"]],
 		agents: [["use"], ["use"], ["use"], ["configure", "use"]],
 	},
@@ -249,17 +367,20 @@ const MATRIX: readonly {
 	},
 	{ kind: BackupKind, people: [[], [], [], ["manage"]], agents: [[], [], [], []] },
 	{
-		// The `Workspace` contract (its internal ticks, granted by the admission, apart): Move and Rename at Editor, Hide at
-		// Editor for people and Admin for agents (a session's own agents don't hide), Share at Admin.
+		// Request at Participant only for people; Move and Rename at Editor; Hide at Editor for people, Admin for agents;
+		// Share at Admin. The admission grants the internal ticks separately.
 		kind: WorkspaceContractKind,
-		people: [[], [], ["hide", "move", "rename"], ["hide", "move", "rename", "share"]],
+		people: [[], ["request"], ["hide", "move", "rename", "request"], ["hide", "move", "rename", "request", "share"]],
 		agents: [[], [], ["move", "rename"], ["hide", "move", "rename", "share"]],
 	},
 	{ kind: FileVaultKind, people: [[], [], [], []], agents: [[], [], [], []] },
 ];
 
+/** No here ticks at any rung, a person's and the agents'. */
+const NO_HERE = { people: [[], [], [], []], agents: [[], [], [], []] };
+
 describe("the built-in kinds' tables (ERNDL-1534)", () => {
-	for (const { kind, people, agents } of MATRIX) {
+	for (const { kind, people, agents, here = NO_HERE } of MATRIX) {
 		it(`${kind.name}: a person's and the agents' ticks, Viewer to Admin`, () => {
 			// The workspace's internal ticks are the admission's, never a rung's to give: left out.
 			const given = (audience: "people" | "agents") =>
@@ -268,6 +389,8 @@ describe("the built-in kinds' tables (ERNDL-1534)", () => {
 				);
 			assert.deepEqual(given("people"), people);
 			assert.deepEqual(given("agents"), agents);
+			assert.deepEqual(hereRows(kind.info.table, "people"), here.people);
+			assert.deepEqual(hereRows(kind.info.table, "agents"), here.agents);
 		});
 	}
 
@@ -277,7 +400,7 @@ describe("the built-in kinds' tables (ERNDL-1534)", () => {
 			AgentKind,
 			SessionDefaultsKind,
 			ThisDevice,
-			BUILT_IN_MODEL_PROVIDERS[0]!,
+			builtInModelProviders()[0]!,
 			FauxModelProvider,
 			CodingToolsKind,
 			BackupKind,
@@ -291,7 +414,7 @@ describe("the built-in kinds' tables (ERNDL-1534)", () => {
 			"pi.sessions.agent": undefined,
 			"pi.sessions.defaults": { atLeast: { people: editor, agents: admin }, for: "all" },
 			"pi.environments.this-device": undefined,
-			[BUILT_IN_MODEL_PROVIDERS[0]!.name]: { atLeast: { people: editor, agents: editor }, for: "people" },
+			[builtInModelProviders()[0]!.name]: { atLeast: { people: editor, agents: editor }, for: "people" },
 			"pi.test-model-provider.faux": { atLeast: { people: editor, agents: editor }, for: "people" },
 			"pi.tools.coding": { atLeast: { people: editor, agents: admin }, for: "all" },
 			"pi.backup.backup": undefined,

@@ -48,8 +48,9 @@ export default defineFacet((_host, self) => self.contribute(Http, {
 }));
 `;
 
-// MCP uses the machine registry; Secrets contributes to Backup. Only plugins change, never the base.
-const leaveOut = onlyBuiltIns("sessions", "mcp", "auth", "environments", "secrets", "backup");
+// MCP uses the machine registry; Secrets contributes to Backup; sessions to files (`PlaceFolders`). Only plugins change,
+// never the base.
+const leaveOut = onlyBuiltIns("sessions", "files", "mcp", "auth", "environments", "secrets", "backup");
 // Backup still holds RadiusAccess. Serve it signed out so that hold doesn't stay unbound on a slow run.
 const RADIUS_ACCESS = fileURLToPath(new URL("../../../test/plugins/radius-access/", import.meta.url));
 let root: string;
@@ -61,6 +62,10 @@ before(async () => {
 	const hosts = join(root, "hosts");
 	await mkdir(hosts);
 	await writeFile(join(hosts, "server.ts"), HOSTS_PLUGIN);
+	await writeFile(
+		join(hosts, "plugin.json"),
+		JSON.stringify({ name: "hosts", version: "1.0.0", title: "Hosts", description: "The test's fake hosts." }),
+	);
 	plugins = [hosts, RADIUS_ACCESS];
 	shared = await testServer({ plugins, leaveOut, bases: "installed" }, context);
 });

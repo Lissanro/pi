@@ -152,7 +152,7 @@ function useHeldOf<C extends Contract, const R extends Read<C> = readonly []>(
 			taken.set(key, take);
 			// One report per refusal: the reader whose take made it reports; readers sharing it while it stands don't.
 			if (take.kind === "refused" && take.fresh)
-				reportError("p4 web: a hold the host refused", take.error, BACKGROUND_CONTEXT);
+				reportError("pi-roam web: a hold the host refused", take.error, BACKGROUND_CONTEXT);
 		});
 		for (const [key, take] of before?.taken ?? NO_TAKES) if (same === undefined || !taken.has(key)) take.give();
 		const now = { store, Type, readKey, taken };
@@ -521,6 +521,33 @@ function sameAnswer(
 const readyAnswerOf = answerCache(
 	(held: AnyHeld): Hold<Contract, Read<Contract>> => ({ kind: "ready", held }) as Hold<Contract, Read<Contract>>,
 );
+
+/** A hold taken ahead of the screen that reads it (`usePreHold`): `Type(params)`, following what `read` names. */
+export type PreHold = <C extends Contract, const R extends Read<C> = readonly []>(
+	Type: C,
+	params: ParamsOf<C>,
+	read: R,
+) => void;
+
+/**
+ * Holds ahead of a screen, before the page decides to show it (a press on a row whose address it opens): each call takes
+ * `Type(params)` following what `read` names and gives it back at once, so it lingers (`HELD_LINGER_MS`, at most
+ * `HELD_LINGER_CAP`, the oldest first) and the screen's `useHeld` of the same params, reading the same members, takes it
+ * from the linger with its answers in. Fire and forget: nothing renders, and a refusal is the screen's to report when it
+ * holds. One function per page host.
+ */
+export function usePreHold(): PreHold {
+	const store = heldStoreOf(useHost());
+	return useMemo(() => preHoldOn(store), [store]);
+}
+
+/** `usePreHold`'s function on `store`. */
+function preHoldOn(store: HeldStore): PreHold {
+	return (Type, params, read) => {
+		const { names } = readSetOf(read);
+		store.take<Contract>(Type, params, paramsKey(params), followedOf(Type, names)).give();
+	};
+}
 
 /**
  * The followed members among `read` (`listOf`, `whileFollowed`: Chord's `followedNames`): what the hold of a holder

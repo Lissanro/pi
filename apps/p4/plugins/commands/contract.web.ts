@@ -5,11 +5,11 @@
 // (`useCommandMenuChip`), how a control elsewhere opens the menu on a page (`useOpenCommandMenu`, through
 // `CommandMenuOpener`), and the menu's button for whoever places it (`CommandMenuButton`).
 
-import type { MessageData } from "@earendil-works/p4/v1";
+import type { EpochMs, MessageData } from "@earendil-works/p4/v1";
 import { type Command, type CommandResult, SearchIcon, StepsIcon, useRegistry } from "@earendil-works/p4/v1/web";
 import { type ComponentType, type ReactNode, useContext, useLayoutEffect, useRef, useState } from "react";
 import { messages } from "./messages.ts";
-import { commandsWeb, MenuInput, MenuQuery } from "./own.web.ts";
+import { commandsWeb, MenuInput, type MenuInputValue, MenuQuery } from "./own.web.ts";
 import { commandsPlugin } from "./plugin.ts";
 
 /**
@@ -44,6 +44,16 @@ export const CommandGroup = commandsWeb.component<{ readonly title: MessageData;
  */
 export const CommandItem = commandsWeb.component<CommandItemProps>("command-item");
 
+/** The result's primary text, with an optional time on the right. */
+export type CommandResultContentProps = {
+	readonly icon: ReactNode;
+	readonly children: ReactNode;
+	readonly timestamp?: EpochMs;
+};
+
+/** Inside a SearchDialog.Result, align the icon with the first line of the result's text. */
+export const CommandResultContent = commandsWeb.component<CommandResultContentProps>("command-result-content");
+
 /** What a choice on a menu page does (see `CommandItem`): a pick, a continue, or both. */
 export type CommandItemProps = {
 	readonly title: string;
@@ -55,11 +65,14 @@ export type CommandItemProps = {
 );
 
 /**
- * The command menu's button, for an app to place where its navigation is (the coding app at its phone drawer's head;
- * the title bar holds none: on a desktop the menu's key opens it). `onPress` runs before the menu opens: a sheet
- * holding the button (a drawer) closes itself there, or the menu's sheet would stack above it and close with it.
+ * The command menu's button for an app's navigation. Children supply a label beside the search icon.
+ * Without children it renders an icon button. A drawer closes itself in `onPress` before the menu opens
+ * so the menu's sheet stays open when the drawer closes.
  */
-export const CommandMenuButton = commandsWeb.component<{ readonly onPress?: (() => void) | undefined }>("menu-button");
+export const CommandMenuButton = commandsWeb.component<{
+	readonly children?: ReactNode;
+	readonly onPress?: (() => void) | undefined;
+}>("menu-button");
 
 /** The query typed in the command menu: what a page it shows filters its choices by; `""` outside the menu. */
 export function useCommandMenuQuery(): string {
@@ -69,9 +82,12 @@ export function useCommandMenuQuery(): string {
 /** What a menu page changes in the field: the query, as a continue sets it (a folder's path to list its subfolders). */
 export type CommandMenuInput = { readonly setQuery: (query: string) => void };
 
+/** The field outside the menu: it changes nothing and shows no chip. */
+const OUTSIDE: MenuInputValue = { setQuery: () => {}, chipPlace: () => 0, showChip: () => () => {} };
+
 /** The command menu's field for the page it shows; outside the menu it changes nothing. */
 export function useCommandMenuInput(): CommandMenuInput {
-	return useContext(MenuInput);
+	return useContext(MenuInput) ?? OUTSIDE;
 }
 
 /**
@@ -87,7 +103,7 @@ export type CommandMenuChip = { readonly label: string; readonly onRemove: () =>
  * shows nothing.
  */
 export function useCommandMenuChip(chip: CommandMenuChip | undefined): void {
-	const input = useContext(MenuInput);
+	const input = useContext(MenuInput) ?? OUTSIDE;
 	// Taken at the first render: React draws a parent before its children, so a page's chip comes before the chip of a
 	// part it draws (a location page's machine after the place it changes), even when the part's shows first.
 	const [place] = useState(() => input.chipPlace());

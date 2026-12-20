@@ -46,7 +46,7 @@ describe("the switch kinds' make form overriding a thing", () => {
 	afterEach(() => page?.close(context));
 
 	/** The form overriding the skills from Team; every state it told, in order. */
-	function rendered(on: PageStandIns): MakeState<SkillsSwitches>[] {
+	function rendered(on: PageStandIns, prefill?: Partial<SkillsSwitches>): MakeState<SkillsSwitches>[] {
 		const states: MakeState<SkillsSwitches>[] = [];
 		on.render(
 			<SkillsMake
@@ -55,18 +55,33 @@ describe("the switch kinds' make form overriding a thing", () => {
 					states.push(state);
 				}}
 				overrides={skills}
+				prefill={prefill}
 				workspace={team}
 			/>,
 		);
 		return states;
 	}
 
-	it("starts from the switches its hold's first answer reads", async () => {
+	it("starts its checkboxes from the source and changes the draft when a box is clicked", async () => {
 		page = await opened(["read"]);
 		const states = rendered(page);
 		await waitFor(() => assert.ok(document.querySelector("[data-skills-make]") !== null, "the form shows"));
 		assert.deepEqual(states.at(-1), { kind: "ready", input: { user: false, project: true } });
+		const choices = page.screen.getAllByRole("checkbox");
+		assert.equal(choices.length, 2);
+		await page.user.click(choices.find((choice) => choice.getAttribute("data-skills-switch") === "project")!);
+		assert.deepEqual(states.at(-1), { kind: "ready", input: { user: false, project: false } });
+		assert.deepEqual(
+			page.log.calls.filter(({ method }) => method === "set"),
+			[],
+		);
 		assert.deepEqual(page.errors, []);
+	});
+
+	it("uses an explicit false suggestion and inherits the other switch", async () => {
+		page = await opened(["read"]);
+		const states = rendered(page, { project: false });
+		await waitFor(() => assert.deepEqual(states.at(-1), { kind: "ready", input: { user: false, project: false } }));
 	});
 
 	it("starts with both on where the reader can't read the thing", async () => {

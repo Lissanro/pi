@@ -1,7 +1,8 @@
 // The Radius thing on page stand-ins, for its Settings parts' tests: Pi with the Radius thing (Manage) and Team below
-// it; the thing's object a stand-in whose sign-in, machines and remote access a case sets and changes live, every act
-// recorded (`log.calls`) and answered by the case's `answers`; the plugin's page facet loaded, so the things plugin's
-// Settings face draws the thing's part (`Settings`, `target`), or a case draws the part alone (`AccountPart`).
+// it; the thing's object a stand-in whose sign-in, machines, remote access and This device's agent a case sets and
+// changes live, every act recorded (`log.calls`) and answered by the case's `answers`; the plugin's page facet loaded,
+// so the things plugin's Settings face draws the thing's part (`Settings`, `target`), or a case draws the part alone
+// (`AccountPart`).
 
 import { constant, BACKGROUND_CONTEXT as context, ordered } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
@@ -15,7 +16,15 @@ import {
 } from "@earendil-works/p4/v1/testing/page";
 import { useThing } from "@earendil-works/p4/v1/web";
 import { RadiusAccountSettings } from "../account-settings.tsx";
-import { type AccountState, type Listing, RadiusAccount, RadiusMachineRow, type RemoteStatus } from "../contract.ts";
+import {
+	type AccountState,
+	type DeviceAgent,
+	type Listing,
+	RadiusAccount,
+	RadiusMachineRow,
+	type RemoteName,
+	type RemoteStatus,
+} from "../contract.ts";
 import radiusWeb from "../web.tsx";
 
 export const pi = ids.workspace("pi");
@@ -33,9 +42,16 @@ export const SIGNED_IN: AccountState = {
 /** The machines' order on the Radius thing: by name, then id. */
 export const Rows = ordered(RadiusMachineRow, { key: ["server"], order: ["name", "server"] });
 
-/** Remote access as a case sets it: the switch and its status. */
+/** The Pi's name at Radius before an owner names it: the device's. */
+export const UNNAMED: RemoteName = { chosen: null, device: "studio" };
+
+/** Remote access as a case sets it: the switch, its status and the Pi's name at Radius. */
 export const remote = standInValue<boolean>(false);
 export const remoteStatus = standInValue<RemoteStatus>({ status: "off" });
+export const remoteName = standInValue<RemoteName>(UNNAMED);
+
+/** This device's Radius agent as a case sets it: off at first. */
+export const device = standInValue<DeviceAgent>({ kind: "off" });
 
 /** How a case's page stands: who reads it, the sign-in, the machines listed, how the page's acts are answered. */
 export type AccountOptions = {
@@ -44,16 +60,20 @@ export type AccountOptions = {
 	readonly account?: AccountState;
 	readonly machines?: StandInList<typeof RadiusMachineRow>;
 	readonly answers?: StandInAnswers;
+	/** The account's fields a lock from the config files fixes, by device policy (none by default). */
+	readonly locked?: readonly string[];
 };
 
 /** The page over the Radius thing (see the file's head); remote access starts off. */
-export function accountPage({ owner, account: state = SIGNED_IN, machines, answers }: AccountOptions) {
+export function accountPage({ owner, account: state = SIGNED_IN, machines, answers, locked }: AccountOptions) {
 	remote.set(false);
 	remoteStatus.set({ status: "off" });
+	remoteName.set(UNNAMED);
+	device.set({ kind: "off" });
 	const listed = machines ?? standInRows("machines", Rows, []);
 	return pageStandIns(
 		{
-			builtIns: ["things"],
+			builtIns: ["things", "preferences", "environments"],
 			as: owner
 				? { person: ids.person("anna"), name: "Anna", owner: true }
 				: { person: ids.person("kim"), name: "Kim" },
@@ -67,6 +87,18 @@ export function accountPage({ owner, account: state = SIGNED_IN, machines, answe
 			facets: [{ name: "radius", facet: radiusWeb }],
 			// Its kind as the server views it: the face from above names where it lives.
 			kinds: [RadiusAccount],
+			...(locked === undefined
+				? {}
+				: {
+						filePolicy: [
+							{
+								kind: RadiusAccount.name,
+								seed: account,
+								lock: { by: "admin", fields: [...locked], state: "inForce" },
+								defaults: [],
+							},
+						],
+					}),
 			...(answers === undefined ? {} : { answers }),
 			serve: [
 				listed,
@@ -79,6 +111,8 @@ export function accountPage({ owner, account: state = SIGNED_IN, machines, answe
 					tools: () => constant(false),
 					remote: () => remote.watch(self),
 					remoteStatus: () => remoteStatus.watch(self),
+					remoteName: () => remoteName.watch(self),
+					device: () => device.watch(self),
 					signIn: (args, ctx) => answer("signIn", args, ctx),
 					signOut: (args, ctx) => answer("signOut", args, ctx),
 					setSync: (args, ctx) => answer("setSync", args, ctx),
@@ -87,6 +121,9 @@ export function accountPage({ owner, account: state = SIGNED_IN, machines, answe
 					setModels: (args, ctx) => answer("setModels", args, ctx),
 					setTools: (args, ctx) => answer("setTools", args, ctx),
 					setRemote: (args, ctx) => answer("setRemote", args, ctx),
+					setRemoteName: (args, ctx) => answer("setRemoteName", args, ctx),
+					setDevice: (args, ctx) => answer("setDevice", args, ctx),
+					replaceDevice: (args, ctx) => answer("replaceDevice", args, ctx),
 				})),
 			],
 		},

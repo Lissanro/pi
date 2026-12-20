@@ -6,7 +6,7 @@
 // another name is a compatible endpoint with its models, its key a literal or a variable of the login shell. The
 // administrator's entry wins over the Pi's of the same name. An entry turned invalid is pending: its models gone, no
 // request; valid again, it is the same thing. A comment-only edit moves no revision. Removed, the thing goes; added
-// again, it has the same id. The keeper reports every generation, so `p4 config check` completes, an empty file
+// again, it has the same id. The keeper reports every generation, so `pi-roam config check` completes, an empty file
 // included; a report shows only that an entry is set. One server for the Pi's file (each case writes it whole), one
 // for the administrator's.
 
@@ -16,28 +16,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import {
+	configReportLines,
 	BACKGROUND_CONTEXT as context,
+	namedThing,
 	type P4Principal,
 	type Reference,
 	type ThingId,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ServerRuntime, Things, thingIdFor } from "@earendil-works/p4/v1/server";
+import { flowOf } from "@earendil-works/p4/v1/auth";
+import { keyedThingId, ServerRuntime, Things, thingIdFor } from "@earendil-works/p4/v1/server";
 import { owner, type TestServer, testServer, within } from "@earendil-works/p4/v1/testing";
 import { signInBuiltIns } from "../../../test/support.ts";
 import {
-	BUILT_IN_MODEL_PROVIDERS,
+	builtInModelProviders,
 	COMPATIBLE_TYPE,
 	CompatibleKind,
 	type ConfigRevision,
 	type ModelId,
+	NO_CONFIG,
 	type ProviderId,
 	type ProviderTypeId,
 } from "../contract.ts";
 import { type EffectiveSetup, ModelProviderAccount, ModelProviderStore, ProviderSetup } from "../own.server.ts";
+import { holdProviderSignIn } from "./server-world.ts";
 
-const Anthropic = BUILT_IN_MODEL_PROVIDERS.find(({ name }) => name === "pi.providers.anthropic")!;
+const Anthropic = builtInModelProviders().find(({ name }) => name === "pi.providers.anthropic")!;
 const SONNET = "claude-sonnet-4-6" as ModelId;
 const ANTHROPIC_TYPE = "anthropic" as ProviderTypeId;
 
@@ -82,10 +87,18 @@ async function holding<T>(fn: (ref: Reference<typeof Anthropic.contract>) => Pro
 	);
 }
 
-/** The key a request of model provider `provider` for `model` at its configuration's revision `revision` gets now. */
-async function keyOf(provider: ThingId, model: ModelId, revision: ConfigRevision) {
+/**
+ * The key a request of model provider `provider` for `model` gets now, bound to its definition `bound` (its model's
+ * revision and the configuration revision it was composed from).
+ */
+async function keyOf(
+	provider: ThingId,
+	model: ModelId,
+	bound: { readonly revision: string; readonly setup: ConfigRevision },
+) {
 	const store = await t.host.get(ModelProviderStore, {}, context);
-	return (await store.request({ provider: provider as ProviderId, model, revision }, context)).auth.apiKey;
+	const args = { provider: provider as ProviderId, model, modelRevision: bound.revision };
+	return (await store.request(args, context)).auth.apiKey;
 }
 
 /** The keeper's report entries for models.json now. */
@@ -122,7 +135,7 @@ describe("an entry named as a built-in provider", () => {
 		assert.notEqual(view?.catalog?.contextWindow, 500000, "the catalog's value is the default shown");
 		const bound = await account.bound({ model: SONNET }, context);
 		assert.equal((bound?.definition as { baseUrl?: string }).baseUrl, "https://proxy.example/anthropic");
-		assert.equal(await keyOf(thing, SONNET, bound!.setup), "sk-file-literal");
+		assert.equal(await keyOf(thing, SONNET, bound!), "sk-file-literal");
 		await holding(async (ref) => {
 			assert.deepEqual(await until(ref.source, () => true, context), {
 				kind: "config-value",
@@ -165,7 +178,7 @@ describe("an entry named as a built-in provider", () => {
 		await until(account.catalog, (now) => now.kind === "failed", within("its models gone", context));
 		await holding((ref) => until(ref.info, (now) => now.status === "signInAgain", within("not usable", context)));
 		await assert.rejects(
-			keyOf(thing, SONNET, "any" as ConfigRevision),
+			keyOf(thing, SONNET, { revision: "any", setup: "any" as ConfigRevision }),
 			(error: { readonly code?: unknown }) => error.code === "pi.providers.kept-pending",
 		);
 		const report = await keeperEntries();
@@ -251,7 +264,7 @@ describe("an entry of another name", () => {
 		const model = "qwen2.5-coder:7b" as ModelId;
 		const bound = await account.bound({ model }, context);
 		assert.equal((bound?.definition as { baseUrl?: string }).baseUrl, "http://localhost:11434/v1");
-		assert.equal(await keyOf(thing, model, bound!.setup), "ollama");
+		assert.equal(await keyOf(thing, model, bound!), "ollama");
 		const vllm = thingIdFor(pi, CompatibleKind, "vllm");
 		await setupOf(vllm, (now) => now.kind === "file");
 		const vllmAccount = await t.host.get(
@@ -261,7 +274,7 @@ describe("an entry of another name", () => {
 		);
 		const served = await vllmAccount.bound({ model: "served" as ModelId }, context);
 		// A variable of the login shell, followed for the entry and read when the request resolves its key.
-		assert.equal(await keyOf(vllm, "served" as ModelId, served!.setup), process.env.HOME);
+		assert.equal(await keyOf(vllm, "served" as ModelId, served!), process.env.HOME);
 		assert.deepEqual(t.errors, []);
 	});
 });
@@ -299,6 +312,74 @@ describe("the administrator's file", () => {
 		assert.equal(now.kind === "file" ? now.layer : undefined, "admin");
 		assert.equal(now.kind === "file" ? now.route.baseUrl : undefined, "https://admin.example");
 		assert.deepEqual(a.errors, []);
+	});
+
+	it("holds its things while it can't be read at a restart", async () => {
+		const piHere = await (await a.host.get(Things, {}, context)).pi({}, context);
+		const thing = thingIdFor(piHere, Anthropic, "anthropic");
+		await writeFile(join(admin, "models.json"), "{ not json", { mode: 0o644 });
+		a = await a.restart(context);
+		assert.ok((await (await a.host.registry(ServerRuntime, context)).value.config.check(context)).checked);
+		const things = await a.host.get(Things, {}, context);
+		assert.deepEqual(await things.keptOf({ thing }, context), {
+			keeper: "pi.providers",
+			layer: "admin",
+			file: "models.json",
+		});
+		const report = (await (await a.host.registry(ServerRuntime, context)).value.config.reports(context)).find(
+			({ name }) => name === "models.json",
+		);
+		assert.equal(report?.entries.find(({ at }) => at === "/providers/anthropic")?.status, "held");
+		assert.deepEqual(a.errors, []);
+	});
+});
+
+describe("a kept provider named and signed in", () => {
+	it("is the thing its key names, as a configuration names it (pi.providers.anthropic:anthropic)", async () => {
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/named" } } }));
+		const named = namedThing({ thing: "pi.providers.anthropic:anthropic" });
+		assert.ok(named.kind === "keyed");
+		const thing = keyedThingId(pi, named);
+		assert.equal(thing, thingIdFor(pi, Anthropic, "anthropic"));
+		await setupOf(thing, (now) => now.kind === "file");
+		assert.notEqual(await (await t.host.get(Things, {}, context)).keptOf({ thing }, context), null);
+	});
+
+	it("drops a credential signed in for its address when the file moves it, under the same id", async () => {
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/a" } } }));
+		const thing = thingIdFor(pi, Anthropic, "anthropic") as ProviderId;
+		const setup = await setupOf(
+			thing,
+			(now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/a",
+		);
+		const store = await t.host.get(ModelProviderStore, {}, context);
+		const signIn = await holdProviderSignIn(
+			t.host,
+			{
+				provider: thing,
+				providerType: ANTHROPIC_TYPE,
+				flow: flowOf(Anthropic),
+				credential: { type: "api_key", key: "sk-a" },
+			},
+			context,
+		);
+		await store.signInAt({ signIn, revision: setup.kind === "file" ? setup.revision : NO_CONFIG }, context);
+		const rowOf = async () => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
+		assert.equal((await rowOf())?.keyFrom, "secret");
+		await writeModels(JSON.stringify({ providers: { anthropic: { baseUrl: "https://proxy.example/b" } } }));
+		await setupOf(thing, (now) => now.kind === "file" && now.route.baseUrl === "https://proxy.example/b");
+		assert.equal((await rowOf())?.keyFrom, "none", "the credential for the former address dropped");
+		assert.equal(thingIdFor(pi, Anthropic, "anthropic"), thing);
+		assert.deepEqual(t.errors, []);
+	});
+
+	it("shows only that its entry is set in the lines pi-roam config and the agents print", async () => {
+		await writeModels(
+			JSON.stringify({ providers: { anthropic: { baseUrl: "https://x.example", apiKey: "sk-LINE-SENTINEL" } } }),
+		);
+		const lines = configReportLines(await (await reader()).reports(context)).join("\n");
+		assert.match(lines, /providers\/anthropic.*\(set\)/);
+		assert.equal(lines.includes("SENTINEL") || lines.includes("x.example"), false, "no value of the entry");
 	});
 });
 

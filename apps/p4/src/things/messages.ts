@@ -29,6 +29,7 @@ export const messages = thingsPlugin.messages({
 		// A thing an agent's tool can't open by id: gone, of another kind, or no role where it is (one text for all).
 		notReachable: "This can't be reached from here.",
 		tickPresent: "Present",
+		tickRequest: "Request",
 		tickMake: "Make",
 		tickMove: "Move",
 		tickHide: "Disable",
@@ -36,6 +37,19 @@ export const messages = thingsPlugin.messages({
 		tickShare: "Share",
 		tickSetHome: "Set the home for everyone",
 		tickChange: "Manage the group",
+		requestPlaceUnavailable: "The workspace is unavailable.",
+		requestAskerUnavailable: "The person asking is no longer available.",
+		requestTypeUnavailable: "The request type is unavailable.",
+		requestLifetime: "The request cannot stay open that long.",
+		requestRecipients: "One or more recipients may not answer this request.",
+		requestNobody: "Nobody may answer this request.",
+		requestQuorum: "This request needs more answers than there are recipients.",
+		requestSettled: "This request is already settled.",
+		requestExpired: "This request has expired.",
+		requestNotReadable: "This request is no longer available.",
+		requestInputInvalid: "The request input is not valid.",
+		requestAnswerInvalid: "The answer is not valid.",
+		requestChooseAnswer: "Choose one of the offered answers.",
 		notOffered: "This person can't be added here: give them a role in a place you share first, or invite them.",
 		groupNotOffered: "This roster group is not available for new access. Choose another recipient.",
 		markBelow: "A newer value was already saved here.",
@@ -63,8 +77,8 @@ export const messages = thingsPlugin.messages({
 		notWorkspaceBelow: "This is not a workspace below this one.",
 		stillMaking: "This is still being set up. Try again in a moment.",
 		restoreFromNearest: "Restore this from the nearest workspace above it that isn't archived.",
-		mayNotMove: "To move this you need Move here and where it is now.",
-		mayNotMoveWorkspace: "To move this you need Move where it is now and where it goes.",
+		mayNotMove: "To move this you need Move here and where it is now, and to be its Admin.",
+		mayNotMoveWorkspace: "To move this you need Move where it is now and where it goes, and to be its Admin.",
 		notMovedHere: "This kind of workspace can't go here.",
 		moveIntoItself: "A workspace can't move into itself or a workspace below it.",
 		makeRefused: "This could not be made: something changed meanwhile. Try again.",
@@ -133,6 +147,20 @@ export const messages = thingsPlugin.messages({
 		policyNoSuchField: "This kind has no such field.",
 		policyFieldInvalid: "Not a valid value for this field.",
 		policyNoLock: "This kind takes values, no lock.",
+		policyNotAThing: 'Not a thing\'s name: write "<kind>:<key>" or "<kind>".',
+		policyFieldOverridden: (by: string): string =>
+			by === "admin"
+				? "Set by device policy instead."
+				: by === "organization"
+					? "Set by your organization's policy instead."
+					: "Set in pi.json instead.",
+		policyPushUnanswered: "The push didn't finish.",
+		policyPushFailed: "The push failed. It is tried again.",
+		// Why a lock from the files isn't in force (`policy-push.ts`, `policy-locks.ts`), value-free.
+		policyLockWaiting: (seed: string): string => `Waiting for ${seed}`,
+		policyLockFieldFailed: (field: string): string => `${field} can't be applied`,
+		policyLockNotHeld: "The store doesn't hold the locked value.",
+		policyLockFailed: "It couldn't be applied.",
 		policyNeedsRuns: (field: string): string =>
 			`This kind can only be kept from being made: nothing to ${field === "deny" ? "deny" : "allow"}, so it isn't available.`,
 		policyKept: (by: string): string =>

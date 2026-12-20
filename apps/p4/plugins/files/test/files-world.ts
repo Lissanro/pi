@@ -21,6 +21,7 @@ import {
 	owner as machineOwner,
 	type OpenedPage,
 	openPage,
+	ROOT_CONVERSATION,
 	TEST_MODEL_PROVIDER,
 	thingsStore,
 	type Viewport,
@@ -91,7 +92,9 @@ export async function filesWorld(
 						store.makeWorkspace({ kind, workspace, name, input, by: BY }, ctx);
 					const project = await make(Project.name, pi, "webshop", { folder: dir });
 					const location = { machine: made.device, folder: dir };
-					made.session = sessionOf(await make(SessionWorkspace.name, project, "Deploy fix", { location }));
+					made.session = sessionOf(
+						await make(SessionWorkspace.name, project, "Deploy fix", { location: { kind: "folder", location } }),
+					);
 					made.path = [pi, project, made.session];
 					if (start !== "at") {
 						await asAgents(
@@ -132,6 +135,18 @@ export async function filesWorld(
 export const piece = (w: FilesWorld, path: string, part = PANE) => [
 	"~side",
 	part,
+	w.device,
+	...path.split("/").filter(Boolean),
+];
+
+/**
+ * The Files pane's piece for `path` on This device as the pane writes it when it moves: naming the conversation it
+ * shows (`conversation`, the main one by default) before the spot.
+ */
+export const movedPiece = (w: FilesWorld, path: string, conversation = ROOT_CONVERSATION) => [
+	"~side",
+	PANE,
+	conversation,
 	w.device,
 	...path.split("/").filter(Boolean),
 ];

@@ -1,13 +1,15 @@
-// The session frame (target §20): the main area for a session in the coding app, bound to one of its conversations.
-// Each conversation's area is stored on its own per person, device and session, so going to a subagent and back shows
-// each one's layout again. A reader who may not write (Send) gets no composer, whichever composer `Components` has.
+// The session frame (target §20): the main area for a session in the coding app, its main conversation's transcript
+// beside the views of its area (a subagent's tab among them: the one way a subagent is viewed), the area stored per
+// person, device and session. A reader who may not write (Send) gets no composer, whichever composer `Components` has.
 // Only the main conversation's answers mark the session read; showing it holds the session's presence (the reader is
-// here). Archived or gone for the reader, it is "Not available" in place, the address kept.
+// here), and its dock says who else is (`session-here.tsx`), above the composer, to every reader. Archived or gone
+// for the reader, it is "Not available" in place, the address kept.
 //
 // Placed by another app (`PlacedSessionFrame`), it keeps its focused view and conversation in its own state, never the
 // address: no history step, Back is the placing app's; there it has a header of its own (`SessionHeader`), which the
 // coding app's own session screen has not: the rail shows where it is, and while the rail is out of view the window's
-// title bar names the session (`SessionTitle`).
+// title bar names the session (`SessionTitle`). Only the app's own screen sets `extendIntoTitleBar`.
+// In native windows the grid always starts below the bar.
 
 import { Notice, Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId } from "@earendil-works/p4/v1";
@@ -22,18 +24,25 @@ import {
 	useHost,
 	useHostedRoute,
 	usePageSlot,
+	usePreHold,
 	useRegistry,
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
 import { useRoute } from "@earendil-works/p4/v1/web/kit";
-import { SessionPlaceCommands, useMainConversation } from "@earendil-works/p4/v1/web/sessions";
-import { ConversationCommands, SubagentPane, SubagentsBar } from "@earendil-works/p4/v1/web/subagents";
+import {
+	MainConversationOf,
+	type MainConversationTold,
+	NOT_TOLD,
+	SessionPlaceCommands,
+} from "@earendil-works/p4/v1/web/sessions";
+import { ConversationCommands, SubagentAddress, SubagentPane, SubagentsBar } from "@earendil-works/p4/v1/web/subagents";
 import { TargetCommands } from "@earendil-works/p4/v1/web/things";
 import {
 	AttachDrop,
 	type OpenConversation,
 	OpenConversationProvider,
+	preHoldSessionComposer,
 	type Quote,
 	SessionCommands,
 	SessionComposer,
@@ -44,17 +53,30 @@ import {
 	TranscriptDock,
 	useMarkRead,
 } from "@earendil-works/p4/v1/web/transcript";
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+	createContext,
+	memo,
+	type ReactNode,
+	useCallback,
+	useContext,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
+import { BelowTitleRow } from "./app-frame.tsx";
 import { addressedMessage, type CodingRoute, codingRoute } from "./app-route.ts";
-import { Areas, areaPart, type StoredArea } from "./area-grid.ts";
+import { Areas, type StoredArea, TRANSCRIPT } from "./area-grid.ts";
 import { useAreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
-import type { SessionFrameProps } from "./contract.web.ts";
+import { SessionPinCommands } from "./commands.tsx";
+import { type SessionFrameProps, SessionHere } from "./contract.web.ts";
 import { SidePanelCommand } from "./pane-commands.tsx";
 import { SessionTitle } from "./screen-title.tsx";
 import { SessionArea } from "./session-area.tsx";
 import { SessionHeader } from "./session-header.tsx";
 import { type FrameParts, frameParts } from "./session-parts.ts";
+import { sessionSettingsPart } from "./session-settings.tsx";
 import { SessionThings, useSessionThings } from "./session-things.tsx";
 import { useShownThings } from "./shown-things.ts";
 
@@ -86,7 +108,7 @@ function Placed({ session }: SessionFrameProps) {
  */
 const NO_READ = [] as const;
 
-/** Session `session`'s frame over the app's `route` (the conversation it is bound to, its area's focused view). */
+/** Session `session`'s frame over the app's `route` (its area's focused view, an exact message). */
 export function RoutedSessionFrame({
 	session,
 	route,
@@ -96,74 +118,87 @@ export function RoutedSessionFrame({
 }) {
 	const held = useWorkspace(session, NO_READ);
 	const entries = useRegistry(SessionParts);
-	const parts = useMemo(() => (entries === undefined ? undefined : frameParts(entries)), [entries]);
-	// The session's main conversation (A's `main`; the transcript loads until A answers it): a switch of the session's
-	// tree moves it, and the frame draws the new one.
-	const mainHold = useMainConversation(session);
-	const main = mainHold.kind === "ready" ? mainHold.main : undefined;
-	// The conversation the view is bound to: a subagent's the address names (`null`: the main one, named or not).
-	const named = conversationOf(route.value);
-	const bound = named === main ? null : named;
-	const shown = named ?? main;
-	// The first main key fills in the loading frame. Once known, only showing a different conversation restarts it.
-	const [frame, setFrame] = useState({ shown, key: shown ?? "" });
-	if (shown !== undefined && shown !== frame.shown)
-		setFrame({ shown, key: frame.shown === undefined ? frame.key : shown });
-	const part = areaPart(session, bound);
-	const area = usePageSlot(Areas, part);
-	const { remove } = slotOf(useHost(), Areas, part);
+	const parts = useMemo(
+		() => (entries === undefined ? undefined : frameParts([...entries, sessionSettingsPart])),
+		[entries],
+	);
+	// The session's main conversation (its summary's `main`, read with the session's own hold: the transcript loads
+	// until it answers) and its agent thing's refusal, told by `MainConversationOf` (which renders for the session's row
+	// facts, so this frame doesn't): a switch of the session's tree moves the main
+	// conversation, and the frame draws the new one.
+	const [{ main, agent }, setTold] = useState<MainConversationTold>(NOT_TOLD);
+	// The first main key fills in the loading frame. Once known, only a new main conversation restarts it.
+	const [frame, setFrame] = useState({ main, key: main ?? "" });
+	if (main !== undefined && main !== frame.main) setFrame({ main, key: frame.main === undefined ? frame.key : main });
+	const area = usePageSlot(Areas, session);
+	const { remove } = slotOf(useHost(), Areas, session);
 	const denied = held.kind === "unavailable";
-	const reveal = route.value.kind === "message";
-	// Met archived or gone for the reader: its stored area goes (the record of a session never met again, and a
-	// subagent's area not shown then, are bounded by the slot store's eviction).
+	const message = route.value.kind === "message" ? route.value : undefined;
+	// The page can keep this frame drawn while another address resolves. Only the matching destination owns a reveal.
+	const addressed = addressedMessage(session, route.value, useRoute()) === undefined ? undefined : message;
+	// Met archived or gone for the reader: its stored area goes (the record of a session never met again is bounded by
+	// the slot store's eviction).
 	useEffect(() => {
 		if (denied) remove();
 	}, [denied, remove]);
-	if (denied) return <NotAvailable />;
-	if (held.kind === "failed") return <ErrorLine text={held.error} />;
-	// The session's agent thing refused or failed: no conversation to show, said so instead of loading for good.
-	if (mainHold.kind === "unavailable") return <NotAvailable />;
-	if (mainHold.kind === "failed") return <ErrorLine text={mainHold.error} />;
-	// Wait for the main key before a reveal, so the first frame uses the conversation's current role.
-	if (parts === undefined || (reveal && mainHold.kind === "loading")) return <Skeleton data-coding-frame-loading="" />;
+	// An exact link focuses the normal conversation tab without rewriting the address or making a tab per message.
+	// Tab actions still use the real route's go/replace, so selecting another view leaves the exact message.
+	const areaRoute = useMemo<ViewRoute<CodingRoute> | undefined>(() => {
+		if (message === undefined || main === undefined || message.conversation === main) return route;
+		const part = parts?.side.find((part) => part.part === SubagentPane.part);
+		if (part === undefined) return undefined;
+		return { ...route, value: { kind: "side", part: part.part }, inner: part.pieceOf(message.conversation) };
+	}, [route, main, parts, message]);
+	const placed = useContext(FramePlace) === "placed";
+	const frameState = (content: ReactNode) => (placed ? content : <BelowTitleRow>{content}</BelowTitleRow>);
+	const failure = held.kind === "failed" ? held.error : agent?.kind === "failed" ? agent.error : undefined;
 	return (
-		<FrameBody area={area} bound={bound} key={frame.key} main={main} parts={parts} route={route} session={session} />
+		<>
+			<MainConversationOf onTold={setTold} session={session} />
+			{denied || agent?.kind === "unavailable" ? (
+				frameState(<NotAvailable />)
+			) : failure !== undefined ? (
+				frameState(<ErrorLine text={failure} />)
+			) : // Wait for the main key before a reveal, so the first frame uses the conversation's current role.
+			parts === undefined || (message !== undefined && main === undefined) ? (
+				frameState(<Skeleton data-coding-frame-loading="" />)
+			) : areaRoute === undefined ? (
+				frameState(<NotAvailable />)
+			) : (
+				<FrameBody
+					area={area}
+					key={frame.key}
+					main={main}
+					message={addressed}
+					parts={parts}
+					route={areaRoute}
+					session={session}
+				/>
+			)}
+		</>
 	);
 }
 
-/** The conversation the app's route binds the session view to: a subagent's, else `null` (the main one). */
-function conversationOf(route: CodingRoute): ConversationKey | null {
-	switch (route.kind) {
-		case "message":
-		case "conversation":
-		case "side":
-		case "thing":
-			return route.conversation;
-		default:
-			return null;
-	}
-}
-
 /**
- * The frame of a session the reader may see, bound to conversation `bound` (`null`: the main one, `main` once A
- * answers it), with the registry's `parts` there and that conversation's stored `area`.
+ * The frame of a session the reader may see, showing its main conversation (`main`, once the session's hold answers
+ * it), with the registry's `parts` and the session's stored `area`.
  */
-function FrameBody({
+const FrameBody = memo(function FrameBody({
 	session,
 	parts,
 	route,
-	bound,
 	main,
 	area,
+	message,
 }: {
 	readonly session: SessionId;
 	readonly parts: FrameParts;
 	readonly route: ViewRoute<CodingRoute>;
-	readonly bound: ConversationKey | null;
 	readonly main: ConversationKey | undefined;
 	readonly area: StoredArea;
+	readonly message: Extract<CodingRoute, { kind: "message" }> | undefined;
 }) {
-	const moves = useAreaMoves(route, bound, parts.side, area);
+	const moves = useAreaMoves(route, parts.side, area);
 	const placed = useContext(FramePlace) === "placed";
 	// Showing the session is being here (`SessionPresence`), with or without a header to say who else is.
 	useHeld(SessionPresence, { session }, NO_READ);
@@ -172,7 +207,7 @@ function FrameBody({
 	const things = useSessionThings(session);
 	const thingsButton = useMemo(
 		() =>
-			things.kind === "ready" && things.rows.length === 0 ? undefined : (
+			things.kind === "loading" || (things.kind === "ready" && things.rows.length === 0) ? undefined : (
 				<SessionThings session={session} things={things} />
 			),
 		[things, session],
@@ -181,25 +216,28 @@ function FrameBody({
 	const composer = useRef<SessionComposerHandle>(null);
 	// The session as the things plugin's commands on a target take it (Copy link, Share…).
 	const target = useMemo<Target>(() => ({ kind: "workspace", workspace: session }), [session]);
-	// The conversation shown: the subagent's the view is bound to, else the main one.
-	const shown = bound ?? main;
-	const subagent = bound !== null;
-	// The page can keep this frame drawn while another address resolves. Only the matching destination owns a reveal.
-	const revealEntry = addressedMessage(session, route.value, useRoute());
+	const revealEntry = message?.conversation === main ? message?.entry : undefined;
+	const subagentReveal = message?.conversation !== main ? message : undefined;
 	// The same reference the transcript and the composer hold (`useHeld`), reading nothing: Send gives the composer, so
 	// the Quote.
-	const feed = useHeld(AgentConversation, shown === undefined ? undefined : { session, conversation: shown }, NO_READ);
+	const feed = useHeld(AgentConversation, main === undefined ? undefined : { session, conversation: main }, NO_READ);
+	// The composer mounts once the feed's Send is known, a round trip later: what it reads first is asked for now.
+	const preHold = usePreHold();
+	useEffect(() => {
+		if (main !== undefined) preHoldSessionComposer(preHold, session, main);
+	}, [preHold, session, main]);
 	const writes = feed.kind === "ready" && feed.held.can.send !== undefined;
+	// The dock's line waits for the conversation as the transcript and the composer do: no chips over a loading frame.
+	const loading = main === undefined || feed.kind === "loading";
 	const { act, side } = moves;
-	// A subagent `beside` the one shown: its tab in this area (a chip of a transcript, a row of the summary's list),
-	// never the one shown (its transcript is on screen already); else the conversation in place of the one shown.
+	// A subagent's tab in this area (a chip of a transcript, a row of the summary's list, a command); the main
+	// conversation's transcript focused.
 	const open = useCallback<OpenConversation>(
-		(conversation, where) => {
-			if (where === "beside" && conversation !== main && conversation !== shown)
-				side.open(SubagentPane, conversation);
-			else act.conversation(conversation === main ? null : conversation);
+		(conversation) => {
+			if (conversation === main) act.focus(TRANSCRIPT, { by: "tab" });
+			else side.open(SubagentPane, conversation);
 		},
-		[act, side, main, shown],
+		[act, side, main],
 	);
 	// One function while the reader writes: the transcript renders again only for what it shows, not for the area.
 	const quote = useCallback((quoted: Quote) => composer.current?.quote(quoted), []);
@@ -217,61 +255,62 @@ function FrameBody({
 						</Notice.Root>
 					)}
 					<Transcript
-						conversation={shown}
+						conversation={main}
 						onPickModel={writes ? pickModel : undefined}
 						onQuote={writes ? quote : undefined}
-						// The session's read mark follows its main conversation's answers, never a subagent's.
-						onShown={subagent ? undefined : onShown}
+						onShown={onShown}
 						revealEntry={revealEntry}
 						session={session}
 					/>
 					<TranscriptDock>
-						{/* In a subagent's view too: the way to the main conversation and the others stays where it was. */}
-						{main !== undefined && shown !== undefined ? (
-							<SubagentsBar conversation={shown} session={session} />
-						) : null}
+						{/* Keep the subagents' summary and Share above the composer, even for readers without Send. */}
+						{loading ? null : (
+							<div className={styles.dockLine}>
+								<div className={styles.dockStart}>
+									<SubagentsBar session={session} />
+								</div>
+								<SessionHere session={session} />
+							</div>
+						)}
 						{/* Keyed by its conversation: what one composer showed (a pick, a refusal) never shows in another's. */}
-						{writes && shown !== undefined ? (
-							<SessionComposer conversation={shown} key={shown} ref={composer} session={session} />
+						{writes && main !== undefined ? (
+							<SessionComposer conversation={main} key={main} ref={composer} session={session} />
 						) : null}
 					</TranscriptDock>
 				</div>
 			</AttachDrop>
 		),
-		[main, shown, subagent, writes, pickModel, quote, onShown, markError, revealEntry, session],
+		[main, writes, loading, pickModel, quote, onShown, markError, revealEntry, session],
 	);
 	return (
 		<OpenConversationProvider value={open}>
 			<SessionSideProvider value={moves.side}>
 				<div className={styles.frame} data-coding-session={session}>
 					{placed ? (
-						<SessionHeader
-							conversation={shown}
-							items={parts.header}
-							session={session}
-							subagent={subagent}
-							things={moves.narrow ? undefined : thingsButton}
-						/>
+						<SessionHeader conversation={main} items={parts.header} session={session} things={thingsButton} />
 					) : (
-						<SessionTitle conversation={shown} session={session} subagent={subagent} />
+						<SessionTitle session={session} />
 					)}
-					<SessionArea
-						conversation={shown}
-						entries={parts.side}
-						menu={parts.menu}
-						moves={moves}
-						session={session}
-						stripEnd={thingsButton}
-						things={things}
-						transcript={conversation}
-					/>
+					<SubagentAddress value={subagentReveal ?? null}>
+						<SessionArea
+							conversation={main}
+							entries={parts.side}
+							extendIntoTitleBar={placed ? undefined : true}
+							menu={parts.menu}
+							moves={moves}
+							session={session}
+							things={things}
+							transcript={conversation}
+						/>
+					</SubagentAddress>
 					<SessionPlaceCommands session={session} />
-					<ConversationCommands conversation={shown} session={session} />
-					{shown === undefined ? null : <SessionCommands conversation={shown} session={session} />}
+					<SessionPinCommands session={session} />
+					<ConversationCommands session={session} />
+					{main === undefined ? null : <SessionCommands conversation={main} session={session} />}
 					<SidePanelCommand moves={moves} />
 					<TargetCommands target={target} />
 				</div>
 			</SessionSideProvider>
 		</OpenConversationProvider>
 	);
-}
+});

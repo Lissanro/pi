@@ -43,8 +43,12 @@ export type EditedPi = TestPi & {
  * Starts a Pi on the checkout's built-in plugins and a browser signed in as its owner; `leaveOut` names built-in
  * folders the Pi runs without.
  */
-export async function testPi(context: Context, leaveOut?: readonly string[]): Promise<TestPi> {
-	return signedIn(await testServer(leaveOut === undefined ? {} : { leaveOut }, context), context);
+export async function testPi(
+	context: Context,
+	leaveOut: readonly string[] = [],
+	plugins: readonly string[] = [],
+): Promise<TestPi> {
+	return signedIn(await testServer({ leaveOut, plugins }, context), context);
 }
 
 /** The checkout's host-bridge plugin, which `editedPi` copies. */
@@ -57,7 +61,7 @@ export async function editedPi(context: Context): Promise<EditedPi> {
 	try {
 		const copy = join(builtIn, "host-bridge");
 		await cp(HOST_BRIDGE, copy, { recursive: true, filter: (path) => basename(path) !== "test" });
-		const pi = await signedIn(await testServer({ plugins: [copy], leaveOut: ["host-bridge"] }, context), context);
+		const pi = await signedIn(await testServer({ shipped: [copy], leaveOut: ["host-bridge"] }, context), context);
 		return {
 			...pi,
 			builtIn,
@@ -98,7 +102,7 @@ async function signedIn(server: TestServer, context: Context): Promise<TestPi> {
 		browser = await Browser.start();
 		const origin = `http://127.0.0.1:${server.port}`;
 		// Storage is the origin's: one document of the origin keeps the token, then every page there signs in with it.
-		await browser.open(`${origin}/_p4/signed-in`);
+		await browser.open(`${origin}/_pi-roam/signed-in`);
 		await browser.evaluate(
 			`localStorage.setItem(${JSON.stringify(SIGN_IN_STORAGE)}, ${JSON.stringify(issued.token)})`,
 		);

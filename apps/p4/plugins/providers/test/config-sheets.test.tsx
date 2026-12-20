@@ -5,7 +5,8 @@
 // never a file's value; the JSON editor round-trips a custom model's plain headers, refuses a key as typed and saves at
 // the revision it opened at; the status line says the last request's problem; a compatible endpoint shows its API. A
 // model's sheet shows its values with the catalog's under an override, resets a field, removes a custom model and
-// adds one; read only for a kept provider.
+// adds one; read only for a kept provider. The Key row says where the key comes from; an owner sets the key value and
+// header values in its sheet at the revision they saw; read only for others and for a kept provider.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -50,6 +51,7 @@ import {
 	type RequestProblem,
 } from "../contract.ts";
 import { ModelRows } from "../model-rows.ts";
+import { ProviderKeys } from "../own.ts";
 import { own } from "./own-ids.ts";
 
 const pi = ids.workspace("pi");
@@ -150,6 +152,34 @@ const NO_TIERS: StandIn = {
 		}),
 };
 
+/** Owners' key values: Anna's key value and header value as `values` answers them; each set recorded and answered. */
+const KEYS: StandIn = {
+	serve: (host, calls) =>
+		host.serve(
+			ProviderKeys,
+			() => {
+				/** Records the call `method` with `args`. */
+				const record = (method: string, args: unknown) =>
+					calls.record({ contract: ProviderKeys.name, params: {}, method, args });
+				return {
+					values: async (args) => {
+						record("values", args);
+						return { key: "$OLD_KEY", headers: { "x-token": "!cat token" } };
+					},
+					setKey: async (args) => {
+						record("setKey", args);
+						return { revision: own.revision("r-key") };
+					},
+					setHeader: async (args) => {
+						record("setHeader", args);
+						return { revision: own.revision("r-header") };
+					},
+				};
+			},
+			{ admit: () => constant(allow({})) },
+		),
+};
+
 /** The case's values as a stand-in's object `self` follows them. */
 function watched(self: Parameters<Parameters<typeof standIn>[1]>[0]["self"]) {
 	return {
@@ -161,9 +191,10 @@ function watched(self: Parameters<Parameters<typeof standIn>[1]>[0]["self"]) {
 }
 
 /** The page with Anthropic's `proxy` and the compatible `local`, the reader's ticks `ticks`, `proxy` kept or not. */
-async function opened(ticks: string[], kept: KeptFrom | null = null): Promise<PageStandIns> {
+async function opened(ticks: string[], kept: KeptFrom | null = null, owner = false): Promise<PageStandIns> {
 	page = await pageStandIns(
 		{
+			as: { person: ids.person("anna"), name: "Anna", owner },
 			tree: {
 				workspace: pi,
 				kind: Pi.name,
@@ -179,6 +210,7 @@ async function opened(ticks: string[], kept: KeptFrom | null = null): Promise<Pa
 			serve: [
 				models,
 				NO_TIERS,
+				KEYS,
 				standIn(Anthropic, ({ self, answer }) => members(watched(self), answer, "Anthropic")),
 				standIn(CompatibleKind, ({ self, answer }) => members(watched(self), answer, "Compatible endpoint")),
 			],
@@ -220,9 +252,11 @@ const FIELDS = (contextWindow: number): ModelFields => ({
 /** `model`'s view: Sonnet overridden to 500000 tokens over its catalog's 200000; any other a custom model. */
 function viewOf(args: unknown): ModelView {
 	const { model } = args as { readonly model: string };
-	return model === "sonnet"
-		? { effective: FIELDS(500000), catalog: FIELDS(200000), custom: false }
-		: { effective: { ...FIELDS(32000), name: "Mine" }, catalog: null, custom: true };
+	if (model === "sonnet") return { effective: FIELDS(500000), catalog: FIELDS(200000), custom: false };
+	// Reasoning overridden off, over the catalog's on.
+	if (model === "pinned")
+		return { effective: { ...FIELDS(200000), reasoning: false }, catalog: FIELDS(200000), custom: false };
+	return { effective: { ...FIELDS(32000), name: "Mine" }, catalog: null, custom: true };
 }
 
 /** A model's summary. */
@@ -439,6 +473,139 @@ describe("the sign-in row", () => {
 		p.render(<Provider thing={proxy} />);
 		await shown("[data-providers-config]");
 		assert.ok(document.querySelector("[data-providers-sign-in-again]") === null, "no sign-in");
+		assert.deepEqual(p.errors, []);
+	});
+});
+
+describe("the Key row", () => {
+	it("says where the key comes from, never a value; read only for anyone but an owner", async () => {
+		source.set({ kind: "config-value", where: "app", variables: ["PROXY_KEY"], command: false });
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		assert.match((await shown('[data-providers-key="config-value"]')).textContent ?? "", /From \$PROXY_KEY/);
+		await p.user.click(await shown("[data-providers-key]"));
+		assert.ok(document.querySelector("[data-providers-key-sheet]") === null, "no sheet for a non-owner");
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("lets an owner set the key value and a header value at the revision they saw", async () => {
+		const p = await opened(["read", "configure"], null, true);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-key-opens]"));
+		const field = (await shown("[data-providers-key-value]")) as HTMLInputElement;
+		await waitFor(() => assert.equal(field.value, "$OLD_KEY"));
+		await p.user.clear(field);
+		await p.user.type(field, "!pass anthropic");
+		await p.user.click(await shown("[data-providers-key-save]"));
+		await waitFor(() =>
+			assert.deepEqual(callsOf("setKey"), [{ provider: "proxy", value: "!pass anthropic", revision: "r1" }]),
+		);
+		await p.user.click(await shown('[data-providers-header-value-row="x-token"]'));
+		await p.user.click(await shown("[data-providers-header-value-remove]"));
+		await waitFor(() =>
+			assert.deepEqual(callsOf("setHeader"), [
+				{ provider: "proxy", name: "x-token", value: null, revision: "r-key" },
+			]),
+		);
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("opens nothing for a kept provider, even to an owner", async () => {
+		source.set({ kind: "config-value", where: "file", variables: [], command: true });
+		const p = await opened(["read", "configure"], KEPT, true);
+		p.render(<Provider thing={proxy} />);
+		assert.match((await shown("[data-providers-key]")).textContent ?? "", /From a command \(models\.json\)/);
+		await p.user.click(await shown("[data-providers-key]"));
+		assert.ok(document.querySelector("[data-providers-key-sheet]") === null, "no sheet");
+		assert.deepEqual(callsOf("values"), []);
+		assert.deepEqual(p.errors, []);
+	});
+});
+
+describe("the Key sheet over a change made elsewhere", () => {
+	// Reviewers' reproduction: an open sheet saved its draft at the configuration's revision now, over another's change.
+	it("saves at the revision its values were read at, so the server refuses it", async () => {
+		const p = await opened(["read", "configure"], null, true);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-key-opens]"));
+		const field = (await shown("[data-providers-key-value]")) as HTMLInputElement;
+		await waitFor(() => assert.equal(field.value, "$OLD_KEY"));
+		config.set({ ...VIEW, revision: own.revision("r2") } as ProviderConfigView & JsonValue);
+		await waitFor(() => assert.equal(document.querySelector("[data-providers-json-open]") !== null, true));
+		await p.user.clear(field);
+		await p.user.type(field, "$FOR_FIRST_ROUTE");
+		await p.user.click(await shown("[data-providers-key-save]"));
+		await waitFor(() => assert.equal(callsOf("setKey").length, 1));
+		assert.equal((callsOf("setKey")[0] as { readonly revision: string }).revision, "r1");
+		assert.deepEqual(p.errors, []);
+	});
+});
+
+describe("the model sheet's later cases", () => {
+	// A reviewer's reproduction: a compatible endpoint's first model named an API, a route of its own, and dropped the key.
+	for (const api of ["openai-completions", "anthropic-messages"]) {
+		it(`adds a model that inherits the endpoint's API when none is chosen (${api})`, async () => {
+			config.set({
+				...VIEW,
+				models: [],
+				connection: { baseUrl: "http://localhost:11434/v1", api },
+			} as ProviderConfigView & JsonValue);
+			const p = await opened(["read", "configure"]);
+			p.render(<Provider thing={local} />);
+			await shown(`[data-providers-api="${api}"]`);
+			await p.user.click(await shown("[data-providers-models-open]"));
+			await p.user.click(await shown("[data-providers-add-model]"));
+			await p.user.type(await shown("[data-providers-new-model-id]"), "qwen");
+			await p.user.click(await shown("[data-providers-new-model-add]"));
+			await waitFor(() => assert.equal(callsOf("setModel").length, 1));
+			assert.deepEqual(callsOf("setModel"), [{ model: "qwen", definition: { id: "qwen", reasoning: false } }]);
+			assert.deepEqual(p.errors, []);
+		});
+	}
+
+	it("submits a model's prices and capabilities, and holds Add for a number that isn't one", async () => {
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-models-open]"));
+		await p.user.click(await shown("[data-providers-add-model]"));
+		await p.user.type(await shown("[data-providers-new-model-id]"), "mine2");
+		await p.user.type(await shown('[data-providers-new-model-number="contextWindow"]'), "lots");
+		assert.equal((document.querySelector("[data-providers-new-model-add]") as HTMLButtonElement).disabled, true);
+		await p.user.clear(await shown('[data-providers-new-model-number="contextWindow"]'));
+		await p.user.type(await shown('[data-providers-new-model-number="contextWindow"]'), "32000");
+		await p.user.type(await shown('[data-providers-new-model-number="input"]'), "0.5");
+		await p.user.click(await p.screen.findByRole("checkbox", { name: "Reasoning" }));
+		await p.user.click(await p.screen.findByRole("checkbox", { name: "Takes images" }));
+		assert.deepEqual(callsOf("setModel"), []);
+		await p.user.click(await shown("[data-providers-new-model-add]"));
+		await waitFor(() => assert.equal(callsOf("setModel").length, 1));
+		assert.deepEqual(callsOf("setModel"), [
+			{
+				model: "mine2",
+				definition: {
+					id: "mine2",
+					contextWindow: 32000,
+					reasoning: true,
+					input: ["text", "image"],
+					cost: { input: 0.5, output: 0, cacheRead: 0, cacheWrite: 0 },
+				},
+			},
+		]);
+	});
+
+	// A reviewer's reproduction: switching reasoning back to the catalog's value pinned an override equal to it.
+	it("resets a reasoning override to the catalog's value: switched back, or with its Reset", async () => {
+		models.set([summary("pinned", "Pinned")]);
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-models-open]"));
+		await p.user.click(await shown('[data-providers-model="pinned"]'));
+		await p.screen.findByText("Default: true");
+		await p.user.click(await shown("[data-providers-model-reasoning]"));
+		await waitFor(() => assert.deepEqual(callsOf("setOverride"), [{ model: "pinned", patch: { reasoning: null } }]));
+		await p.user.click(await shown('[data-providers-model-reset="reasoning"]'));
+		await waitFor(() => assert.equal(callsOf("setOverride").length, 2));
+		assert.deepEqual(callsOf("setOverride")[1], { model: "pinned", patch: { reasoning: null } });
 		assert.deepEqual(p.errors, []);
 	});
 });

@@ -9,7 +9,13 @@ lists, page registries and hooks, served by the core facets `pi.things`), the th
 
 **Answers.** Everything below computes, from the role rows, the things' places and the switches, one *answer* per
 caller, thing and workspace: its ticks with every tick they give, the kind and contract version they were read at,
-the depth of its place above the workspace, the name (`Answer`, `contract.server.ts`).
+the depth of its place above the workspace, the name (`Answer`, `contract.server.ts`). The ticks are the caller's role
+on the thing (`thing-rung.ts`, capped at Participant through a place below the thing's own) looked up in the kind's
+rung table, plus, through such a place, the kind's `here` ticks of the caller's role at the workspace asked
+(`ticksThrough` in `rules.ts`). Two places make ticks that way: `AccessRules.#ticksOn`, every answer's, and
+`newAgentsTicks`, a new session's own agents' (Participant on what comes down, Editor's here ticks). `placedOf`
+(`located.ts`) reads a role's ticks directly, but only at the thing's own place, where `here` changes nothing. Plugin
+code reads a thing's ticks from an answer (`givesTo`, `Things.answerOf`, an admission), never from a role.
 
 **One store, one writer.** `ThingsStore` (`store.ts`, server) owns every table (`tables.ts`; people in `people.ts`)
 and is their only writer; it is internal to the base (no entry point exports it). Plugins' server code uses `Things`
@@ -58,21 +64,21 @@ kind's seeded thing in Pi through the same path. A server make (`Things.make`, `
 new thing directly in Pi, without a `key` (`store.ts`). `make.ts` writes the mark in the first commit, so Move and Delete
 already refuse it before the make answers.
 
-**Keyed makes** (`keyed-make.ts`): server code keeping a thing that mirrors something outside p4 (the Radius plugin's
-model provider, a Radius machine) passes `key` to `makeThing`; the id derives from it (`thingIdFor`: a UUIDv5 of Pi's
-id, the kind's name and the key), so a thing deleted and made again comes back under the same id and every stored choice
-naming it works again. The three jobs above are keyed by the thing's id and Chord joins a start to an unsettled run of
-the same key, so a keyed make runs one at a time per id: a live thing of the id is answered (nothing made), an archived
-one refuses (`keptArchived`), and with none the make waits until no `making`, `made` or `retire` run keyed by the id is
-unsettled (counted, `keyed-waits`), then makes it. Only `Things.make` takes a key. Grants and placement go with a delete
-as for any thing; rows other plugins keep by the id (a session's model choice, a person's Recent folders on a machine)
-attach to the thing made again, which is the point. Known issue: a blocked run (its `finish` failed five times, or of a
-version the code doesn't take) keeps its key, but `running` lists it without one, so the wait doesn't see it and a later
-start keyed by the id joins it. A `deleted` hook must never await a keyed make of its own thing: the make waits for that
-retirement. A key is the kind's: a plugin making another plugin's kind qualifies its key with its own name
-(`<plugin>Plugin.id(...)`). A keyed make of a live thing takes its live step under the claim (`LiveStep`): a plain one
-answers the thing; one that finds it gone meanwhile has the id's row read again, so a delete that won the race ends in a
-fresh make.
+**Keyed makes** (`keyed-make.ts`): server code keeping a thing that mirrors something outside Pi Roam (the Radius
+plugin's model provider, a Radius machine) passes `key` to `makeThing`; the id derives from it (`thingIdFor`: a UUIDv5
+of Pi's id, the kind's name and the key), so a thing deleted and made again comes back under the same id and every
+stored choice naming it works again. The three jobs above are keyed by the thing's id and Chord joins a start to an
+unsettled run of the same key, so a keyed make runs one at a time per id: a live thing of the id is answered (nothing
+made), an archived one refuses (`keptArchived`), and with none the make waits until no `making`, `made` or `retire` run
+keyed by the id is unsettled (counted, `keyed-waits`), then makes it. Only `Things.make` takes a key. Grants and
+placement go with a delete as for any thing; rows other plugins keep by the id (a session's model choice, a person's
+Recent folders on a machine) attach to the thing made again, which is the point. Known issue: a blocked run (its
+`finish` failed five times, or of a version the code doesn't take) keeps its key, but `running` lists it without one, so
+the wait doesn't see it and a later start keyed by the id joins it. A `deleted` hook must never await a keyed make of
+its own thing: the make waits for that retirement. A key is the kind's: a plugin making another plugin's kind qualifies
+its key with its own name (`<plugin>Plugin.id(...)`). A keyed make of a live thing takes its live step under the claim
+(`LiveStep`): a plain one answers the thing; one that finds it gone meanwhile has the id's row read again, so a delete
+that won the race ends in a fresh make.
 
 **Kept things** (`kept.ts`): a keyed thing a plugin (its keeper) keeps in step with an entry of a config file. The make
 carries `kept` (`KeptClaim`: keeper, layer, file and the file's generation it was decided from), only from server code,
@@ -87,16 +93,21 @@ refuses a kept thing to people and agents (`keptStays`, after `notHere`), `moveR
 `bareAt` offers no Move on one. A kept thing is no different from any other thing to the rules: rename, roles,
 switches and marks work as usual.
 
-**The keeper's loop** (`keep-from-file.ts`, `keepThingsFrom`): one routine on a JSON wake (the file's generation, the
-kinds' registration, `Things.restoring`, the keeper's dependencies). A pass reads the state once, asks the maker
+**The keeper's loop** (`keep-from-file.ts`, `keepThingsFrom`): one routine on a JSON wake (the file's generation, a
+counter raised when one of its kinds' registrations changes (its `KindHooks` entry by identity: a hot reload replaces
+it with the kind still registered), `Things.restoring`, a counter raised when device policy's part for one of its kinds
+changes (`policySlice`, compared by identity: another kind's change raises nothing), the keeper's dependencies). A pass
+that a newer state ends early still drops the records of the keeps that failed in it; a kept make passes the value its
+keeper prepared (`prepared`), so the kind prepares (places) nothing again. A pass reads the state once, asks the maker
 (`spec.by`), reads the keeper's rows (`readAll` over `kept.ofKeeper`), prepares each read layer's entries
 (`spec.entries`), decides a verdict per key and row before any write (`decide`, `decideKey`), publishes its
 preparation only while its generation is current, then writes in order and reports once. A second routine on the same
 wake cancels a running pass whose wake differs. The prepared set loses an entry the moment a state (the follow's
 observer sees every one, in order) no longer lets it win as prepared (`stillWinning` over each layer's raw entries,
 projected once per state); only a pass's new preparation brings it back. The declarations are the prepared set's;
-`settled` is the prepared entries whose `applied` record (the last successful keep per thing: its key, layer, raw entry
-and prepared value, pruned with each preparation) is that very preparation.
+`settled` is the prepared entries with an `applied` record (the last successful keep per thing, its key): a record is
+carried with a preparation only for an entry reused unchanged (the same object) whose thing still stands, and a failed
+or waiting keep loses it, so a record is always that very preparation's.
 
 **Things named by key** (`thing-by-key.ts`): `namedThing` reads a config file's `{ "thing": "<kind>:<key>" }` (or
 `"<kind>"`, a seeded thing); `keyedThingId` (`things-object.ts`) is the id a keyed make of it takes.
@@ -108,8 +119,9 @@ cuts the top line in one commit (the subtree gives nothing from then on), then `
 it one workspace per background commit, found by parent, deepest first.
 
 **Moving a workspace** (`moveWorkspace` on the parent's `Workspace`, given by Move there; its report `MovePreview`). The write
-reads both lines at its turn (`tree.moving`), then its check decides at the commit: Move at the parent and at `to` for a
-wire caller (`moveWorkspaceCheck`), then the structure (`moveWorkspaceRefusal` in `tree.ts`: live and right below, `to`
+reads both lines at its turn (`tree.moving`), then its check decides at the commit: Move at the parent and at `to` and Share
+in the workspace for a wire caller (`moveWorkspaceCheck`: a move changes who gets it, so only who may share it moves
+it; `moveCheck` asks Share's check on a moved thing likewise), then the structure (`moveWorkspaceRefusal` in `tree.ts`: live and right below, `to`
 live and neither it nor below it, holding workspaces). The one commit removes the uses of groups whose managing
 workspace it leaves (`tree.moveWorkspace`, found by the groups, never the subtree), sets the line's parent, and rewrites
 the path text of the line and of every line below it, archived ones included, with one statement (`tree.moveWorkspace`).
@@ -124,7 +136,10 @@ wouldn't. It reads three World answers (`move-report.ts`: what the workspace's a
 stops being present; named where the caller may see them, else counted), takes one snapshot of the subtree at its turn
 (`subtreeOf`, `thing-references.ts`) in which each plugin's `ThingReferences` contribution counts its stored
 choices naming a lost thing, and flags archived lines below with one index seek (`tree.archivedBelow`,
-`archivedLeftOut`). A failed contribution fails the report.
+`archivedLeftOut`). A failed contribution fails the report. `MovePreview`'s admission refuses in words what the World
+already tells of the move's check (no Move at either end, no Share in the workspace, a destination at or below it, a
+kind not registered, a destination holding no workspaces): a denial answers a hold at once, while a first read the
+store refuses fails `MovePreview`'s source, which a holder waits out as a dependency's failure until its deadline.
 
 **The World** (`world.ts`, one per store attempt, owned by the store object):
 
@@ -136,11 +151,11 @@ choices naming a lost thing, and flags archived lines below with one index seek 
 | Answer watchers | `world.ts` `attach`, `admission.ts` | `Gives { workspace, callerKey }`; every kind's admission reads its caller's answer there |
 | Group views | `world.ts` `attachGroup` | `GroupAccess` (`change`, `see`, `none`) for `Group`'s admission |
 | Computed lists | `world-rows.ts`, `list-rows.ts`, `picker.ts`, `invite-links.ts`, `located.ts` | Whole lists (things, managed, the share list, invite links, picker; the agents picker's view too, paged on the wire, found from the agents' rows on the caller's places' paths and below) and keyed values (`Locate`; a place's plugin roles, `Workspace.roles`, by `plugin-roles.ts`, the rule `setRole`'s check reads too). Asked again whole when access may have changed, patched by key when only a shown field or label changed |
-| Open views | `world-views.ts`, `world-view.ts`, `selection-spec.ts`, `expiries.ts` | Selections (a person's or the server's), `Workspace.children`, descendants: one sorted array of cached records per spec and frame, shared, settled per commit; rows held through a time window re-checked as it ends (one timer queue, the World's clock) |
+| Open views | `world-views.ts`, `world-view.ts`, `selection-spec.ts`, `expiries.ts` | Selections (a person's or the server's), `Workspace.children` (a present row with the line's own access, `ownAccess`: Private and the people and groups given a role right there, counted per viewer), descendants: one sorted array of cached records per spec and frame, shared, settled per commit; rows held through a time window re-checked as it ends (one timer queue, the World's clock) |
 | Presence paths | `presence-paths.ts`, `list-watches.ts` | Each reader's workspaces on a path to presence: inert ancestors and children read it |
 | Lines | `line-infos.ts` | `Workspace.info` and `Workspace.activity` per held workspace: two followers over one cached line, each told only a change of its part (a turn's facts reach no `info` follower) |
 | Archive lists | `archived-lists.ts`, `list-watches.ts` | Read from the store, only while open: the archived lines by path, each seek starting past the subtree of the last row a restore brings back; one statement for the reader's role rows at the rows and the rows naming their agents, a page at a time (a restore can make a session Private). `ArchivedPlace` (`archived-place.ts`): one archived line read by key and judged by the same rule, filed at Pi (asked by every archive-family write while held: a restore tool holds it for one call) |
-| Confirmations | `previews.ts`, `invite-links.ts`, `all-people.ts`, `move-preview.ts`, `pulses.ts`, `pulse-reads.ts` | What an open sheet shows, held only while it shows: an invite's preview and a session's agents' things, the parties Private would stop, a party's inherited role, a selected link's people, a person's roles (computed lists and a value, asked again by any presence or name change, a link's people also at its expiry); a move's report and `HasWorkspaceOfKind`, read from the store at the World's pulses (a count it raises at each change that can touch them), one read out at a time, a read a pulse overtook dropped and read again, an unchanged value not told again. The page holds them: the invite sheet `InvitePreview` and `InviteAgents`, Share's Private confirm and party sheet, a link's sheet and Revoke, a person's sheet, the move dialog `MovePreview` (`useMoveRead`) |
+| Confirmations | `previews.ts`, `invite-links.ts`, `all-people.ts`, `move-preview.ts`, `pulses.ts`, `pulse-reads.ts` | What an open sheet shows, held only while it shows: a session's agents' things, the parties Private would stop, a party's inherited role, a selected link's people, a person's roles (computed lists and a value, asked again by any presence or name change, a link's people also at its expiry); a move's report and `HasWorkspaceOfKind`, read from the store at the World's pulses (a count it raises at each change that can touch them), one read out at a time, a read a pulse overtook dropped and read again, an unchanged value not told again. The page holds them: the invite sheet `InviteAgents`, Share's Private confirm and party sheet, a link's sheet and Revoke, a person's sheet, the move dialog `MovePreview` (`useMoveRead`) |
 | Locate | `located.ts`, `locate.ts` | Path rows plus the target's row, O(depth); one identical `denied` for every case no list shows |
 | Names by id | `target-names.ts`, `target-names-view.ts` | `TargetNames`: a chunk of workspace or thing ids named for one caller, by the rules `Workspace`'s admission (`ownRole`, the paths to presence) and `ThingPlace` (`placedOf`) read, O(depth) a row (lines by key, nothing a workspace holds); the page's chunks `target-chunks.ts`; asked whole by a role row or the groups of its asker, patched by key by a line at, above or below an id, a thing's rename or move |
 | Facts, marks | `row-facts.ts`, `summaries.ts`, `marks.ts`, `my-marks.ts`, `kind-forms.ts` | `touchedAt`, `attention`, summaries (cached columns) and marks (one table) |
@@ -161,7 +176,7 @@ reference is held in exist (Pi's alias `PI_WORKSPACE` always), then is denied; a
 `Gives`, else `notGiven`, or `catchingUp` while the answer was read at another contract version (right after a reload
 of the kind's plugin). `thing-server.ts` serves a kind's object with it and its `accepts`.
 `Workspace` admits present, inert (on a path to presence: the inert `info`, `children` toward it, nothing else: no
-`makes`, no `activity`) or denied.
+`makes`, no `activity`) or denied. The Request tick gives `raise` to people at Participant or above (target §13).
 
 **The page's data side** (browser, through `/v1/web`, the page host's parts through `/v1/web/kit`; rendering is
 [page.md](page.md)'s):
@@ -188,12 +203,15 @@ of the kind's plugin). `thing-server.ts` serves a kind's object with it and its 
 | A make or a move is refused | `make.ts` (`prepareThings` for the things a workspace is made with), `requires.ts`, `makes.ts` (the offer: `make`, an `override` kind's one here, `appliesOnlyBelow`), `tree.ts` refusal functions (`oneHere`, `belowRefusal`) |
 | A `made` hook never ran or keeps failing | `pending-makes.ts`; `Things.madePending` |
 | A keyed make hangs, or a keyed thing's id changed | `keyed-make.ts` (the wait: `keyed-waits`, the id's runs in `running`); the thing made without `key` |
-| A kept thing can't be deleted, or comes back | `kept.ts` (`keptStays`: only server code removes it), `tree.ts` `removeRefusal`; its keeper's loop over the file (`keep-from-file.ts`: the verdict per key, its record in the keeper's report, `p4 config check`) |
+| A kept thing can't be deleted, or comes back | `kept.ts` (`keptStays`: only server code removes it), `tree.ts` `removeRefusal`; its keeper's loop over the file (`keep-from-file.ts`: the verdict per key, its record in the keeper's report, `pi-roam config check`) |
 | A `deleted` or `workspaceGone` hook | `lifecycle.ts`, `removal.ts`, `jobs.ts`; a kind's thing values (their owners, `ThingValueWriters`, their retirement after `deleted`): `thing-value.ts` |
 | An archived workspace, the archive list | `archive.ts`, `archived-lists.ts`; what asks the list again: `list-watches.ts` |
 | Inert crumbs or children | `presence-paths.ts`, `world-view.ts` |
 | A page says Not available, or the wrong view or app opens | `page-view.ts`, `located.ts`, `view-order.ts`, `app-order.ts` (the last two pure: one rule per step) |
-| A rung's ticks, a kind's table | `rung-table.ts` (the table, computed at declaration: `kind.ts`), `rungs.ts` (a tick's reach), `kind-forms.ts` (the table's record), `role-at.ts` (`roleAt`, who wins), `thing-rung.ts` (rule (c): the rung of a thing reached from below its place), `rules.ts` (what a place has, a role's ticks), `role-rows.ts` (the system's rows, the role writes) |
+| A rung's ticks, a kind's table | `rung-table.ts` (the table, computed at declaration: `kind.ts`; its `here` sets and the refusal of a here tick giving a member), `rungs.ts` (a tick's reach), `kind-forms.ts` (the table's record), `role-at.ts` (`roleAt`, who wins), `thing-rung.ts` (rule (c): the rung of a thing reached from below its place), `rules.ts` (what a place has, a role's ticks, `ticksThrough`: the here ticks through a place), `role-rows.ts` (the system's rows, the role writes) |
+| A tick a person has at one place and not at another (a machine's Use) | a `here` tick: `rules.ts` `ticksThrough` (the role at the place asked, uncapped), `access-rules.ts` `#ticksOn`, `newAgentsTicks` (a new session's agents: Editor's here ticks); `test/things/here-ticks.test.ts` |
+| A value from `pi.json` not pushed, or pushed again | `policy-push.ts` (the step: its inputs, what is due), `policy-records.ts` (what was pushed, removals), the kind's `policy.value` hooks; `test/things/policy-push.test.ts` |
+| A lock stays "Being applied", is released or held closed | `policy-locks.ts` (requests, bind, settle), `policy-push.ts` (`#settle`, the deadline), `lookup.ts` (a locked kind's table and seed), `rules.ts` `accessHere` |
 | An interface hold refused | `binding.ts`, `interface-accepts.ts`, `thing-as.ts` |
 | Who is an owner, an owner-only check, the flag given or taken | `owner-access.ts` (`OwnerAccess`, `admitOwner`: the flag read live); `people.ts` (`setOwner`, `setOwnerRefusal`: the machine's owner stays one); `store.ts` `setOwner` (the owner's Admin row at Pi written and removed with the flag; the machine's owner's id read once at open: the owner mark never changes); `test/things/all-people.test.ts` |
 | A move refused, or its report | `tree.ts` (`moving`, `moveWorkspaceRefusal`), `checks.ts` `moveWorkspaceCheck`, `store.ts` `moveReport`; `test/things/move-workspace.test.ts` |
@@ -226,8 +244,17 @@ the rest are [testing.md](testing.md)'s.
   for a lock's blocks), a thing whose change of what it runs is marked is closed until settled, and a policy change
   judges again by key only the rows of the kinds and things it changed
   ([things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) 271).
-- **Kinds by their registration:** after a plugin reload the World reads the new kinds; holds catch up; a make that
-  started under the old registration is refused.
+- **A seeded kind's values and locks** (`policy-values.ts`, `policy-push.ts`, `policy-locks.ts`, `policy-records.ts`;
+  target §4 "Device policy: a seeded kind's values and locks"): a pusher per seeded kind with a value hook pushes what
+  the files set, per field, when the file's field changes (a push answered after its kind's plugin went is still
+  recorded, and the kind's steps run one at a time across its pushers, so a plugin back pushes nothing again over a
+  person's later edit; one still unanswered a minute after its pusher ended is given up, its root cancelled so its
+  write can't land, and pushed again: with a server stopping mid-push, the only pushes made twice); a lock is checked
+  in every store write's commit and gates the seed until the store reads the locked values
+  ([things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) 272).
+- **Kinds by their registration:** after a plugin reload the World reads the new kinds, with the policy installed over
+  them first (a locked kind's new registration is gated from its first answer, never offered or answered ungated
+  between); holds catch up; a make that started under the old registration is refused.
 - **Typed ids:** the layer makes the `ThingId`s, `WorkspaceId`s (a session's as `SessionId` through `sessionOf`),
   `PersonId`s and `GroupId`s, every key (`partyKey`, `callerKeyOf`, `sourceKey`, `itemKey`, `managedByKey`) and its
   constants (`NEW_AGENTS`, a new session's own agents' caller key; `NO_PARENT`, the parent of Pi's line; `NO_KIND`, any kind in
@@ -258,7 +285,7 @@ adapter). Use the counters to pin a plugin's own cost and to see whether a cost 
 | `world-aged` | rows re-checked as their time window ended |
 | `target-names-asks` / `target-names-patches` | `TargetNames` sides asked again whole / ids patched by key |
 | `keyed-waits` | rounds keyed makes waited for runs keyed by their id (`keyed-make.ts`) |
-| `picker-reads` | person, group and session lines a picker read |
+| `picker-reads` | person, group and session lines a picker's whole computation read, each once (a row patched by key reads its line uncounted) |
 | `move-report-reads` | move reports a held `MovePreview` read (`move-preview.ts`) |
 | `world-apply` (histogram) | the World's time inside each commit |
 
@@ -411,15 +438,13 @@ Not built, things-layer parts only (the other planned items are their area docs'
 - §14: `RolePlaces` rebuilding only the changed subtree, reaching only the views a change touches ([ERNDL-1563
   RolePlaces: rebuild only the changed subtree, reach only the views a change
   touches](https://linear.app/earendil/issue/ERNDL-1563)).
-- §8, §13: the `Workspace` tick `request` at Participant, with requests ([ERNDL-1280 Inbox:
-  requests](https://linear.app/earendil/issue/ERNDL-1280)).
 - §18: `ThingPart` drawing a placeholder the size of a loading part, and page holds that linger, so embedded parts
   never push the page (the Settings face's parts) ([ERNDL-1562 Parts never push the page: placeholders the
   size of a loading part, and holds that linger](https://linear.app/earendil/issue/ERNDL-1562)).
 
 ## Where to read next
 
-- target-api §3, §4, §7, §8, §10, §11, §14, §22; [things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) by item
+- target-api §3, §4, §7, §8, §10, §11, §13, §14, §22; [things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) by item
   number, when a head cites one.
 - Chord: design §10 "Cached tables" and plugin-authoring "Tables in memory: cached tables" (caches,
   `subscribeCommit`, `tx.check`); design §15 (jobs), §17 (registries); `src/lists.ts` (ordered sources, splices).

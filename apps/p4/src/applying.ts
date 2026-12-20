@@ -1,5 +1,5 @@
-// The base's one apply path (target §2, §21): `p4 apply`, `ControlPlugins`' `apply()` and an agent's shell call it.
-// The records follow rollout order: Chord rolls applies out in the order they are called, but an apply's answer may
+// The base's one apply path (target §2, §21): `pi-roam apply`, `ControlPlugins`' `apply()` and an agent's shell call
+// it. The records follow rollout order: Chord rolls applies out in the order they are called, but an apply's answer may
 // still wait for its base files' comparison when the next one's rollout ends; an apply records once every apply called
 // before it recorded or ended without a record (one cancelled before its rollout passes on the wait it had), so a
 // record's number comes next in rollout order. In the server every apply takes its turn in `PluginChanges` and runs to
@@ -12,20 +12,26 @@
 // The record outlives whoever asked: the requester's abort counts only until the rollout's first step starts (before
 // it, the apply builds nothing); from then on the rollout runs under the server's own context to its end and is
 // recorded, and `apply` answers once it settled (`PluginChanges` ends only a requester's wait). So a control object
-// restarted by the apply it asked for, or a `p4 apply` that hung up, leaves a whole rollout and its record.
+// restarted by the apply it asked for, or a `pi-roam apply` that hung up, leaves a whole rollout and its record.
 //
 // The server's and the page's steps report their hosts' complete failure lists by step, never by a host's name, which a
 // session may share; the apply path edits no other host's failures. The page's step publishes scripts and runs none:
 // what failed to load in the owner's pages (reported since, and not cleared by this step), taken when the step ends, is
-// added to its host's failures in the record, so `p4 apply` and the agents' tool say it. While the page's base build runs past its deadline
-// (`Bases.pageLate`), the page's step fails its host without waiting, so no apply queues behind it. While a file the
-// page's base read has code a restart would load (`ObservedPlugins.changedBaseNow`, of the files `Bases.pageRead`
-// names), the page's step fails its host too, publishing nothing, its lines `PAGE_BASE_CHANGED` and those files: plugin
-// scripts built against the newer `/v1` would fail in pages running the base the server built (a page loaded fresh
-// too), so they wait for the restart. What an apply in flight waits on is told every minute (`onWaiting`), so a stuck
-// apply says where it is.
+// added to its host's failures in the record, so `pi-roam apply` and the agents' tool say it. While the page's base
+// build runs past its deadline (`Bases.pageLate`), the page's step fails its host without waiting, so no apply queues
+// behind it. While a file the page's base read has code a restart would load (`ObservedPlugins.changedBaseNow`, of the
+// files `Bases.pageRead` names), the page's step fails its host too, publishing nothing, its lines `PAGE_BASE_CHANGED`
+// and those files: plugin scripts built against the newer `/v1` would fail in pages running the base the server built
+// (a page loaded fresh too), so they wait for the restart. What an apply in flight waits on is told every minute
+// (`onWaiting`), so a stuck apply says where it is.
 
-import { type Context, withAbortSignal, withCancel, withoutAbortSignal } from "@earendil-works/chord/context";
+import {
+	type Context,
+	withAbortSignal,
+	withCancel,
+	withContextValue,
+	withoutAbortSignal,
+} from "@earendil-works/chord/context";
 import type { AppliedChanges, Built, RolloutHost, RolloutStep } from "@earendil-works/chord/plugins";
 import {
 	type AppliedHost,
@@ -42,7 +48,9 @@ import type { Bases } from "./base-code.ts";
 import { type Delivery, deliveryOf } from "./delivery.ts";
 import { failedPlugins, failureLines } from "./failure-lines.ts";
 import type { ObservedPlugins } from "./observed-plugins.ts";
+import type { PageErrorsStore } from "./page-errors-store.ts";
 import type { PluginFailures } from "./plugin-failures.ts";
+import { TARGETED_APPLY } from "./selection-hook.ts";
 
 /** What the apply path works with. */
 export type ApplyingOptions = {
@@ -55,6 +63,8 @@ export type ApplyingOptions = {
 	steps(): { readonly server: RolloutStep; readonly workers: RolloutStep; readonly web: RolloutStep };
 	readonly records: ApplyRecords;
 	readonly failures: PluginFailures;
+	/** The errors pages hit: a plugin the page's step publishes anew loses its own (`PageErrorsStore.published`). */
+	readonly pageErrors: Pick<PageErrorsStore, "published">;
 	/**
 	 * What runs before each apply builds: the config files read again (`ConfigReader.reconcile`: what watching can't
 	 * see, a `chmod`, shows here) and the owner's plugin roots judged again; a rejection stops the apply with its reason.
@@ -130,10 +140,16 @@ export class Applying {
 
 	/**
 	 * Applies only the plugins whose Chord names `taken` takes (Chord's `applyOnly`: each one built or removed as it
-	 * stands now, no other plugin's edit), recorded with `scope`, as `apply` does otherwise.
+	 * stands now, no other plugin's edit), recorded with `scope`, as `apply` does otherwise. Its discovery runs with
+	 * `taken` in its context (`TARGETED_APPLY`): the required set refuses it when requiredness changes outside it.
 	 */
 	applyOnly(scope: ApplyScope, taken: (name: string) => boolean, requester: Context): Promise<AppliedRollout> {
-		return this.#run(scope, (steps, context) => this.#options.plugins.applyOnly(taken, steps, context), requester);
+		return this.#run(
+			scope,
+			(steps, context) =>
+				this.#options.plugins.applyOnly(taken, steps, withContextValue(TARGETED_APPLY, taken, context)),
+			requester,
+		);
 	}
 
 	/** One apply (`apply`'s doc), its rollout through `roll`, recorded with `scope` when it is targeted. */
@@ -255,13 +271,15 @@ export class Applying {
 
 	/**
 	 * Runs the page's step and takes each publication's report as the page's build failures, the plugins it published
-	 * anew dropping their load failures (`PluginFailures.webReported`).
+	 * anew dropping their load failures (`PluginFailures.webReported`) and the errors pages hit in them
+	 * (`PageErrorsStore.published`).
 	 */
 	async #webStep(step: RolloutStep, built: Built, context: Context) {
 		const reloaded = await step.reload(built, context);
 		for (const each of reloaded.hosts) {
 			if (each.kind !== "reloaded") continue;
 			this.#options.failures.webReported(failedPlugins(each.report.failed), each.report.plugins);
+			this.#options.pageErrors.published(each.report.plugins);
 		}
 		return reloaded;
 	}

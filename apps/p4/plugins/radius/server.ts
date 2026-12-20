@@ -1,6 +1,7 @@
-// The Radius plugin on the server: the Pi's sign-in to Radius, its models, machines and MCP server, and remote access.
+// The Radius plugin on the server: the Pi's sign-in to Radius, its models, machines and MCP server, remote access, and
+// This device's own pi-env agent at Radius.
 // It syncs the connected organization's people and groups (`roster-sync.ts`) and carries the sign-in over a restore
-// (`restore-carry-over.ts`).
+// (`restore-carry-over.ts`), and tells each person whether they are linked to Radius (`my-link.ts`).
 
 import { contribute, defineFacet, type Reference } from "@earendil-works/p4/v1";
 import type { Connection } from "@earendil-works/p4/v1/server";
@@ -13,22 +14,26 @@ import { serveCommands } from "./commands.ts";
 import { radiusConnector } from "./connector.ts";
 import { RadiusAccess, type RadiusAccessValue } from "./contract.server.ts";
 import { serveCredential } from "./credential.ts";
+import { serveDeviceAgent } from "./device-agent.ts";
 import { serveDeviceForwards } from "./device-forwards.ts";
 import { serveMachine } from "./machine.ts";
 import { RadiusChannels, serveChannels } from "./machine-channels.ts";
 import { serveMachineForwards } from "./machine-forwards.ts";
 import { serveMachines } from "./machines.ts";
 import { serveMcpSync } from "./mcp-sync.ts";
+import { serveMyLink } from "./my-link.ts";
 import { radiusPlugin } from "./plugin.ts";
 import { serveProviderSync } from "./provider-sync.ts";
 import { serveApi } from "./radius-api.ts";
 import { RADIUS_MODEL_DEFINITIONS, serveRadiusModels } from "./radius-models.ts";
 import { serveRemote } from "./remote.ts";
+import { serveReportedAccess } from "./reported-access.ts";
 import { contributeCarryOver } from "./restore-carry-over.ts";
 import { serveRosterSync } from "./roster-sync.ts";
 import { serveStore } from "./store.ts";
 import { serveSync } from "./sync.ts";
 import { serveTargets } from "./targets.ts";
+import { serveThisDevice } from "./this-device.ts";
 
 export default defineFacet((host, self) => {
 	self.contribute(CredentialFlows, [RADIUS_SIGN_IN]);
@@ -38,6 +43,8 @@ export default defineFacet((host, self) => {
 	serveAccount(host);
 	serveApi(host);
 	serveSync(host);
+	serveDeviceAgent(host);
+	serveThisDevice(host);
 	serveStore(host);
 	serveMachines(host);
 	serveMachine(host);
@@ -55,7 +62,9 @@ export default defineFacet((host, self) => {
 	serveMcpSync(host);
 	serveDeviceForwards(host);
 	serveRemote(host);
+	serveReportedAccess(host);
 	serveRosterSync(host);
+	serveMyLink(host);
 	host.serve(RadiusAccess, {
 		compose: ([first, ...others], { report }) => {
 			for (const other of others)

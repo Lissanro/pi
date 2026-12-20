@@ -1,20 +1,23 @@
 // `pi.control.sources` (`sources-object.ts`, target §21 "Plugin sources") on a server host with the things plugin and a
 // base the test drives (`sources-base.ts`): a lookup's inert preview waits as a ticket an install takes whole (a newer
-// lookup, the expiry and the object's end discard only a ticket still waiting); an install turns on only what its preview
-// offered, through the switch after its rollout (none when it didn't go through); `add` looks up and installs in one
-// call; a removal names who needs its plugins; an update stages exactly what the last check found; Retry follows the
-// source (no stage for a drop); the live reconcile gives an owner's source that needs work one attempt, never an
-// admin's, a failed or a pending one; the update checks ask only sources that follow something, are admitted and run a
-// copy, their results shown while they judged what is listed now; the schedule checks once at a start; the app's switch
-// persists across a close and an open of the store, and is refused while pi.json sets it; the chip counts the updates;
-// the `p4 plugin` commands check their arguments and answer a change's lines.
+// lookup, a cancel, the expiry and the object's end discard only a ticket still waiting; a lookup or an add its caller left
+// discards its copy); the rows come by key; an install turns on only what its preview offered, through the switch after
+// its rollout (none when it didn't go through); `add` looks up and installs in one call; a removal names who needed its
+// plugins before it (nobody when it wasn't removed); an update stages exactly what the last check found (none staged
+// against a newer record than its target was chosen from; one source without a check result resolved now, also one
+// running nothing, nothing submitted when it resolves to what runs, a pinned one not fetched); Retry follows the source
+// (no stage for a drop, nothing for a ready current one); the live reconcile gives an owner's source that needs work
+// one attempt, never an admin's, a failed or a pending one; the update checks ask only sources that follow something,
+// are admitted and run a copy, their results shown while they judged what is listed now; the schedule checks once at a
+// start; the app's switch persists across a close and an open of the store, and is refused while pi.json sets it; the
+// chip counts the updates; the `pi-roam plugin` commands check their arguments and answer a change's lines.
 // Each case its own world: every case drives the base's list.
 
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	type ApplyRecord,
 	BACKGROUND_CONTEXT as context,
@@ -27,8 +30,16 @@ import {
 	type PluginSourceKey,
 	type PluginsPolicy,
 	until,
+	withCancel,
 } from "@earendil-works/p4/v1";
-import { type DiscoveryRows, ServerCommands, ServerRuntime } from "@earendil-works/p4/v1/server";
+import {
+	type AppliedIdentity,
+	type DiscoveryRows,
+	type OwedState,
+	ServerCommands,
+	ServerRuntime,
+	type SwitchProjection,
+} from "@earendil-works/p4/v1/server";
 import { ids, owner as machineOwner, standInConfig, within } from "@earendil-works/p4/v1/testing";
 import { FollowedValue } from "../../../test/followed.ts";
 import { type World, world } from "../../../test/things/world.ts";
@@ -61,6 +72,10 @@ async function opened(at?: string): Promise<World> {
 			policy: new FollowedValue<PluginsPolicy>({ ownFolder: { on: true, origin: null }, change: { kind: "same" } })
 				.attach,
 			lastApply: new FollowedValue<ApplyRecord | null>(null).attach,
+			// The details' switches: none projected; nothing owed.
+			projection: new FollowedValue<SwitchProjection>([]).attach,
+			owed: new FollowedValue<OwedState>({ plugins: {}, repositories: [] }).attach,
+			applied: new FollowedValue<AppliedIdentity>({ kinds: {} }).attach,
 			recordBases: () => {},
 		},
 	};
@@ -88,7 +103,10 @@ beforeEach(async () => {
 	w = await opened();
 });
 
-afterEach(() => w.close(context));
+afterEach(() => {
+	mock.restoreAll();
+	return w.close(context);
+});
 
 /** A server root's context. */
 type Root = Parameters<Parameters<World["host"]["root"]>[0]>[0];
@@ -170,6 +188,75 @@ describe("a lookup and its install", () => {
 		});
 	});
 
+	// Design §2.3 (Opus, ERNDL-1737 5a/5b review S3): a declined preview's copy waited for its hour.
+	it("a cancel drops a waiting ticket and discards its copy at once; a ticket gone or taken is nothing", async () => {
+		const staged = stagedSource(POLLS, "1.2.0", "acme.polls");
+		base.stagings.set(POLLS, staged);
+		await withSources(async (sources, ctx) => {
+			const preview = await sources.lookUp({ source: POLLS }, ctx);
+			assert.ok(preview.kind === "ready");
+			await sources.cancel({ ticket: preview.ticket }, ctx);
+			assert.deepEqual(base.asked.discards, [staged]);
+			await sources.cancel({ ticket: preview.ticket }, ctx);
+			assert.deepEqual(base.asked.discards, [staged], "discarded once");
+			assert.equal((await sources.install({ ticket: preview.ticket, turnOn: [] }, ctx)).kind, "refused");
+		});
+	});
+
+	// Astra, ERNDL-1737 5a/5b review (8): a lookup whose caller left while it staged kept its copy until the next start.
+	it("a lookup whose caller left while it staged discards the copy", async () => {
+		const staged = stagedSource(POLLS, "1.2.0", "acme.polls");
+		base.stagings.set(POLLS, staged);
+		const gate = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const stage = base.sources.stage;
+		mock.method(base.sources, "stage", async (...args: Parameters<typeof stage>) => {
+			entered.resolve();
+			await gate.promise;
+			return stage(...args);
+		});
+		await withSources(async (sources, ctx) => {
+			const caller = withCancel(ctx);
+			const looked = sources.lookUp({ source: POLLS }, caller.context);
+			await entered.promise;
+			caller.cancel(new Error("left"));
+			await assert.rejects(looked);
+			gate.resolve();
+			await eventually(
+				async () => base.asked.discards,
+				(discards) => discards.length === 1,
+			);
+			assert.deepEqual(base.asked.discards, [staged]);
+		});
+	});
+
+	// Opus and Astra, ERNDL-1737 final review (M3 / 8): `add` staged outside the lane's cleanup.
+	it("an add whose caller left while it staged discards the copy", async () => {
+		const staged = stagedSource(POLLS, "1.2.0", "acme.polls");
+		base.stagings.set(POLLS, staged);
+		const gate = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const stage = base.sources.stage;
+		mock.method(base.sources, "stage", async (...args: Parameters<typeof stage>) => {
+			entered.resolve();
+			await gate.promise;
+			return stage(...args);
+		});
+		await withSources(async (sources, ctx) => {
+			const caller = withCancel(ctx);
+			const added = sources.add({ source: POLLS, turnOn: [] }, caller.context);
+			await entered.promise;
+			caller.cancel(new Error("left"));
+			await assert.rejects(added);
+			gate.resolve();
+			await eventually(
+				async () => base.asked.discards,
+				(discards) => discards.length === 1,
+			);
+			assert.deepEqual(base.asked.discards, [staged]);
+		});
+	});
+
 	it("a source listed already is answered listed, a text that is no source refused; nothing staged", async () => {
 		base.list([listedSource(POLLS)]);
 		await withSources(async (sources, ctx) => {
@@ -248,6 +335,21 @@ describe("a lookup and its install", () => {
 });
 
 describe("removal, update and retry", () => {
+	// Astra, ERNDL-1737 5a/5b review (10): the rows came in the base's order, which the ordered member's splices refuse.
+	it("lists the rows in their member's order, by key, whatever order the base lists them in", async () => {
+		base.list([listedSource("npm:z-last"), listedSource("npm:a-first")]);
+		await withSources(async (sources, ctx) => {
+			const rows = await eventually(
+				() => sources.list({}, ctx),
+				(listed) => listed.length === 2,
+			);
+			assert.deepEqual(
+				rows.map((row) => row.source),
+				["npm:a-first", "npm:z-last"],
+			);
+		});
+	});
+
 	it("a removal submits the listed revision and names the plugins needing its own", async () => {
 		const polls = listedSource(POLLS, { revision: 4 });
 		base.list([polls]);
@@ -262,6 +364,36 @@ describe("removal, update and retry", () => {
 		});
 	});
 
+	// Astra, ERNDL-1737 5a/5b review (7): read after the removal, discovery no longer had the removed plugins.
+	it("a removal names who needed its plugins as they were before it, and nobody when it wasn't removed", async () => {
+		const polls = listedSource(POLLS);
+		base.list([polls]);
+		const mine = pluginRow("mine", "ana.mine", ["acme.polls"]);
+		discovery.set({ plugins: [pluginRow(polls.repository, "acme.polls"), mine], problems: [] });
+		let outcome: "removed" | "refused" = "removed";
+		base.answer = (changes) => {
+			// The removal's rollout: its plugins gone from discovery before the answer comes back.
+			if (outcome === "removed") discovery.set({ plugins: [mine], problems: [] });
+			return {
+				changes: changes.map(() => ({
+					source: KEY,
+					label: POLLS,
+					outcome: outcome === "removed" ? { kind: "removed" } : { kind: "refused", why: "changed meanwhile" },
+				})),
+				rollout: outcome === "removed" ? { kind: "applied", record: null } : { kind: "none" },
+				restartNeeded: false,
+			};
+		};
+		await withSources(async (sources, ctx) => {
+			const removed = await sources.removeSource({ source: KEY }, ctx);
+			assert.deepEqual(removed.neededBy, [{ plugin: "ana.mine", requires: "acme.polls" }]);
+			outcome = "refused";
+			discovery.set({ plugins: [pluginRow(polls.repository, "acme.polls"), mine], problems: [] });
+			const refused = await sources.removeSource({ source: KEY }, ctx);
+			assert.deepEqual(refused.neededBy, []);
+		});
+	});
+
 	it("an update stages exactly what the last check found and submits it", async () => {
 		const to = { kind: "npm", name: "@acme/polls", version: "1.3.0" } as const;
 		base.list([listedSource(POLLS)]);
@@ -273,6 +405,86 @@ describe("removal, update and retry", () => {
 			await sources.update({ source: KEY }, ctx);
 			assert.deepEqual(base.asked.stages, [{ request: POLLS, target: to }]);
 			assert.deepEqual(base.asked.submits, [[{ kind: "update", staged }]]);
+		});
+	});
+
+	// Opus, ERNDL-1737 5a/5b review (M3): an update of one source with no fresh check result did nothing.
+	it("an update of one source with no update known resolves it now: newer submitted, the same discarded, pinned none", async () => {
+		base.list([listedSource(POLLS)]);
+		const newer = stagedSource(POLLS, "1.3.0", "acme.polls");
+		base.stagings.set(POLLS, newer);
+		await withSources(async (sources, ctx) => {
+			// The last check found nothing; the registry has 1.3.0 since.
+			await sources.checkUpdates({}, ctx);
+			await sources.update({ source: KEY }, ctx);
+			assert.deepEqual(base.asked.stages, [{ request: POLLS, target: undefined }]);
+			assert.deepEqual(base.asked.submits, [[{ kind: "update", staged: newer }]]);
+			// Resolved to what runs: nothing submitted, its copy discarded.
+			const same = stagedSource(POLLS, "1.0.0", "acme.polls");
+			base.stagings.set(POLLS, same);
+			const answer = await sources.update({ source: KEY }, ctx);
+			assert.deepEqual(answer.sources, []);
+			assert.equal(base.asked.submits.length, 1);
+			assert.deepEqual(base.asked.discards, [same]);
+			// Pinned: nothing to follow, nothing fetched.
+			base.list([listedSource(POLLS, { pinned: true })]);
+			await eventually(
+				() => sources.list({}, ctx),
+				(rows) => rows[0]?.pinned === true,
+			);
+			await sources.update({ source: KEY }, ctx);
+			assert.equal(base.asked.stages.length, 2);
+		});
+	});
+
+	// Astra, ERNDL-1737 5a/5b review (2): an update waiting in the lane rolled a newer install back to its older target.
+	it("an update staged against a newer record than its target was chosen from is refused, its copy discarded", async () => {
+		const to = { kind: "npm", name: "@acme/polls", version: "1.3.0" } as const;
+		base.list([listedSource(POLLS)]);
+		base.checks.set(POLLS, { kind: "available", to, blocked: null });
+		// Another change took its turn meanwhile: the staging begins against revision 2.
+		const staged = { ...stagedSource(POLLS, "1.3.0", "acme.polls"), against: { generation: undefined, revision: 2 } };
+		base.stagings.set(POLLS, staged);
+		await withSources(async (sources, ctx) => {
+			await sources.checkUpdates({}, ctx);
+			const answer = await sources.update({ source: KEY }, ctx);
+			assert.equal(answer.sources[0]?.outcome.kind, "refused");
+			assert.deepEqual([base.asked.submits, base.asked.discards], [[], [staged]]);
+		});
+	});
+
+	// Astra, ERNDL-1737 5a/5b review (9b): an explicit update of a source whose copy is lost did nothing.
+	it("an update of one source running nothing (its copy lost, not recoverable) resolves it now and submits it", async () => {
+		// Its exact recovery failed (offline at the start): the live reconcile leaves it to Retry and Update.
+		const failed = { kind: "failed", why: "offline", at: ids.epochMs(1), inputs: {} } as never;
+		base.list([listedSource(POLLS, { running: null, case: "exact_recovery", state: failed })]);
+		const newer = stagedSource(POLLS, "1.3.0", "acme.polls");
+		base.stagings.set(POLLS, newer);
+		await withSources(async (sources, ctx) => {
+			await sources.update({ source: KEY }, ctx);
+			assert.deepEqual(base.asked.stages, [{ request: POLLS, target: undefined }]);
+			assert.deepEqual(base.asked.submits, [[{ kind: "update", staged: newer }]]);
+		});
+	});
+
+	// Astra, ERNDL-1737 5a/5b review (9a): after a failed update the row offered a Retry that could never go through; a
+	// failed update leaves the source ready now, and its Retry points at Update.
+	// Opus, ERNDL-1737 5a/5b review (M1): Retry of a running, current source fetched again and failed for good.
+	it("Retry of a ready source running what its list asks fetches nothing and says there is nothing to retry", async () => {
+		base.list([listedSource(POLLS)]);
+		await withSources(async (sources, ctx) => {
+			const answer = await sources.retrySource({ source: KEY }, ctx);
+			assert.deepEqual(answer.sources, [
+				{
+					source: KEY,
+					label: POLLS,
+					outcome: {
+						kind: "refused",
+						why: `${POLLS} runs what its list asks: nothing to retry (an update installs a newer version)`,
+					},
+				},
+			]);
+			assert.deepEqual([base.asked.stages, base.asked.submits], [[], []]);
 		});
 	});
 
@@ -298,6 +510,62 @@ describe("removal, update and retry", () => {
 });
 
 describe("the live reconcile", () => {
+	// Astra, ERNDL-1737 5a/5b review (3): a pi.json override dropped offline left the file's copy running.
+	it("an unshadowed source follows without a fetch when its approved artifact runs, and without it when the fetch fails", async () => {
+		const approved = { kind: "npm", name: "@acme/polls", version: "1.0.0" } as const;
+		const fileRan = { kind: "npm", name: "@acme/polls", version: "2.0.0" } as const;
+		// The file's copy ran 2.0.0; its approved 1.0.0 can't be fetched (offline: nothing staged in this test).
+		base.list([listedSource(POLLS, { case: "unshadowed", wanted: approved, running: fileRan, revision: 3 })]);
+		await withSources(async () => {
+			await eventually(
+				async () => base.asked.submits,
+				(submits) => submits.length === 1,
+			);
+			assert.deepEqual(base.asked.stages, [{ request: POLLS, target: approved }]);
+			assert.deepEqual(base.asked.submits[0], [{ kind: "follow", source: KEY, staged: undefined, revision: 3 }]);
+			// Approved at the version the file's entry ran: nothing to fetch.
+			base.list([listedSource(POLLS, { case: "unshadowed", wanted: approved, running: approved, revision: 4 })]);
+			await eventually(
+				async () => base.asked.submits,
+				(submits) => submits.length === 2,
+			);
+			assert.equal(base.asked.stages.length, 1);
+			assert.deepEqual(base.asked.submits[1], [{ kind: "follow", source: KEY, staged: undefined, revision: 4 }]);
+		});
+	});
+
+	// Astra, ERNDL-1737 5a/5b review (4): a pi.json generation that came while the older one's attempt ran was never tried.
+	it("a source whose request changed while its follow ran gets an attempt at the newer request once it settles", async () => {
+		const first = "npm:@acme/polls@heads-absent";
+		const second = "npm:@acme/polls@1";
+		base.stagings.set(second, { ...stagedSource(POLLS, "1.0.0", "acme.polls"), request: second });
+		const gate = Promise.withResolvers<void>();
+		const entered = Promise.withResolvers<void>();
+		const stage = base.sources.stage;
+		mock.method(base.sources, "stage", async (...args: Parameters<typeof stage>) => {
+			if (args[0] === first) {
+				entered.resolve();
+				await gate.promise;
+			}
+			return stage(...args);
+		});
+		base.list([listedSource(POLLS, { case: "changed", request: first })]);
+		// The object held, so its live reconcile runs.
+		await withSources(async () => {
+			await entered.promise;
+			base.list([listedSource(POLLS, { case: "changed", request: second, generation: 2 })]);
+			gate.resolve();
+			await eventually(
+				async () => base.asked.submits,
+				(submits) => submits.length === 1,
+			);
+			assert.deepEqual(
+				base.asked.stages.map(({ request }) => request),
+				[first, second],
+			);
+		});
+	});
+
 	it("an owner's source that needs work gets one stage and one follow; an admin's, a failed and a pending one none", async () => {
 		const staged = stagedSource(POLLS, "1.2.0", "acme.polls");
 		base.stagings.set(POLLS, staged);
@@ -320,12 +588,18 @@ describe("the live reconcile", () => {
 });
 
 describe("the update checks", () => {
-	it("ask only sources that follow something, are admitted and run a copy; a result shows while it judged the list", async () => {
+	// Astra, ERNDL-1737 5a/5b review (1): a changed request's fallback copy was checked, its offer credited to the new
+	// request (an absent branch's update installing HEAD).
+	it("ask only sources that follow something, are admitted and run what their request asks; a result shows while it judged the list", async () => {
 		const to = { kind: "npm", name: "@acme/polls", version: "1.3.0" } as const;
 		base.checks.set(POLLS, { kind: "available", to, blocked: null });
 		const polls = listedSource(POLLS);
 		base.list([
 			polls,
+			listedSource("npm:@acme/changed", {
+				case: "changed",
+				state: { kind: "failed", why: "no branch", at: ids.epochMs(1), inputs: {} } as never,
+			}),
 			listedSource("npm:@acme/pinned", { pinned: true }),
 			listedSource("npm:@acme/refused", { admitted: false }),
 			listedSource("npm:@acme/none", { running: null }),
@@ -402,7 +676,7 @@ describe("the update checks", () => {
 	});
 });
 
-describe("the source commands (p4 plugin)", () => {
+describe("the source commands (pi-roam plugin)", () => {
 	/** Command `name` of the control plugin, run with `args` as the socket gives them. */
 	async function run(name: string, args?: JsonValue): Promise<unknown> {
 		const commands = await w.host.registry(ServerCommands, context);

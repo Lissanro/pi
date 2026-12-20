@@ -4,7 +4,7 @@
 // a test person, letting a principal in on a session (`letIn`), a worker plugin serving one value (`constantPlugin`), a single-file
 // server plugin contributing a script of a page with no sign-in (`scriptPlugin`) and the page's HTML (`pageHtml`), a
 // server starting in the test's process with the server's own facets (`starting`) and a facet holding its start
-// (`held`), and for launched processes (the command's and the release's tests, the bench) a foreground `p4 server`
+// (`held`), and for launched processes (the command's and the release's tests, the bench) a foreground `pi-roam server`
 // (`launch`, `launchPi`), a process's children (`childrenOf`), whether a process lives (`alive`) and when it started
 // (`startOf`, to kill only that one), a temporary home short enough for a Pi's sockets (`temporaryHome`) with an
 // environment for it (`homeEnv`, `envWithHome`, `withoutXdg`), the short link of a Pi's long socket paths removed
@@ -33,7 +33,8 @@ import {
 import { callerKey } from "@earendil-works/p4/v1/server";
 import { ids, type ServerError, type TestServerOptions } from "@earendil-works/p4/v1/testing";
 import { FACET_CACHE } from "../src/api/v1/testing/facet-cache.ts";
-import { builtInRoot, MEMO } from "../src/api/v1/testing/test-server.ts";
+import { HOST_EXPORTS } from "../src/api/v1/testing/host-exports.ts";
+import { builtInRoot, MEMO, omittedNames } from "../src/api/v1/testing/test-server.ts";
 import { openConfig } from "../src/config/config-reader.ts";
 import { configPlaces, NO_ADMIN } from "../src/config/places.ts";
 import {
@@ -87,8 +88,8 @@ export async function written(path: string, text: string): Promise<void> {
 }
 
 /**
- * This process's environment with the home `home` and no `XDG_VARIABLES`, for `p4` launched on a temporary home: the
- * machine's own XDG directories are never touched. On Windows the home is `USERPROFILE` (Node's `homedir()`), and a
+ * This process's environment with the home `home` and no `XDG_VARIABLES`, for `pi-roam` launched on a temporary home:
+ * the machine's own XDG directories are never touched. On Windows the home is `USERPROFILE` (Node's `homedir()`), and a
  * Pi's folders other than its config are `LOCALAPPDATA`'s: it is dropped, so the folders are the home's own, as
  * `piDirsIn` has them (else a case would list, and stop, the person's own Pis). Windows reads a variable's name in any
  * case (`LocalAppData` is `LOCALAPPDATA` there): inherited ones go whatever their case.
@@ -125,7 +126,7 @@ export const WITHOUT_SESSIONS = ["sessions", "coding", "search"] as const;
 
 /**
  * What a page with no built-in app leaves out: Home and the coding app (global apps: home draws the first in plugin
- * order where no default is set); with the coding app the plugins contributing to its registries (a contribution to a
+ * order where no default is set) and the onboarding, which contributes Home's parts; with the coding app the plugins contributing to its registries (a contribution to a
  * registry no plugin serves is reported on the page), the plugins that read the environments plugin's machine
  * connections on the server (the backup and Files: an object of theirs held waits for that registry and
  * is reported once it waited long), the SSH hosts, Radius machines and terminals, which contribute to its machine
@@ -133,6 +134,7 @@ export const WITHOUT_SESSIONS = ["sessions", "coding", "search"] as const;
  */
 export const WITHOUT_APPS = [
 	"home",
+	"onboarding",
 	"coding",
 	"sessions",
 	"tools",
@@ -189,10 +191,12 @@ export function signInBuiltIns(...tested: string[]): string[] {
 
 /**
  * `testServer`'s `leaveOut` for `testHarness` with `TEST_MODEL_PROVIDER` and the built-ins under test.
- * Providers serves the faux provider's interface; sessions makes the harness's workspace.
+ * Providers serves the faux provider's interface; sessions makes the harness's workspace, and contributes to files
+ * (`PlaceFolders`); the harness's server seeds code mode and the places and things tools and keeps every tool switches
+ * kind's switches.
  */
 export function harnessBuiltIns(...tested: string[]): string[] {
-	return signInBuiltIns("sessions", ...tested);
+	return signInBuiltIns("sessions", "files", "harness", ...tested);
 }
 
 /** A person the tests sign in as. */
@@ -239,7 +243,7 @@ export function alive(pid: number): boolean {
 	}
 }
 
-/** A `p4 server` launched in the foreground: its pid and port, once it printed them. */
+/** A `pi-roam server` launched in the foreground: its pid and port, once it printed them. */
 export type Launched = {
 	readonly pid: number;
 	readonly port: number;
@@ -255,7 +259,7 @@ export type Launched = {
 
 /**
  * This process's environment with `HOME` a new folder of case `t`'s own (removed after it) and no `XDG_VARIABLES`, for a
- * launched `p4`: its This device's home (`os.homedir()` reads `HOME`), and the machine's own XDG directories never
+ * launched `pi-roam`: its This device's home (`os.homedir()` reads `HOME`), and the machine's own XDG directories never
  * touched. One per case: a restart in the case passes the same.
  */
 export async function homeEnv(t: { after(fn: () => Promise<void>): void }): Promise<NodeJS.ProcessEnv> {
@@ -265,10 +269,10 @@ export async function homeEnv(t: { after(fn: () => Promise<void>): void }): Prom
 }
 
 /**
- * Launches `p4 server` on `dataDir` (`--dir`) on a free port, `command` being Node's arguments that run `p4` (a
- * checkout's `COMMAND`, or an installed release's `p4.js`), with `env` (`homeEnv`'s: its `HOME` the case's own, so the
- * server's This device never works in the real home); resolves once it printed its port. `stderr` gets its standard
- * error (this process's by default).
+ * Launches `pi-roam server` on `dataDir` (`--dir`) on a free port, `command` being Node's arguments that run `pi-roam`
+ * (a checkout's `COMMAND`, or an installed release's `pi-roam.js`), with `env` (`homeEnv`'s: its `HOME` the case's own,
+ * so the server's This device never works in the real home); resolves once it printed its port. `stderr` gets its
+ * standard error (this process's by default).
  */
 export async function launch(
 	command: readonly string[],
@@ -280,8 +284,8 @@ export async function launch(
 }
 
 /**
- * Launches `p4 server` as `launch` does, on the Pi named `name` (`--pi`) of the home in `env`, whose data directory
- * is `dataDir`.
+ * Launches `pi-roam server` as `launch` does, on the Pi named `name` (`--pi`) of the home in `env`, whose data
+ * directory is `dataDir`.
  */
 export function launchPi(
 	command: readonly string[],
@@ -292,7 +296,9 @@ export function launchPi(
 	return launchWith(command, ["--pi", name], dataDir, env, {});
 }
 
-/** Launches `p4 server` with the options `pi` that name the Pi whose data directory is `dataDir` (see `launch`). */
+/**
+ * Launches `pi-roam server` with the options `pi` that name the Pi whose data directory is `dataDir` (see `launch`).
+ */
 async function launchWith(
 	command: readonly string[],
 	pi: readonly string[],
@@ -314,7 +320,7 @@ async function launchWith(
 			const found = /port (\d+)(?:\.|\n)/.exec(out);
 			if (found !== null) resolve(Number(found[1]));
 		});
-		child.once("exit", (code) => reject(new Error(`p4 server exited with ${code}`)));
+		child.once("exit", (code) => reject(new Error(`pi-roam server exited with ${code}`)));
 	});
 	// Node signals a child only until it reaped its exit.
 	return {
@@ -338,7 +344,7 @@ async function stop(child: ChildProcess): Promise<void> {
 
 /**
  * When process `pid` started (its start time in `/proc/<pid>/stat`), which a later process given the same pid does not
- * share; `undefined` when it is gone or the system has no `/proc` (a cleanup then leaves it to `p4 stop`).
+ * share; `undefined` when it is gone or the system has no `/proc` (a cleanup then leaves it to `pi-roam stop`).
  */
 export async function startOf(pid: number): Promise<string | undefined> {
 	const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
@@ -360,6 +366,24 @@ export async function childrenOf(pid: number): Promise<{ readonly pid: number; r
 	return children;
 }
 
+/** A test plugin's `plugin.json` naming it `name` (version 1.0.0, its name its title). */
+export function manifestOf(name: string): string {
+	return JSON.stringify({ name, version: "1.0.0", title: name, description: `The test plugin ${name}.` });
+}
+
+/**
+ * The path of plugin `name`'s file `file` in `root` (a facet: `web.tsx`), its folder made and its `plugin.json`
+ * (`manifestOf(name)`) written when it has none: a plugin is a folder with its manifest.
+ */
+export async function pluginFile(root: string, name: string, file: string): Promise<string> {
+	const manifest = join(root, name, "plugin.json");
+	await mkdir(dirname(manifest), { recursive: true });
+	await writeFile(manifest, manifestOf(name), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "EEXIST") throw error;
+	});
+	return join(root, name, file);
+}
+
 /** The contract of a plugin `constantPlugin` writes: one value on a session's worker. */
 export function constantContract(name: string) {
 	return plugin(name).remote(name, {
@@ -371,7 +395,7 @@ export function constantContract(name: string) {
 }
 
 /**
- * The source of single-file worker plugin `name` (`<name>.worker.ts`, written into a root) serving
+ * The source of worker plugin `name`'s facet (`<name>/worker.ts` beside `manifestOf(name)`, written into a root) serving
  * `constantContract(name)` with `value`: a test writes it again with another value and applies it.
  */
 export function constantPlugin(name: string, value: string): string {
@@ -395,12 +419,12 @@ export default defineFacet((host) => {
 `;
 }
 
-/** The plugin `name` of the user's root, which contributes `source` as a script of a page with no sign-in. */
-export function scriptPlugin(name: string, source: string): string {
+/** The plugin `name` of the user's root, which contributes `source` as a head script run `when` it says. */
+export function scriptPlugin(name: string, source: string, when: "always" | "signedOut" = "signedOut"): string {
 	return `import { contribute, defineFacet } from "@earendil-works/p4/v1";
-import { SignedOutPageScripts } from "@earendil-works/p4/v1/server";
+import { PageHeadScripts } from "@earendil-works/p4/v1/server";
 export default defineFacet((host) => {
-	contribute(host, "${name}.script", (self) => self.contribute(SignedOutPageScripts, { source: ${JSON.stringify(source)} }));
+	contribute(host, "${name}.script", (self) => self.contribute(PageHeadScripts, { source: ${JSON.stringify(source)}, when: ${JSON.stringify(when)} }));
 });
 `;
 }
@@ -434,7 +458,7 @@ export async function starting(
 	const home = await realpath(await mkdtemp(join(tmpdir(), "p4-server-home-")));
 	const root = join(dataDir, "plugins");
 	await mkdir(root, { recursive: true });
-	for (const [file, source] of Object.entries(plugins)) await writeFile(join(root, file), source);
+	for (const [file, source] of Object.entries(plugins)) await written(join(root, file), source);
 	const ends: ServerEnd[] = [];
 	const errors: ServerError[] = [];
 	const config = await openConfig(await configPlaces(dataDir, NO_ADMIN), context);
@@ -446,6 +470,7 @@ export async function starting(
 			policy: NO_PLUGIN_POLICY,
 			// The Pi's own plugin root is `inOneDirectory`'s (`root`).
 			shipped: [await builtInRoot(builtIn, options.leaveOut, context)],
+			omitted: await omittedNames(builtIn, options.leaveOut ?? []),
 			bases: options.bases === "installed" ? { kind: "installed" } : { kind: "recorded", bootstrap: SERVER_MODULE },
 			memo: MEMO,
 			...(FACET_CACHE === undefined ? {} : { facetCache: FACET_CACHE }),
@@ -453,6 +478,8 @@ export async function starting(
 			version: "test",
 			worker: WORKER,
 			facets,
+			// The test process's reads of the host packages' names, as every test server shares them.
+			hostExports: HOST_EXPORTS,
 			onStop: (end) => void ends.push(end),
 			supervised: false,
 			failedStarts: [],

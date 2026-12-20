@@ -9,15 +9,23 @@ export const messages = toolsPlugin.messages({
 		kindTitle: "Coding tools",
 		// What hiding the coding tools from above means at a place (`thingPage`'s `hiddenLine`).
 		hiddenLine: "Disabled here: agents here and below get no coding tools.",
-		tickRead: "See which tools are on",
+		tickRead: "See which tools are on and their limits",
 		tickUse: "Use the tools switched on",
-		tickEdit: "Switch tools on and off",
-		toolsNote: "Which tools the agents here may use.",
+		tickEdit: "Switch tools and change their limits",
+		toolsNote: "Agents read, write and edit files and run commands on the machine their session works on.",
 		toolRead: "Read files",
 		toolWrite: "Write files",
 		toolEdit: "Edit files",
 		toolBash: "Run commands",
 		toolBashLine: "Can also change files.",
+		// The most output read and bash return.
+		outputLimits: "Output limits",
+		maxLines: "Lines",
+		maxBytes: "Size",
+		limitsNote:
+			"File reads and commands return up to these limits. Commands show the last lines and save the full output to a file.",
+		lines: (count: number) => `${formatNumber(count)} lines`,
+		kilobytes: (count: number) => `${formatNumber(count)} KB`,
 		toolsSection: "Tools",
 		toolsLine: "The tools the agents of the sessions here work with.",
 		// The coding tools' cards: a call's verb while it runs and after.

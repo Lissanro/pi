@@ -40,6 +40,7 @@ import {
 	ids,
 	type KindServer,
 	pluginFacet,
+	serveConfigFiles,
 	standInConfig,
 	thingsStore,
 	within,
@@ -47,7 +48,6 @@ import {
 import fauxServer from "../src/api/v1/testing/faux-model-provider/server.ts";
 import type { ThingsHost } from "../src/api/v1/testing/things-host.ts";
 import { usedRunner } from "../src/server.ts";
-import { serveConfigFiles } from "./config-files-stand-in.ts";
 import { BOXES } from "./test-machine.ts";
 import { BY, kindServerOn } from "./things/kind-server.ts";
 import type { Recording } from "./things/world.ts";
@@ -244,11 +244,13 @@ export async function sessionsServer(
 			});
 		}),
 	};
+	// Sessions contributes to files (`PlaceFolders`): a real Pi always has files with sessions.
+	const files = await pluginFacet(builtInPlugin("files"), "server", context);
 	const n = await kindServerOn(
 		{ name: facet.name, root: ROOT, server: facet.facet },
 		AgentKind,
 		context,
-		[base, ...beside],
+		[base, files, ...beside],
 		telemetry,
 	);
 	real = n.host;

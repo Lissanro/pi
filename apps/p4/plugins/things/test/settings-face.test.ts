@@ -102,13 +102,14 @@ for (const [form, viewport] of [["desktop", DESKTOP]] as const) {
 
 	describe(`moving a thing from its Settings (${form})`, { skip: BROWSER_SKIP }, () => {
 		it("moves a thing living here to a workspace below", async () => {
-			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport });
+			// Admin of Team: moving a thing asks Share's check on it.
+			const w = await pageWorld({ plugins: [THINGS_PROBE], viewport, as: "admin" });
 			try {
 				const plan = await w.thing("Plan", { kind: DocumentKind.name });
 				const lab = await w.workspace("Lab", w.team);
 				await w.probe("settings-thing", { t: plan });
 				await w.page.browser.click("[data-things-move-open]");
-				await w.page.browser.settled("[data-sheet-frame]");
+				await w.page.browser.settled('[data-sheet-frame="modal"]');
 				// Where it lives now is no destination; Lab below is.
 				await w.shows(`[data-things-move-here="${w.team}"][disabled]`);
 				// Lab, a workspace: gone into, its "Move to Lab" chosen.

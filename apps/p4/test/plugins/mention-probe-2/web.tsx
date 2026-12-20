@@ -1,5 +1,6 @@
 // The second mention probe's page side (after the first in plugin order): a picks type found at once, its group after
-// the first probe's own; a button in the row below the field that inserts `z`, after the first probe's three.
+// the first probe's own; a button in the row below the field that inserts `z`, after the first probe's three; a chip in
+// the row under the composer's frame that inserts `an idea`.
 
 import { defineFacet, Translations } from "@earendil-works/p4/v1";
 import { rankLabel } from "@earendil-works/p4/v1/mentions";
@@ -14,9 +15,18 @@ export default defineFacet((_host, self) => {
 	composerPart(self, {
 		slot: "footer",
 		part: secondProbePlugin.id("footer-z"),
-		button: ({ insert }) => (
+		component: ({ insert }) => (
 			<button data-probe-button="footer-z" onClick={() => insert("z ")} type="button">
 				z
+			</button>
+		),
+	});
+	composerPart(self, {
+		slot: "below",
+		part: secondProbePlugin.id("below-idea"),
+		component: ({ insert }) => (
+			<button data-probe-button="below-idea" onClick={() => insert("an idea ")} type="button">
+				An idea
 			</button>
 		),
 	});

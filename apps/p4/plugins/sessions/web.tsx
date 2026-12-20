@@ -14,11 +14,13 @@ import {
 	workspacePage,
 } from "@earendil-works/p4/v1/web";
 import { type CardCall, type Label, toolCard } from "@earendil-works/p4/v1/web/transcript";
-import { LocationCommandView, locationCommand } from "./change-location.tsx";
+import { LocationCommandView, LocationPageView, locationCommand } from "./change-location.tsx";
 import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "./contract.ts";
 import {
+	ConversationPicker,
 	FirstLogin,
 	LocationCommand,
+	LocationPage,
 	LocationPicker,
 	MakeDefaultCommand,
 	PlaceDefaultsCommands,
@@ -27,6 +29,7 @@ import {
 	SessionMark,
 	SessionPlaceCommands,
 } from "./contract.web.ts";
+import { ConversationPickerView } from "./conversation-picker.tsx";
 import { DefaultsCommandsView, defaultsCommands, MakeDefaultCommandView } from "./defaults-commands.tsx";
 import { DEFAULTS, DefaultsMake, DefaultsSettings } from "./defaults-form.tsx";
 import { FirstLogin as FirstLoginView } from "./first-login.tsx";
@@ -65,6 +68,7 @@ export default defineFacet((_host, self) => {
 	});
 	self.contribute(Components, [
 		componentOf(SessionMark, SessionMarkView),
+		componentOf(ConversationPicker, ConversationPickerView),
 		componentOf(FirstLogin, FirstLoginView),
 		componentOf(LocationPicker, LocationPickerView),
 		componentOf(SessionLocation, SessionLocationView),
@@ -72,6 +76,7 @@ export default defineFacet((_host, self) => {
 		componentOf(PlacePage, PlacePageView),
 		componentOf(MakeDefaultCommand, MakeDefaultCommandView),
 		componentOf(LocationCommand, LocationCommandView),
+		componentOf(LocationPage, LocationPageView),
 		componentOf(PlaceDefaultsCommands, DefaultsCommandsView),
 	]);
 	moveOption(self, followFolder);
@@ -83,7 +88,7 @@ export default defineFacet((_host, self) => {
 	pageHold(self, PlaceCommandsHold);
 	pageHold(self, MoveDialogHold);
 	// The agents' edit of their session: a move says the folder, any other edit what it changed.
-	toolCard(self, agentTool(SessionWorkspace.name, "edit"), {
+	toolCard(self, agentTool(SessionWorkspace.name, "configure"), {
 		describe: (call) => editLabel(call),
 		summary: (count) => ({ message: messages.message("cardEditedTimes", count), count }),
 	});

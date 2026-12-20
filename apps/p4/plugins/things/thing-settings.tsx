@@ -6,7 +6,7 @@
 // The face shows at once, whole: hidden while its parts load (each drawn by its own plugin once its hold answers), at
 // most `DRAW_WAIT_MS`, so it never arrives in stages.
 
-import { Button, ButtonLink, Switch, Text } from "@earendil-works/elanor-react";
+import { Button, Switch } from "@earendil-works/elanor-react";
 import {
 	type Context,
 	type KeptFrom,
@@ -41,17 +41,21 @@ import {
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { type ThingFaceShown, ThingPages, useThingFaces } from "@earendil-works/p4/v1/web/kit";
-import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ComponentProps, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { ThingSettingsPane } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
+import { FilePolicyLines, type LockedSeeds, useLockedSeeds } from "./file-policy-lines.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
+import { useSheetActions } from "./row-actions.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { blockedLine, keptLine, type RowBlock, useFixedLine } from "./thing-row-sheet.tsx";
+import { blockedLine, keptLine, type RowBlock, useFixedLine, useThingRowNote } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { Name } from "./thing-title.tsx";
 import { ThingTitleScope, useRenameStart, useThingTitleScope } from "./title-scope.ts";
+import { PageHeader } from "./titled-page.tsx";
 
 /** Thing `thing` as seen from `workspace`, its Manage rows those `manage` names (see the file's head). */
 export function ThingSettings({
@@ -59,14 +63,23 @@ export function ThingSettings({
 	thing,
 	titled,
 	manage,
+	navigation = "face",
 }: {
 	readonly workspace: WorkspaceId;
 	readonly thing: ThingId;
 	readonly titled?: "host";
 	readonly manage: readonly SettingsManage[];
+	readonly navigation?: "face" | "host";
 }) {
 	// Another thing is another face: it shows whole again.
-	return <Face key={thing} manage={manage} thing={thing} titled={titled} workspace={workspace} />;
+	return (
+		<Face key={thing} manage={manage} navigation={navigation} thing={thing} titled={titled} workspace={workspace} />
+	);
+}
+
+/** A hosted thing Settings face takes its Back from the pane. */
+export function ThingSettingsPaneView(props: ComponentProps<typeof ThingSettingsPane>) {
+	return <ThingSettings {...props} navigation="host" />;
 }
 
 /** The face (see the file's head), once its row is located. */
@@ -75,17 +88,33 @@ function Face({
 	thing,
 	titled,
 	manage,
+	navigation,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly thing: ThingId;
 	readonly titled: "host" | undefined;
 	readonly manage: readonly SettingsManage[];
+	readonly navigation: "face" | "host";
 }) {
 	const located = useLocate({ kind: "thing", workspace, thing });
-	if (located.kind !== "ready") return null;
-	const row = locatedThing(located);
-	if (row === undefined) return null;
-	return <FaceRows manage={manage} path={located.path} row={row} titled={titled} workspace={workspace} />;
+	const row = located.kind === "ready" ? locatedThing(located) : undefined;
+	const unavailable = located.kind === "unavailable" || (located.kind === "ready" && row === undefined);
+	const links = useLinks();
+	// A thing moved or removed from the session can no longer fill its detail.
+	useEffect(() => {
+		if (navigation === "host" && unavailable) links.open({ kind: "workspace", workspace }, SETTINGS);
+	}, [links, navigation, unavailable, workspace]);
+	if (located.kind !== "ready" || row === undefined) return null;
+	return (
+		<FaceRows
+			manage={manage}
+			navigation={navigation}
+			path={located.path}
+			row={row}
+			titled={titled}
+			workspace={workspace}
+		/>
+	);
 }
 
 /**
@@ -98,12 +127,14 @@ function FaceRows({
 	path,
 	titled,
 	manage,
+	navigation,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
 	readonly path: readonly PathRow[];
 	readonly titled: "host" | undefined;
 	readonly manage: readonly SettingsManage[];
+	readonly navigation: "face" | "host";
 }) {
 	const pages = useRegistry(ThingPages);
 	const faces = useThingFaces();
@@ -114,6 +145,15 @@ function FaceRows({
 	const page = pages?.get(row.kind)?.value;
 	const face = faces(row.kind);
 	const scope = useThingTitleScope();
+	const names = useNames();
+	const locked = useLockedSeeds();
+	const asked = useMemo(() => [row], [row]);
+	const actions = useSheetActions(workspace, asked, "settings", locked)(row);
+	const from = placeName(path, row.from ?? workspace, names);
+	const note = useThingRowNote({ workspace, row, from }, actions);
+	// Global and Session Settings use the compact quick menu for rows with actions.
+	const manageNote =
+		(navigation === "host" || path.length === 1) && Object.values(actions).includes(true) ? note : undefined;
 	const rows = (
 		<div
 			className={styles.face}
@@ -122,9 +162,11 @@ function FaceRows({
 			ref={root}
 		>
 			{/* The way up, named from the face's path: nothing to wait for. */}
-			<div className={styles.part}>
-				<SettingsUp to={path.at(-1)} />
-			</div>
+			{navigation === "face" ? (
+				<div className={styles.part}>
+					<SettingsUp target={{ kind: "thing", workspace, thing }} to={path.at(-1)} />
+				</div>
+			) : null}
 			{titled === "host" ? (
 				row.letIn ? (
 					<Status awaits={page?.status !== undefined} row={row} workspace={workspace} />
@@ -132,10 +174,11 @@ function FaceRows({
 			) : (
 				<Head awaits={page?.status !== undefined} path={path} row={row} workspace={workspace} />
 			)}
-			{here && row.fixed ? <FixedLine workspace={workspace} /> : null}
-			{here && row.kept !== null ? <KeptLine kept={row.kept} /> : null}
-			{row.blocked === null ? null : <BlockedLine block={row.blocked} />}
-			{here ? null : <FromLine path={path} row={row} workspace={workspace} />}
+			{here && row.fixed && manageNote?.kind !== "fixed" ? <FixedLine workspace={workspace} /> : null}
+			{here && row.kept !== null && manageNote?.kind !== "kept" ? <KeptLine kept={row.kept} /> : null}
+			{row.blocked !== null && manageNote?.kind !== "blocked" ? <BlockedLine block={row.blocked} /> : null}
+			<FilePolicyLines row={row} />
+			{here ? null : <FromLine locked={locked} path={path} row={row} workspace={workspace} />}
 			{row.letIn ? (
 				<div className={styles.part} data-things-awaits={page?.settings === undefined ? undefined : ""}>
 					<ThingPart part="Settings" readOnly={!here} thing={thing} workspace={workspace} />
@@ -143,7 +186,11 @@ function FaceRows({
 			) : null}
 			{/* Share marks its parties' list as awaited: the face waits for it. */}
 			{face.share && (row.letIn || row.shares) ? <ShareRows thing={thing} workspace={workspace} /> : null}
-			{here && !row.fixed ? <Manage face={face} manage={manage} row={row} workspace={workspace} /> : null}
+			{here && !row.fixed ? (
+				<Manage face={face} manage={manage} note={manageNote} row={row} workspace={workspace} />
+			) : (
+				<ManageNote headed note={manageNote} />
+			)}
 		</div>
 	);
 	// Its own head and its Rename row meet in its own scope; titled by its host (a pane), no scope and no Rename row.
@@ -218,16 +265,9 @@ function Head({
 				? t("kindFrom", kind, place)
 				: t("fromPlace", place);
 	return (
-		<div className={styles.head} data-things-head="">
-			<span className={styles.kindIcon}>
-				<Icon />
-			</span>
-			<div className={styles.headText}>
-				<Name row={row} workspace={workspace} />
-				<Text className={styles.line}>{line}</Text>
-				{row.letIn ? <Status awaits={awaits} row={row} workspace={workspace} /> : null}
-			</div>
-		</div>
+		<PageHeader Icon={Icon} title={<Name row={row} workspace={workspace} />} subtitle={line}>
+			{row.letIn ? <Status awaits={awaits} row={row} workspace={workspace} /> : null}
+		</PageHeader>
 	);
 }
 
@@ -253,13 +293,18 @@ function Status({
  * where `makes` offers the kind (the add sheet on its make form, starting from this one); then, for a Hide holder, its
  * Hide switch: "From Pi · Hide here" ("Hide here" under the override line), any kind (an override kind's hides the kind
  * from above here, a hidden one turns it back); a reader without Hide and no override line "From Pi · read only here";
- * then "Edit where it lives ›".
+ * then "Edit where it lives ›"; then, for a shown one of a configuration kind that adds up (instructions) with a make
+ * form, let in, where `makes` offers the kind and the reader holds Hide, Override here: the add sheet on its make form
+ * starting from this one, and once made this one disabled here, so the copy replaces it. A locked kind's seed has no
+ * Hide switch (a lock's seed comes down everywhere).
  */
 function FromLine({
+	locked,
 	workspace,
 	row,
 	path,
 }: {
+	readonly locked: LockedSeeds;
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
 	readonly path: readonly PathRow[];
@@ -267,9 +312,12 @@ function FromLine({
 	const { t } = useMessages(page);
 	const names = useNames();
 	const held = useWorkspace(workspace, NO_READ);
-	const hide = held.kind === "ready" ? held.held.can.hide : undefined;
+	// A lock's seed comes down everywhere: no Hide on it, nor while what the files fix loads.
+	const hideable = locked !== "loading" && !locked.has(row.thing);
+	const hide = held.kind === "ready" && hideable ? held.held.can.hide : undefined;
 	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
 	const kinds = useKindsData(["kinds"])?.kinds;
+	const pageOfKind = useRegistry(ThingPages)?.get(row.kind)?.value;
 	const links = useLinks();
 	const action = useAction(hide);
 	const [overriding, setOverriding] = useState(false);
@@ -277,7 +325,18 @@ function FromLine({
 	if (kind === undefined || row.from === null) return null;
 	const place = placeName(path, row.from, names);
 	// Override here only where `makes` offers the kind (none in a session for session defaults, `appliesOnlyBelow`).
-	const overrideLine = kind.override && !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });
+	const offered = !row.hidden && makes !== undefined && mayMake(makes, { name: row.kind });
+	const overrideLine = kind.override && offered;
+	// A kind that adds up has no one-per-place rule to replace this one: its Override here disables it here, so it
+	// needs Hide, and a make form to start the copy from this one's values.
+	const copies =
+		!kind.override &&
+		offered &&
+		row.letIn &&
+		hide !== undefined &&
+		pageOfKind?.configuration === true &&
+		pageOfKind.make !== undefined;
+	const open = (thing: ThingId) => links.open({ kind: "thing", workspace, thing }, SETTINGS);
 	// One tree whatever the lines: "Edit where it lives" keeps its place (and its element) as the hold of the place
 	// answers and Hide or Override here appear.
 	return (
@@ -287,6 +346,7 @@ function FromLine({
 					data={{ "data-things-from-line": "override" }}
 					end={
 						<Button
+							className={styles.quiet}
 							data-things-override=""
 							density="compact"
 							hierarchy="tertiary"
@@ -323,13 +383,27 @@ function FromLine({
 					{overrideLine ? t("hideHere") : t("hideFrom", place)}
 				</RowNote>
 			)}
-			<EditWhereItLives from={row.from} thing={row.thing} />
+			<EditWhereItLives
+				from={row.from}
+				onOverride={copies ? () => setOverriding(true) : undefined}
+				thing={row.thing}
+			/>
 			<ErrorLine text={action.error} />
 			{overriding ? (
 				<AddThing
 					onAdded={(added) => {
 						setOverriding(false);
-						if (added.kind === "thing") links.open({ kind: "thing", workspace, thing: added.thing }, SETTINGS);
+						if (added.kind !== "thing") return;
+						if (!copies || hide === undefined) {
+							open(added.thing);
+							return;
+						}
+						// The copy opens once this one is disabled here; refused, the face stays and says why.
+						action
+							.run((ctx) => hide.hideThing({ thing: row.thing, shown: false }, ctx))
+							.then((result) => {
+								if (result.kind === "done") open(added.thing);
+							});
 					}}
 					onClose={() => setOverriding(false)}
 					start={{ kind: row.kind, overrides: row.thing }}
@@ -341,24 +415,40 @@ function FromLine({
 }
 
 /**
- * "Edit where it lives ›": a link to thing `thing`'s Settings face at `from`, the place it lives (the page's one link
- * listener: a history step to its arrival address), shown where the reader may see it there.
+ * The rows under a thing from above's lines: "Edit where it lives ›", a link to thing `thing`'s Settings face at `from`,
+ * the place it lives (the page's one link listener: a history step to its arrival address), shown where the reader may
+ * see it there; then Override here with `onOverride`. Rows of the face's own look, in the link colour, their last line
+ * the part's first below them; no list where neither shows.
  */
-function EditWhereItLives({ from, thing }: { readonly from: WorkspaceId; readonly thing: ThingId }) {
+function EditWhereItLives({
+	from,
+	thing,
+	onOverride,
+}: {
+	readonly from: WorkspaceId;
+	readonly thing: ThingId;
+	readonly onOverride: (() => void) | undefined;
+}) {
 	const { t } = useMessages(page);
 	const links = useLinks();
 	const home = useLocate({ kind: "thing", workspace: from, thing });
-	if (home.kind !== "ready") return null;
+	const edits = home.kind === "ready";
+	if (!edits && onOverride === undefined) return null;
 	return (
-		<ButtonLink
-			className={styles.whereItLives}
-			data-things-where-it-lives=""
-			density="compact"
-			hierarchy="tertiary"
-			href={links.href({ kind: "thing", workspace: from, thing }, SETTINGS)}
-		>
-			{t("editWhereItLives")}
-		</ButtonLink>
+		<div className={styles.fromRows}>
+			<RowList>
+				{edits ? (
+					<ActionRow
+						data={{ "data-things-where-it-lives": "" }}
+						href={links.href({ kind: "thing", workspace: from, thing }, SETTINGS)}
+						label={t("editWhereItLives")}
+					/>
+				) : null}
+				{onOverride === undefined ? null : (
+					<ActionRow data={{ "data-things-override": "copy" }} label={t("overrideHere")} onChoose={onOverride} />
+				)}
+			</RowList>
+		</div>
 	);
 }
 
@@ -366,19 +456,21 @@ function EditWhereItLives({ from, thing }: { readonly from: WorkspaceId; readonl
  * Manage, for a thing living here and not fixed: Rename (let in, Rename, while a renamable title of the thing shows in
  * the scope around the face: it starts that title's edit), then each row where the host offers it (`manage`) and the
  * kind's `face` allows it: Opens with (two views or more, let in; given by Rename), Move… (let in, Move), Delete (Move:
- * removing is deleting, behind a confirm), neither for a kept thing (its line says to edit its file); nothing, no
- * heading either, where no row shows.
+ * removing is deleting, behind a confirm), neither for a kept thing (its line says to edit its file). The section
+ * also holds the explanation omitted from the quick menu.
  */
 function Manage({
 	workspace,
 	row,
 	face,
 	manage,
+	note,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
 	readonly face: ThingFaceShown;
 	readonly manage: readonly SettingsManage[];
+	readonly note: ReturnType<typeof useThingRowNote>;
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
@@ -397,9 +489,10 @@ function Manage({
 		move !== undefined && row.kept === null && face.manage.includes(item) && manage.includes(item);
 	const renames = row.letIn && rename !== undefined && startRename !== undefined;
 	const opens = row.letIn && manage.includes("opensWith") && choices.length > 0;
-	const moves = row.letIn && offers("move");
+	// A move changes who gets the thing: only who may share it moves it (`moveThing`'s check).
+	const moves = row.letIn && row.shares && offers("move");
 	const deletes = offers("delete");
-	if (!renames && !opens && !moves && !deletes) return null;
+	if (!renames && !opens && !moves && !deletes) return <ManageNote headed note={note} />;
 	return (
 		<>
 			<RowHeading>{t("manage")}</RowHeading>
@@ -442,6 +535,7 @@ function Manage({
 					/>
 				) : null}
 			</RowList>
+			<ManageNote note={note} />
 			<ErrorLine text={action.error} />
 			{open === "move" ? (
 				<MoveDialog
@@ -464,7 +558,38 @@ function Manage({
 	);
 }
 
-/** Why a fixed thing has no Move or Delete (`useFixedLine`): one line under the head, no Manage heading over it. */
+/** The quick menu's former explanation, with a heading when there are no Manage rows. */
+function ManageNote({
+	note,
+	headed = false,
+}: {
+	readonly note: ReturnType<typeof useThingRowNote>;
+	readonly headed?: boolean;
+}) {
+	const { t } = useMessages(page);
+	if (note === undefined) return null;
+	const data =
+		note.kind === "fixed"
+			? { "data-things-fixed-line": note.workspaceKind }
+			: note.kind === "kept"
+				? { "data-things-kept-line": note.layer }
+				: note.kind === "blocked"
+					? { "data-things-blocked-line": note.reason }
+					: {};
+	return (
+		<>
+			{headed ? <RowHeading>{t("manage")}</RowHeading> : null}
+			<RowNote
+				data={{ ...data, "data-things-manage-note": note.kind }}
+				Icon={note.kind === "delete" || note.kind === "hide" ? undefined : LockIcon}
+			>
+				{note.text}
+			</RowNote>
+		</>
+	);
+}
+
+/** Why a fixed thing has no Move or Delete (`useFixedLine`), on faces without a quick menu for that row. */
 function FixedLine({ workspace }: { readonly workspace: WorkspaceId }) {
 	const fixed = useFixedLine(workspace);
 	if (fixed === undefined) return null;

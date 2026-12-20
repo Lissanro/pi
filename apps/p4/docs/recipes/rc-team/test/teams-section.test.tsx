@@ -27,7 +27,7 @@ const drawn = () => document.querySelector("[data-teams]")?.textContent ?? "";
 
 let page: PageStandIns;
 beforeEach(async () => {
-	page = await pageStandIns({ builtIns: ["things"] }, context);
+	page = await pageStandIns({ builtIns: ["things", "transcript", "mentions", "preferences"] }, context);
 });
 afterEach(() => page.close(context));
 
@@ -35,7 +35,7 @@ afterEach(() => page.close(context));
 function teams(level: LevelAnswer<HeldLevel>): void {
 	page.render(
 		<div data-teams="">
-			<TEAMS_SECTION.section model={railAnswering(level)} root={pi} />
+			<TEAMS_SECTION.component model={railAnswering(level)} root={pi} />
 		</div>,
 	);
 }

@@ -1,4 +1,4 @@
-// The `Transcript` component (target §18): a session's conversation as rows in the virtual list, newest at the bottom.
+// The `Transcript` component (target §18): a session's conversation as rows in its list, newest at the bottom.
 // Committed rows are built only when the items change (a commit, a page, the detail level), the live tail only when its
 // rows come or go. It writes no read mark. Mounted, it warms the page's code colors, so a step opened later colors on
 // its first paint.
@@ -8,7 +8,6 @@ import { type Context, reportError, type SessionId, type TableItem, withAbortSig
 import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import type { AgentConversation } from "@earendil-works/p4/v1/sessions";
 import {
-	type AssistantMessage,
 	ErrorLine,
 	type Held,
 	useAction,
@@ -32,27 +31,30 @@ import {
 } from "react";
 import { KnownMentionsContext } from "./answer-chips.tsx";
 import { Arrivals } from "./arrivals.ts";
-import { standaloneTools } from "./cards.ts";
+import { type Standalone, standaloneTools } from "./cards.ts";
+import column from "./column.module.css";
 import { InColumn } from "./column.tsx";
 import { sharedRows } from "./committed-rows.ts";
-import { answerOf, contentOf, imagesOf, saidOf, textOf } from "./content.ts";
 import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps, useSessionSide } from "./contract.web.ts";
 import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { type Detail, DetailLevel } from "./detail.ts";
+import { type HandedShown, useHandedSends } from "./handed-sends.tsx";
 import { WaitingLines } from "./in-place.ts";
 import { useKnownMentions } from "./known-mentions.ts";
-import type { Estimable, RowEstimator } from "./list/estimate.ts";
-import type { KeptHeights } from "./list/heights.ts";
-import { VirtualList } from "./list/virtual-list.tsx";
+import listStyles from "./list/plain-list.module.css";
+import { PlainList } from "./list/plain-list.tsx";
 import type { LiveStore } from "./live-store.ts";
 import { ChipsProvider } from "./mention-chip.tsx";
+import { copyWithMentions } from "./mention-copy.ts";
 import { messages } from "./messages.ts";
 import { PathMentions, PathMentionsContext } from "./path-mentions.ts";
 import { ConversationPathReader } from "./path-reader.tsx";
 import { PictureUrls } from "./picture-urls.ts";
 import { type PictureItem, PictureViewer } from "./picture-viewer.tsx";
 import { openedTexts, Reveals } from "./reveals.ts";
+import { StartEdge } from "./rows/edge-row.tsx";
+import { HandedRow } from "./rows/handed-row.tsx";
 import { RowView } from "./rows/row-view.tsx";
 import {
 	type AnyRow,
@@ -70,15 +72,14 @@ import {
 } from "./rows.ts";
 import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
+import { StepsSheet } from "./steps-sheet.tsx";
 import styles from "./transcript.module.css";
 import { TranscriptContext, type TranscriptShared, useSliceSubscribe } from "./transcript-context.ts";
 
-/** What the page facet gives every transcript: the models of the held feeds, the kept heights, the estimator. */
+/** What the page facet gives every transcript: the models of the held feeds and the visits' reveals. */
 export type TranscriptParts = {
 	readonly models: ConversationModels;
-	readonly heights: KeptHeights;
-	readonly estimator: RowEstimator;
-	readonly visits: Map<string, "pending" | "placed">;
+	readonly visits: Map<string, RevealVisit>;
 };
 
 /** The transcript of a session's conversation (see the file's head). */
@@ -87,10 +88,12 @@ export function TranscriptView(props: TranscriptProps & { readonly parts: Transc
 	// Its steps' code (a script, a read file, an edit) then colors on its first paint.
 	useWarmCodeColors();
 	const hold = useConversationHold(props.parts.models, props.session, props.conversation);
+	// The reader's messages handed into it on their way (a new session's first one): shown while it loads too.
+	const handed = useHandedSends(props.session, props.conversation);
 	switch (hold.kind) {
-		// No conversation yet holds nothing: the loading rows.
+		// No conversation yet holds nothing: the loading rows, or the messages on their way into it.
 		case "loading":
-			return <Loading />;
+			return handed.length === 0 ? <Loading /> : <HandedWhileLoading handed={handed} />;
 		case "unavailable":
 			if (props.revealEntry !== undefined) return <MessageUnavailable />;
 			return (
@@ -103,7 +106,15 @@ export function TranscriptView(props: TranscriptProps & { readonly parts: Transc
 		case "failed":
 			return <Failed error={hold.error} />;
 		case "ready":
-			return <HeldConversation {...props} conversation={hold.conversation} model={hold.model} feed={hold.feed} />;
+			return (
+				<HeldConversation
+					{...props}
+					conversation={hold.conversation}
+					model={hold.model}
+					feed={hold.feed}
+					handed={handed}
+				/>
+			);
 	}
 }
 
@@ -113,6 +124,12 @@ type HeldProps = TranscriptProps & {
 	readonly parts: TranscriptParts;
 	readonly feed: Held<typeof AgentConversation>;
 	readonly model: ConversationModel;
+	readonly handed: readonly HandedShown[];
+};
+
+type RevealVisit = {
+	readonly placement: NonNullable<TranscriptProps["revealPlacement"]>;
+	readonly kind: "pending" | "placed";
 };
 
 type MessageRequest = {
@@ -137,6 +154,7 @@ function HeldConversation(props: HeldProps) {
 	const state = useSyncExternalStore(model.subscribe, () => model.state());
 	const {
 		revealEntry,
+		revealPlacement: placement = "main",
 		session,
 		conversation,
 		parts: { visits },
@@ -144,29 +162,31 @@ function HeldConversation(props: HeldProps) {
 	const screen = useScreenId();
 	const visitKey = revealEntry === undefined ? undefined : `${screen}/${session}/${conversation}/${revealEntry}`;
 	const [attempt, retry] = useState(0);
-	const request = useMemo<MessageRequest | undefined>(
-		() =>
-			visitKey === undefined || revealEntry === undefined
-				? undefined
-				: {
-						entry: revealEntry,
-						attempt,
-						resume: visits.get(visitKey) === "pending",
-						isPlaced: () => visits.get(visitKey) === "placed",
-						placed: () => {
-							visits.set(visitKey, "placed");
-						},
-					},
-		[revealEntry, visitKey, visits, attempt],
-	);
-	// This survives a remount of the same screen. Back to a pending visit still owes its message a placement.
+	const request = useMemo<MessageRequest | undefined>(() => {
+		if (visitKey === undefined || revealEntry === undefined) return undefined;
+		const previous = visits.get(visitKey);
+		return {
+			entry: revealEntry,
+			attempt,
+			resume: previous !== undefined && (previous.kind === "pending" || previous.placement !== placement),
+			isPlaced: () => {
+				const visit = visits.get(visitKey);
+				return visit?.kind === "placed" && visit.placement === placement;
+			},
+			placed: () => {
+				visits.set(visitKey, { placement, kind: "placed" });
+			},
+		};
+	}, [revealEntry, visitKey, visits, placement, attempt]);
+	// Back to a pending visit still owes a jump. Switching the conversation between main and side takes the same
+	// visit to a different scroller, so the old scroller's placement does not count there.
 	useLayoutEffect(() => {
 		if (visitKey === undefined) return;
 		const previous = visits.get(visitKey);
 		visits.delete(visitKey);
-		visits.set(visitKey, previous ?? "pending");
+		visits.set(visitKey, previous?.placement === placement ? previous : { placement, kind: "pending" });
 		if (visits.size > KEPT_VISITS) visits.delete(visits.keys().next().value!);
-	}, [visitKey, visits]);
+	}, [visitKey, visits, placement]);
 	const run = useEffectEvent(overlap);
 	const [reveal, setReveal] = useState<{
 		readonly model: ConversationModel;
@@ -194,7 +214,7 @@ function HeldConversation(props: HeldProps) {
 	const withdraw = useMemo(() => taker && ((item: number, ctx: Context) => taker({ item }, ctx)), [taker]);
 	switch (state) {
 		case "waiting":
-			return <Loading />;
+			return props.handed.length === 0 ? <Loading /> : <HandedWhileLoading handed={props.handed} />;
 		case "missing":
 			if (props.revealEntry !== undefined) return <MessageUnavailable />;
 			return (
@@ -291,6 +311,35 @@ function Loading() {
 	);
 }
 
+/**
+ * The reader's messages handed into a conversation still loading (a new session's: nothing before them), in place of
+ * the loading rows: laid out as the list will draw them once the conversation is held (its scroller, column and rows,
+ * the start's edge first), so nothing moves when it takes over.
+ */
+function HandedWhileLoading({ handed }: { readonly handed: readonly HandedShown[] }) {
+	return (
+		<div className={`${listStyles.list} ${column.host}`} data-transcript-handed="">
+			<div className={listStyles.scroller}>
+				<div className={`${listStyles.content} ${column.column}`}>
+					<div className={listStyles.row}>
+						<StartEdge />
+					</div>
+					{handed.map((each) => (
+						<div className={listStyles.row} key={each.id}>
+							<HandedRow id={each.id} />
+						</div>
+					))}
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/** Handed send `shown`'s row in the list, keyed by its send. */
+function handedRow(shown: HandedShown): TailRow {
+	return { kind: "handed", key: `h:${shown.id}`, id: shown.id };
+}
+
 /** A held conversation's rows in the list, with the feed's `withdraw` (with Send). */
 function Conversation(
 	props: HeldProps & {
@@ -333,8 +382,6 @@ function Conversation(
 	const [waiting] = useState(() => new WaitingLines());
 	// Before the rows render: an answer added at the end since the last render is written in.
 	reveals.arrived(committed);
-	// While a text on screen is still written in, the turn is not over for the reader: the list holds its end.
-	const writing = useSyncExternalStore(reveals.subscribe, reveals.anyWriting);
 	const keys = useMemo(() => {
 		const held = new Set(committed.map((row) => row.key));
 		for (const row of committed) {
@@ -358,13 +405,14 @@ function Conversation(
 	const index = goingIndex(committed);
 	const line = committed[index]!;
 	const current = useMemo(() => goingRow(line, busy, answering && detail !== 1), [line, busy, answering, detail]);
-	const rows = useMemo<readonly AnyRow[]>(
-		() =>
+	const { handed } = props;
+	const rows = useMemo<readonly AnyRow[]>(() => {
+		const shown =
 			tail.length === 0 && current === line
 				? committed
-				: [...committed.slice(0, index), current, ...committed.slice(index + 1), ...tail],
-		[committed, index, line, current, tail],
-	);
+				: [...committed.slice(0, index), current, ...committed.slice(index + 1), ...tail];
+		return handed.length === 0 ? shown : [...shown, ...handed.map(handedRow)];
+	}, [committed, index, line, current, tail, handed]);
 	// The host's callbacks, read when used (an answer shown, a press): a new function each render of the host re-renders
 	// no row. Written after each commit: a render React drops never reaches them.
 	const host = useRef(props);
@@ -421,32 +469,6 @@ function Conversation(
 	const mentions = useKnownMentions(session, conversation, items);
 	// One per shown conversation: `Conversation` is keyed by it.
 	const [paths] = useState(() => new PathMentions());
-	const shownAs = `${session}/${conversation}`;
-	const heights = useMemo(() => parts.heights.of(shownAs), [parts.heights, shownAs]);
-	// Shown once committed: a render React drops keeps nothing and drops no other conversation's heights.
-	useLayoutEffect(() => parts.heights.shown(shownAs, heights), [parts.heights, shownAs, heights]);
-	const { estimator } = parts;
-	// Each row's estimable, made once per row object (rows are kept while unchanged): a layout after each commit asks
-	// for every row not measured yet, and would read their texts again. A streaming or queued row's text changes under
-	// one object: made anew each time.
-	const estimables = useMemo(() => new WeakMap<AnyRow, Estimable>(), []);
-	const estimableOf = useCallback(
-		(row: AnyRow) => {
-			if (row.kind === "streaming" || row.kind === "queued") return estimable(row, model);
-			let known = estimables.get(row);
-			if (known === undefined) {
-				known = estimable(row, model);
-				estimables.set(row, known);
-			}
-			return known;
-		},
-		[estimables, model],
-	);
-	const estimate = useCallback((row: AnyRow) => estimator.estimate(estimableOf(row)), [estimator, estimableOf]);
-	const measured = useCallback(
-		(row: AnyRow, height: number) => estimator.learn(estimableOf(row), height),
-		[estimator, estimableOf],
-	);
 	const renderRow = useCallback((row: AnyRow, visit: object | undefined) => <RowView row={row} expand={visit} />, []);
 	const { overlap } = useAction(props.feed);
 	const onEarlier = useCallback(() => model.loadEarlier(overlap), [model, overlap]);
@@ -470,36 +492,36 @@ function Conversation(
 						<ChipsProvider>
 							<ConversationPathReader paths={paths} where={mentions.where} />
 							<PictureViewer handle={pictures} urls={pictureUrls} finalFocus={finalFocus} />
-							{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
+							<StepsSheet session={session} models={parts.models}>
+								{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
 					    Marker announce a run's line and a marker themselves, and inside a live region they would be read
 					    twice. */}
-							<section
-								className={styles.transcript}
-								aria-label={t("sessionView")}
-								data-transcript={conversation}
-							>
-								{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
-								<VirtualList
-									rows={rows}
-									heights={heights}
-									estimate={estimate}
-									measured={measured}
-									renderRow={renderRow}
-									anchorOf={scrollAnchor}
-									anchorAliasOf={scrollAnchorAlias}
-									restoreAnchor={restoreAnchor}
-									reveal={reveal}
-									holding={busy || writing}
-									deferEarlier={deferEarlier}
-									onEarlier={onEarlier}
-									toEndLabel={t("toEnd")}
-									scrollerRef={(element) => {
-										scroller.current = element;
-										shown.root(element);
-										if (element !== null) estimator.resize(element.clientWidth);
-									}}
-								/>
-							</section>
+								<section
+									className={styles.transcript}
+									aria-label={t("sessionView")}
+									data-transcript={conversation}
+									onCopy={copyWithMentions}
+								>
+									{pending ? <Text role="status">{t("findingMessage")}</Text> : null}
+									<PlainList
+										rows={rows}
+										renderRow={renderRow}
+										anchorOf={scrollAnchor}
+										anchorAliasOf={scrollAnchorAlias}
+										restoreAnchor={restoreAnchor}
+										reveal={reveal}
+										deferEarlier={deferEarlier}
+										earlier={committed[0]?.kind === "edge" && committed[0].more}
+										growing={busy}
+										onEarlier={onEarlier}
+										toEndLabel={t("toEnd")}
+										scrollerRef={(element) => {
+											scroller.current = element;
+											shown.root(element);
+										}}
+									/>
+								</section>
+							</StepsSheet>
 						</ChipsProvider>
 					</PathMentionsContext>
 				</KnownMentionsContext>
@@ -570,7 +592,7 @@ function useTail(
 	live: LiveStore,
 	committed: ReadonlySet<string>,
 	last: Row,
-	standalone: ReadonlySet<string>,
+	standalone: Standalone,
 	detail: Detail,
 ): readonly TailRow[] {
 	const previous = useRef<readonly TailRow[]>([]);
@@ -606,39 +628,4 @@ function useTail(
 		previous.current = rows;
 		return rows;
 	});
-}
-
-/** What the estimator reads of `row`: its kind, its text's length, its images. */
-function estimable(row: AnyRow, model: ConversationModel): Estimable {
-	switch (row.kind) {
-		case "user": {
-			const { content } = saidOf(row.entry, row.entry.model?.[0]?.content);
-			return { kind: row.kind, chars: textOf(content).length, images: imagesOf(content) };
-		}
-		case "entry": {
-			const content = contentOf(row.entry);
-			return { kind: row.kind, chars: textOf(content).length, images: imagesOf(content) };
-		}
-		case "marker":
-			return {
-				kind: row.marks === "handoff" ? "handoff" : row.kind,
-				chars: row.handoffText?.length ?? 0,
-				images: [],
-			};
-		case "answer":
-			return { kind: row.kind, chars: answerOf(row.entry.model![0] as AssistantMessage).text.length, images: [] };
-		case "streaming": {
-			// Its text so far, as an answer's: the estimator learns from each frame's height, which grows with the text
-			// (its thinking is its run's line).
-			const partial = model.live.get("answer");
-			const chars = partial === undefined ? 0 : answerOf(partial as unknown as AssistantMessage).text.length;
-			return { kind: row.kind, chars, images: [] };
-		}
-		case "queued": {
-			const input = model.live.get("queued").find((each) => each.id === row.item);
-			return { kind: row.kind, chars: textOf(saidOf(input?.entry, input?.content).content).length, images: [] };
-		}
-		default:
-			return { kind: row.kind, chars: 0, images: [] };
-	}
 }

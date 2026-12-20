@@ -1,39 +1,45 @@
-# Pi for Windows (p4)
+# Pi Roam for Windows
 
-The Windows app of p4: a native window that shows a Pi's page, with the system's caption buttons floating over the
-page and the page told where they are (its safe areas). The plan and the decisions are in ERNDL-1085 ("Windows app:
-skeleton"); it parallels the macOS app (`apps/p4-mac`, ERNDL-1084). C# with WinUI 3 (Windows App SDK 2.7) and
-WebView2, unpackaged and self-contained, Windows 11 on x64 and ARM64, Release builds with Native AOT. Builds for people
-are packed as MSIX from the published app (below, "The package"; ERNDL-1387), and update themselves through Windows
-(below, "Updates"; ERNDL-1388).
+The Windows app of Pi Roam, named Pi Roam (its window's title, its package's display name; the program stays `Pi.exe`):
+a native window that shows a Pi's page, with the system's caption buttons floating over the page and the page told where
+they are (its safe areas). The plan and the decisions are in ERNDL-1085 ("Windows app: skeleton"); it parallels the
+macOS app (`apps/p4-mac`, ERNDL-1084). C# with WinUI 3 (Windows App SDK 2.7) and WebView2, unpackaged and
+self-contained, Windows 11 on x64 and ARM64, Release builds with Native AOT. Builds for people are packed as MSIX from
+the published app (below, "The package"; ERNDL-1387), and update themselves through Windows (below, "Updates";
+ERNDL-1388).
 
-**The Pi is the default Pi on this PC, else a stand-in.** Once p4 made the default Pi's data directory
-(`%LOCALAPPDATA%\Pi\Pis\default`: `p4` started it once), the app shows that Pi: it asks the Pi's server for its
-origin and owner links over p4's command channel on Windows, the server's named pipe, and believes an answer only once
-the pipe's holder proved it holds the key the server wrote into its data directory (`Pi.Core/LocalPiChannel.cs`; p4's
-`apps/p4/src/local-pipe.ts`, ERNDL-1059); the app never starts or stops that Pi (`p4 start` does). Another Pi on this
-PC is chosen on the command line as p4 chooses it: `Pi.exe --pi dev` shows `p4 --pi dev`'s Pi, `Pi.exe --dir <path>`
-`p4 --dir <path>`'s (for a command line p4 refuses, the window says why in a dialog and closes; `Pi.Core/PiChoice.cs`),
-never the stand-in: the window waits for one that isn't running. The packaged app gets no command line from Start;
-its app execution alias gives it one: `pi-app --pi dev`. Restart to Update starts the new version on the same Pi.
-Without the default Pi, the app shows the host bridge's shared stand-in
-pages (`stand-in.html` with `stand-in.js`, and the page with no sign-in, `stand-in-signed-out.html` with
-`stand-in-signed-out.js`, from `apps/p4/plugins/host-bridge/spec/fixture/`, ERNDL-1474, section 8, copied into the
-app's `StandIn` folder by the build), answered by `Pi/StandInChannel.cs`. The page is p4's real page bridge in a
-small page (the page with no sign-in: p4's signed-out script): a top bar marked for dragging with a control in it, and
+**The Pi is the default Pi on this PC, else a stand-in.** Once Pi Roam made the default Pi's data directory
+(`%LOCALAPPDATA%\Pi\pis\default`: `pi-roam` started it once), the app shows that Pi: it asks the Pi's server for its
+origin and owner links over Pi Roam's command channel on Windows, the server's named pipe, and believes an answer only
+once the pipe's holder proved it holds the key the server wrote into its data directory (`Pi.Core/LocalPiChannel.cs`;
+Pi Roam's `apps/p4/src/local-pipe.ts`, ERNDL-1059); the app never starts or stops that Pi (`pi-roam start` does).
+Another Pi on this PC is chosen on the command line as `pi-roam` chooses it: `Pi.exe --pi dev` shows `pi-roam --pi
+dev`'s Pi, `Pi.exe --dir <path>` `pi-roam --dir <path>`'s (for a command line `pi-roam` refuses, the window says why in
+a dialog and closes; `Pi.Core/PiChoice.cs`), never the stand-in: the window waits for one that isn't running. The
+packaged app gets no command line from Start; its app execution alias gives it one: `pi-app --pi dev`. Restart to Update
+starts the new version on the same Pi. Without the default Pi, the app shows the host bridge's shared stand-in pages
+(`stand-in.html` with `stand-in.js`, and the page with no sign-in, `stand-in-signed-out.html` with
+`stand-in-signed-out.js`, from `apps/p4/plugins/host-bridge/spec/fixture/`, ERNDL-1474, section 8, copied into the app's
+`StandIn` folder by the build), answered by `Pi/StandInChannel.cs`. The page is Pi Roam's real page bridge in a small
+page (the page with no sign-in: Pi Roam's signed-out script): a top bar marked for dragging with a control in it, and
 the values it applied. Remote Pis come first (owner, 2026-12-01): the channel to a remote Pi comes beside them as a
 window's channel (ERNDL-1088, its Windows part ERNDL-1227; `IPiChannel`: the model of the page knows no other).
 
-**Signing in** is p4's own (`Pi.Core/PageSignIn.cs`; the window's states in `Pi.Core/WindowState.cs`, shared with the
-macOS app on ERNDL-1474): the web view keeps one sign-in per Pi in the origin's storage, as a p4 browser does. The
-window opens the Pi's `/_p4/signed-in` under the cover, checks the sign-in kept there, redeems an owner link from the
-channel only when none is kept or the Pi refused it, then loads the page's last known route (the Pi's root at first). A
-page with no sign-in says so (the host bridge's `signedOut`, capability `signIn`, ERNDL-1474, section 6), numbered as
-the app's `hello` it answers and told by number as `ready` is (one answering an older `hello` is a document before's):
-p4's base runs the bridge's signed-out script in every page whose head reads no sign-in, and reloads a page whose
-sign-in the server refuses into such a document; the window covers it, signed out, with Sign in, which signs in as
-above. The stand-in serves its page with no sign-in whenever no sign-in it gave is on: once a sign out (p4's `POST
-/_p4/sign-out`, which ends the sign-in it names as `Bearer`) ended the last.
+**Signing in** is Pi Roam's own (`Pi.Core/PageSignIn.cs`; the window's states in `Pi.Core/WindowState.cs`, shared with
+the macOS app on ERNDL-1474): the web view keeps one sign-in per Pi in the origin's storage, as a browser does.
+The window opens the Pi's `/_p4/signed-in` under the cover, checks the sign-in kept there, redeems an owner link
+from the channel only when none is kept or the Pi refused it, then loads the page's last known route (the Pi's root at
+first). A page with no sign-in says so (the host bridge's `signedOut`, capability `signIn`, ERNDL-1474, section 6),
+numbered as the app's `hello` it answers and told by number as `ready` is (one answering an older `hello` is a document
+before's): Pi Roam's base runs the bridge's signed-out script in every page whose head reads no sign-in, and reloads a
+page whose sign-in the server refuses into such a document; the window covers it, signed out, with Sign in, which signs
+in as above. The stand-in serves its page with no sign-in whenever no sign-in it gave is on: once a sign out (Pi Roam's
+`POST /_p4/sign-out`, which ends the sign-in it names as `Bearer`) ended the last.
+The window asks under Pi Roam's old prefix (`/_p4/signed-in`), which Pi Roam serves beside `/_pi-roam/` until step 3
+of the rename and an older Pi serves alone; it takes an owner link under either prefix, posts its token to the link's
+own address, and keeps no route under either (`PageSignIn.OwnPrefixes`). The stand-in gives owner links under `/_p4/`,
+as Pi Roam does until step 2, and serves its routes under both. In step 2 the window asks under `/_pi-roam/`
+(`apps/p4/docs/install.md`, "Open").
 
 **Recovery** is ERNDL-1185's, in the same table as the macOS app's: the app never ends for a failure of the page or the
 Pi. The page's process ended reloads the page in place (never a sign-in); WebView2's browser process ended while the
@@ -52,8 +58,8 @@ window, so no other window shares its sign-in (the macOS app's windows take turn
 cover is out of a screen reader's reach: the app makes the document `inert` while it is covered, and each new document
 starts so (`PageInert.cs`); the element that had the focus when the cover rose gets it back once the page is shown, and
 the web view gets the keyboard back (and is in the tab order again) only once the page is inert no more, so a page that
-takes the focus at the window's `focus` (p4's main area) can; a click on the page in the few calls between gives the web
-view the focus before the window puts it back in the tab order.
+takes the focus at the window's `focus` (Pi Roam's main area) can; a click on the page in the few calls between gives
+the web view the focus before the window puts it back in the tab order.
 
 ## Build, run and test from a Mac
 
@@ -95,7 +101,9 @@ on the desktop (the package's tests install and remove packages: `tools/vm packa
 `-p:Platform` only to keep the VM's builds apart);
 `dotnet publish Pi\Pi.csproj -c Release -r win-x64 -p:Platform=x64` for the Native AOT build (with the MSVC Build
 Tools). `Pi.Core` has no Windows dependency, so its tests should run with any .NET 10 SDK (`dotnet test
-Pi.Core.Tests`); only Windows ran them so far: the Macs this was built on have no .NET SDK.
+Pi.Core.Tests`); only Windows ran them so far: the Macs this was built on have no .NET SDK. `global.json` keeps every
+command on .NET 10 (the newest 10.0 feature band installed): GitHub's Windows images also carry .NET 11, which `dotnet`
+would pick otherwise.
 
 **Formatting:** `dotnet format` (part of the .NET SDK, no other tool) formats the C# by `.editorconfig`: tabs three
 columns wide, LF line ends, lines up to 120 columns, as the repo's Biome configuration; it also applies code style and
@@ -110,8 +118,8 @@ check` does not cover C#.
 
 How the tests are written (owner, 2026-11-27 and 2026-11-28; the macOS app follows the same rules):
 
-- A behaviour is tested in the lowest layer that can show it: the page's side in p4's browser tests, the app's logic in
-  `Pi.Core.Tests` without a screen, the rest in the UI tests.
+- A behaviour is tested in the lowest layer that can show it: the page's side in Pi Roam's browser tests, the app's
+  logic in `Pi.Core.Tests` without a screen, the rest in the UI tests.
 - No test modes: tests use only what a person or the platform has (WebView2's own environment variables, Windows
   settings, put back afterwards).
 - Tests read what the page shows through its DevTools (opened by WebView2's own variable, never by the app) and the
@@ -179,9 +187,9 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the macOS app follo
   `tools/vm`'s timeout leaves them changed.
 - **The package** (`PackageTests.cs`, category Package, `tools/vm package-test` on the bundle `PI_BUNDLE` names,
   packed with the feed `PI_FEED`; the other commands leave them out): the bundle holds x64 and ARM64 and installs
-  this PC's, for the person with the desktop session's limited token, as "Pi" by Earendil Inc. (the signer's CN and
-  the manifest's publisher name); the package carries its channel's `Pi.appinstaller`, naming the feed and this very
-  bundle; launched from its AUMID on a PC where Pi never ran, it shows its page and writes its data to
+  this PC's, for the person with the desktop session's limited token, as "Pi Roam" by Earendil Inc. (the signer's CN
+  and the manifest's publisher name); the package carries its channel's `Pi.appinstaller`, naming the feed and this
+  very bundle; launched from its AUMID on a PC where Pi Roam never ran, it shows its page and writes its data to
   `%LocalAppData%\Earendil.PiDev`, nothing to the package's `LocalCache` (mutation-checked: `packagedClassicApp` fails
   it); started through its alias `pi-app` with `--dir` naming a directory where no Pi runs, it waits for
   that Pi instead of showing the stand-in's page. The tests touch only packages of the bundle's family (its name and
@@ -206,7 +214,7 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the macOS app follo
 - **By hand, at sign-off,** with a GPU: Snap Layouts on hover; F11 in and out; light and dark, the caption glyphs
   included; no flash and no jump while loading; 100, 150 and 200 % scaling and moving between screens; the text size
   changed while the app runs; copy and paste, F5, DevTools (F12) in a Release build; x64 on a PC.
-- **The page's side** of the bridge is p4's own, in the shared stand-in, exercised by the UI tests; p4's tests
+- **The page's side** of the bridge is Pi Roam's own, in the shared stand-in, exercised by the UI tests; Pi Roam's tests
   (`apps/p4/plugins/host-bridge/test/`) cover it.
 - **Not tested:** which failed loads mean the Pi is gone (`PageHost.Unreachable`, over WebView2's own error status,
   which Pi.Core cannot name): the stand-in is never unreachable. A real channel comes with ERNDL-1088.
@@ -214,8 +222,10 @@ How the tests are written (owner, 2026-11-27 and 2026-11-28; the macOS app follo
 ## The package
 
 Builds for people are MSIX (ERNDL-1219, ERNDL-1387): one package per architecture, packed from its `dotnet publish`
-folder, in one `.msixbundle` that installs for the person without admin rights and that App Installer shows as "Pi"
-by Earendil Inc. Development builds stay unpackaged, with the same data folder.
+folder, in one `.msixbundle` that installs for the person without admin rights and that App Installer shows as "Pi Roam"
+by Earendil Inc. (the manifest's `DisplayName`; its identity, `Earendil.PiDev`, stays, so an installed package updates
+in place and only its name in Start and Settings changes). Development builds stay unpackaged, with the same data
+folder.
 
 - `Package/AppxManifest.xml`: the manifest. Name `Earendil.PiDev`; `uap10:RuntimeBehavior="win32App"` with `mediumIL`
   and `runFullTrust`, so the app's writes to AppData and HKCU are real ones, its data in `%LocalAppData%\Earendil.PiDev`
@@ -226,12 +236,27 @@ by Earendil Inc. Development builds stay unpackaged, with the same data folder.
 - `Package/pack.ps1`: per publish folder (its architecture read from `Pi.exe`), the folder less its `.pdb` files, the
   manifest, the logos and a `resources.pri` that indexes the logos and `Pi.pri` together, in `Pi.pri`'s place (a
   `resources.pri` of the logos alone beside `Pi.pri` crashed the app at start: WinUI then read only that one); then
-  `makeappx pack` and `makeappx bundle`. Unsigned: only the bundle is signed (measured: the packages in it need no
-  signatures). It refuses a version that is not a UTC minute before any work, empties its output folder or fails (a
-  file left from an earlier run is never packed again), writes the channel's file beside the bundle only once the
-  bundle is made, and leaves the templates' comments out of what it writes.
-- `Package/sign.ps1`: signs the bundle, the one step that changes when Earendil Inc.'s certificate exists (ERNDL-1327:
-  Artifact Signing). Today it signs with a certificate in the user's store.
+  `makeappx pack` and `makeappx bundle`. Unsigned: it packs the folders as they are (each `Pi.exe` signed before),
+  and only the bundle is signed after it (measured: the packages in it need no signatures of their own). It refuses a
+  version that is not a UTC minute before any work, empties its output folder or fails (a file left from an earlier
+  run is never packed again), writes the channel's file beside the bundle only once the bundle is made, and leaves the
+  templates' comments out of what it writes.
+- `Package/sign.ps1`: signs files with signtool, timestamped by Microsoft's service
+  (`http://timestamp.acs.microsoft.com`, which takes a test certificate's signatures too): each `Pi.exe` before
+  packing, then the bundle (ERNDL-1327). With a certificate in the user's store (`-Thumbprint`: the test certificates)
+  or Earendil Inc.'s through Azure Artifact Signing (`-Metadata`, `-Dlib`: signtool's plugin from NuGet
+  `Microsoft.ArtifactSigning.Client`, which runs on .NET 10; CI's release job, below "CI").
+- `Package/code.ps1`: every program (PE file, `pe.ps1`) in a publish folder or package but `Pi.exe` is Microsoft's,
+  validly signed and timestamped (the Windows App SDK's and WebView2's: Microsoft Corporation and Microsoft Windows), so
+  Earendil Inc. signs only its own `Pi.exe` and nothing unsigned ships; a new dependency's program fails it until looked
+  at.
+- `Package/verify.ps1`: a signed bundle and its channel's file as CI checks them before installing or publishing: the
+  bundle's signature (signtool's default policy, timestamped, the publisher's), its identity and exactly x64 and ARM64,
+  each package's identity, `Pi.exe` (its architecture, its signature) and `code.ps1`, no `.pdb`, the merged
+  `resources.pri`, the channel's very file at each package's root; the channel's file as the app and dl read it; at most
+  30 MB per package (ERNDL-1219's target), 100 MB the bundle (dl's upload limit).
+- `Package/contents.ps1`: CI's contents report, every file of each package with its size, SHA-256 and, for a program,
+  its signer; with an earlier report, the diff (files added, removed, changed, signers changed, sizes).
 - The channel's App Installer file (template `Package/Pi.appinstaller`): given the channel's addresses (`-FeedUri`,
   where the file is published; `-BundleUri`, where this bundle is), `pack.ps1` writes it beside the bundle, naming
   this bundle, to publish after it (dl.earendil.com, ERNDL-1608), and puts the same file at each package's root,
@@ -241,16 +266,16 @@ by Earendil Inc. Development builds stay unpackaged, with the same data folder.
 - `Package/sdk.ps1`: makeappx, makepri and signtool come from the `Microsoft.Windows.SDK.BuildTools` package
   `Pi.csproj` pins, found where Pi's last restore put it (`project.assets.json`), so every machine packs with the same
   tools, Windows SDK installed or not; a tool's output, stderr included, is shown when it fails.
-- `Package/logos.sh` makes `Package/Assets` from p4-mac's logo: each logo at scale 100, 200 and 400, the app list's at
-  every target size, plated, unplated and light unplated, as Microsoft's app icon guide asks (without the unplated
-  ones the taskbar puts the icon on an accent-coloured plate).
+- `Package/logos.sh` makes `Package/Assets` from the macOS app's logo: each logo at scale 100, 200 and 400, the app
+  list's at every target size, plated, unplated and light unplated, as Microsoft's app icon guide asks (without the
+  unplated ones the taskbar puts the icon on an accent-coloured plate).
 - The version is `YYYY.MMDD.HHMM.0`, the commit's UTC minute, its parts written as numbers (09:05 on 8 January 2027
-  is `2027.108.905.0`). `tools/vm package` takes HEAD's commit's minute, or now's when the app's files differ from
-  HEAD's.
+  is `2027.108.905.0`). CI takes it from GitHub's record of the commit (`ci/version.sh`); `tools/vm package` takes
+  HEAD's commit's minute, or now's when the app's files differ from HEAD's.
 - `tools/vm package` signs with the VM's test certificate (`CN=Earendil Inc., O=Earendil Inc. (test signing), C=US`),
   made at the first run and trusted by that VM only (Trusted People). Its CN is the real one's, because App Installer
   names the publisher by the signer's CN; its O keeps its packages a different identity from the real ones.
-- Sizes (ARM64 VM, 2026-12-08): 25.8 MB ARM64, 25.9 MB x64, 51.7 MB the bundle of both.
+- Sizes (ARM64 VM, 2026-12-11, `Pi.exe` signed): 27.4 MB ARM64, 27.6 MB x64, 55.0 MB the bundle of both.
 
 ## Updates
 
@@ -294,6 +319,71 @@ development build (unpackaged) and a package made without a feed never update.
   `AddPackageOptions.DeferRegistrationWhenPackagesAreInUse`, `PackageManager.AddPackageByAppInstallerFileAsync`,
   `AddPackageByAppInstallerOptions`, `RegisterApplicationRestart`, `GetCurrentPackageFullName`.
 
+## CI
+
+Four workflows (ERNDL-1710), each job on a fresh runner, as the macOS app's:
+
+- `.github/workflows/pi-roam-windows-ci.yml` checks its run's own commit, without any key, environment or secret: the
+  publishing scripts linted and tested (`ci/test.sh`), `Pi.Core.Tests` and `dotnet format --verify-no-changes`, the
+  build, the bundle signed with a throwaway certificate of the test subject made in the run, and verified. It publishes
+  nothing (owner, 2026-12-11: a test-signed package is another app to Windows, which never updates to a real one); its
+  channel is `https://feed.invalid/pi-windows-dev/unsigned/`, which never resolves. Pull requests run it (the dry run
+  of the release's steps); pushes to main are paused until the first runs are reliable, so for now a dispatch on main
+  makes its commit signable.
+- `.github/workflows/pi-roam-windows-build.yml` is the build both call (`workflow_call`) on a commit's SHA: win-x64 and
+  win-arm64 published with Native AOT on `windows-2025` (ARM64 cross-compiled), both folders in one zip
+  (`ci/publish-zip.ps1`). No key.
+- `.github/workflows/pi-roam-windows-verify.yml` is the check both call on a signed bundle: `verify.ps1`, the contents
+  report and its diff against the newest signed nightly (on x64), and the package's tests on `windows-2025` (x64) and
+  `windows-11-arm` (ARM64), less the one that asserts an install without admin rights (GitHub's runners run as
+  administrators, UAC off). A test-signed bundle's certificate is trusted on its runners first.
+- `.github/workflows/pi-roam-windows-release.yml` signs and publishes, on main only (the nightly schedule, paused for
+  now, or a dispatch): `pick`, the build, the bundle signed as Earendil Inc. through Artifact Signing in the environment
+  `pi-windows-release` (`ci/sign-pack.ps1`: each `Pi.exe`, `pack.ps1`, the bundle), verified, and published to
+  `https://dl.earendil.com/pi-windows-dev/nightly/` from `pi-windows-nightly-publish` (`ci/channel.sh`,
+  `ci/publish.sh`). Signing and publishing run the workflow revision's scripts, and sign a commit only when its
+  `Package`, `ci` and `global.json` are that revision's. It waits for the certificate profile (ERNDL-1353).
+
+`pick` takes the newest commit that main holds (its tip or behind it), whose `ci.yml` run for a push to main succeeded
+and whose `pi-roam-windows-ci.yml` run for a push or a dispatch, from any branch, succeeded (a pull request's run does
+not count: it tests the merge commit); a dispatch's `sha` names the commit instead, which must meet the same. Each query
+reads at most 100 runs: with a `sha`, that commit's runs; without one, `ci.yml`'s newest 100 successful push runs on
+main, and `pi-roam-windows-ci.yml`'s newest 100 successful push runs and its newest 100 successful dispatch runs, asked
+for apart so its pull-request runs never fill the page. Then only a commit newer than the channel's, by git's history
+and its version (`ci/channel.sh`), goes on: a night with nothing newer builds nothing, a dispatch of a commit not newer
+fails at once. `publish` asks `channel.sh` again under the channel's lock.
+
+With pushes and the nightly paused, a signed build of one commit is two dispatches: the release signs the commit the
+`pi-roam-windows-ci.yml` run tested, which main may have moved past by then. The commit's `ci.yml` run for its push to
+main must have passed too:
+
+```sh
+url=$(gh workflow run pi-roam-windows-ci.yml --ref main) && run=${url##*/} && [ -n "$run" ] &&
+  gh run watch "$run" --exit-status &&
+  sha=$(gh run view "$run" --json headSha -q .headSha) && [ -n "$sha" ] &&
+  gh workflow run pi-roam-windows-release.yml --ref main -f sha="$sha"
+```
+
+Each step stops the chain when it fails or finds nothing: a release dispatched without `sha` would pick a commit on its
+own. `gh workflow run` prints the run's URL only when GitHub returns the run; if it prints none, find your run in the
+repository's Actions tab (or `gh run list -w pi-roam-windows-ci.yml -e workflow_dispatch`), set `run` to its id, and
+continue from `gh run watch`. The release publishes to the nightly channel: it is no dry run.
+
+- `ci/publish-zip.ps1`: the publish folders between the build job and the signing job, checked by SHA-256 and entry by
+  entry before anything is written.
+- `ci/sign-pack.ps1`: the signing job's work, with either certificate: `code.ps1`, each `Pi.exe` signed, `pack.ps1`,
+  the bundle signed.
+- `ci/version.sh`: a commit's version, from the committer time GitHub records.
+- `ci/channel.sh`: how a commit stands to the channel (newer, published by this run, older), by git's history, the
+  version and dl's run order.
+- `ci/publish.sh`: the bundle, then the channel's file, each request with an OIDC token of its own; then the channel and
+  the served file checked.
+- `ci/previous-contents.sh`: the newest signed nightly's contents report (`pi-roam-windows-release.yml`'s), for the
+  diff.
+- `ci/test.sh`: the tests of `version.sh`, `channel.sh` and `publish.sh`, against a stand-in of dl
+  (`ci/test/stand-in-dl.py`), run by CI on Linux after shellcheck and `shfmt -d ci` (`.shellcheckrc`, `.editorconfig`);
+  on a Mac too.
+
 ## Known limits
 
 - The cover stays until the page answers the app's latest `hello` (sent after its commit and to its own `hello`) with
@@ -311,8 +401,8 @@ development build (unpackaged) and a package made without a feed never update.
   dialog escapes its root's `inert` (the top layer), so the app makes the open ones inert too, and those opened while
   covered; one in a shadow root is not seen. An inert document cannot have the focus: the element that had it when the
   cover rose gets it back once shown, but a focus the page gives while covered goes nowhere, so a page that focuses a
-  field as it loads (p4's composer) is shown without it (the person clicks or tabs into it); the macOS app's page keeps
-  it. Within a frame the frame gets the focus back, not its element. Not kept apart from the cover: the page's own
+  field as it loads (Pi Roam's composer) is shown without it (the person clicks or tabs into it); the macOS app's page
+  keeps it. Within a frame the frame gets the focus back, not its element. Not kept apart from the cover: the page's own
   `inert` on its root (taken as the cover's: its modal dialogs stay reachable under the cover, it is cleared once shown,
   and a page that clears it while covered is reachable) or on a modal dialog the cover made inert. Not covered: a root
   the page puts in place of its own while covered, and a fullscreen element (`requestFullscreen`), which escapes its
@@ -361,6 +451,9 @@ development build (unpackaged) and a package made without a feed never update.
   that replaces them can stay inert once shown, or reachable under the cover.
 - Downloads, permission prompts and script dialogs (`alert`, `beforeunload`) are WebView2's own, also while the cover
   is up: downloads are ERNDL-1233, the permissions ERNDL-1225.
+- A drag out of the page carries what WebView2 gives it, never the page's files themselves: the app does not offer the
+  host bridge's `fileDrag` (carrying them out to Explorer is a feature of its own), so the page sends no `drag`; one
+  that does is read as the shared cases say (`PageReading`) and dropped, as is a `download`.
 - A page's `requestFullscreen` is not handled: WebView2 fills the window with the element but the window stays as it
   is (its caption buttons over the page, no full screen). Out of scope until a view asks for it (ERNDL-1211).
 
@@ -399,7 +492,7 @@ development build (unpackaged) and a package made without a feed never update.
   `Assets/Pi.ico` the icon. A crash leaves one line in `crash.log`
   in the app's data folder. A message of the page's that does not fit the bridge is reported to the debug output
   (`Trace`: a debugger or DebugView reads it), a fixed line naming its kind, never the page's text.
-- The icon is p4-mac's logo:
+- The icon is the macOS app's logo:
   `magick -background none -density 300 ../p4-mac/App/AppIcon.icon/Assets/pi-logo-on-light.svg -resize 232x232
   -gravity center -extent 256x256 -define icon:auto-resize=256,64,48,40,32,24,20,16 Pi/Assets/Pi.ico`.
 - `Pi.UITests/`: the UI tests, their driver (`PiApp.cs`), their DevTools client (`DevTools.cs`), the stand-in page
@@ -411,6 +504,7 @@ development build (unpackaged) and a package made without a feed never update.
   the macOS app's; and `blank.html`, the blank page `measure` puts in place of the stand-in's page in the published
   folder).
 - `Package/`: the MSIX package (above, "The package").
+- `ci/`: what CI runs besides `Package/` (above, "CI"); `global.json` pins .NET 10.
 - The app's data, WebView2's user data folder among it, is under `%LocalAppData%\<name>\`, the name the package's
   (`AppPackage.cs`), `Earendil.PiDev` for every build today (local builds unpackaged, CI nightly and stable); the later
   production app's package is `Earendil.Pi` (ERNDL-1085, ERNDL-1219). In it each Pi has a WebView2 profile of its own

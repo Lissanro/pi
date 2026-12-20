@@ -30,18 +30,11 @@ import {
 import { CallIcon, CallWords, Extra, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "../call-words.tsx";
 import { activityWords, callFailed, callStatus, cardCallOf } from "../cards.ts";
 import { answerOf, entryTime, thoughtWords } from "../content.ts";
-import {
-	type CallStatus,
-	type CardCall,
-	StepsPane,
-	type ToolCard,
-	type ToolCardEntry,
-	ToolCards,
-	useSessionSide,
-} from "../contract.web.ts";
+import { type CallStatus, type CardCall, type ToolCard, type ToolCardEntry, ToolCards } from "../contract.web.ts";
 import type { LiveStore } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { type CallRef, type RunState, type Step, stepId } from "../rows.ts";
+import { useOpenSteps } from "../steps-sheet.tsx";
 import { useRunShown } from "../steps-shown.ts";
 import { type StreamingStep, streamingCallPart, streamingId, useStreamingSteps } from "../streaming-steps.ts";
 import { useLiveSelection, useLiveSlice, useTranscript } from "../transcript-context.ts";
@@ -55,10 +48,10 @@ export const NO_STEPS: readonly Step[] = [];
 /**
  * The line of a run of `steps` where it stands (`state`, see `RunState`): while not settled it also shows the streaming
  * answer's steps (those after its text with `after`, else those before it). `answeredAt`: the run ends in an answer of
- * only thinking, reported shown at that time. Inside a session area (`useSessionSide`) the line is a button that shows
- * the run in the steps view at the step in front (at its end from the newest step or the summary), with a chevron
- * saying it goes somewhere and its pressed look while the view shows this run; elsewhere it only turns. `line`: its
- * row's key.
+ * only thinking, reported shown at that time. Where steps open (`useOpenSteps`: a phone's sheet, a session's area) the
+ * line is a button that shows the run in the steps view at the step in front (at its end from the newest step or the
+ * summary), with a chevron saying it goes somewhere and its pressed look while the view shows this run; elsewhere it
+ * only turns. `line`: its row's key.
  */
 export function ActivityRow(props: {
 	readonly line: string;
@@ -71,7 +64,7 @@ export function ActivityRow(props: {
 	const text = useMessageText();
 	const cards = useRegistry(ToolCards);
 	const { model, session, conversation, shown, reveals, waiting } = useTranscript();
-	const side = useSessionSide();
+	const openSteps = useOpenSteps();
 	const { steps, state, answeredAt } = props;
 	const going = state === "going";
 	const calls = useMemo(() => steps.flatMap((step) => (step.kind === "call" ? [step.call] : [])), [steps]);
@@ -138,10 +131,10 @@ export function ActivityRow(props: {
 	const open = useRunShown(session, conversation, run);
 	// A line before any step has nothing to show.
 	const press =
-		side === undefined || run === undefined
+		openSteps === undefined || run === undefined
 			? undefined
 			: (value: string | undefined) =>
-					side.open(StepsPane, {
+					openSteps({
 						conversation,
 						run,
 						// At the newest step or the summary the view opens at its end (the spec's).
@@ -173,10 +166,18 @@ export function ActivityRow(props: {
 			</Ticker.Line>
 			{thought === undefined ? null : (
 				<Ticker.Detail data-transcript-thought="">
-					{/* Keyed by the thought: a new one is written in from its first letter. */}
-					<WrittenIn key={thought.id} id={thought.id} reveal={reveals.of(thought.id)} complete={thought.complete}>
-						{thought.kind === "streaming" ? <StreamingThought at={thought.at} /> : thoughtWords(thought.text)}
-					</WrittenIn>
+					{/* Its room only grows while the run goes on: a shorter thought after a longer one moves nothing below. */}
+					<div ref={onlyGrows}>
+						{/* Keyed by the thought: a new one is written in from its first letter. */}
+						<WrittenIn
+							key={thought.id}
+							id={thought.id}
+							reveal={reveals.of(thought.id)}
+							complete={thought.complete}
+						>
+							{thought.kind === "streaming" ? <StreamingThought at={thought.at} /> : thoughtWords(thought.text)}
+						</WrittenIn>
+					</div>
 				</Ticker.Detail>
 			)}
 		</Ticker.Root>
@@ -424,4 +425,25 @@ function RunTime({ from, to }: { readonly from: number | undefined; readonly to:
 /** Whole seconds in `ms`, never below 0 (the worker's clock and the page's may differ). */
 function seconds(ms: number): number {
 	return Math.max(0, Math.floor(ms / 1000));
+}
+
+/** The lines Elanor's `Ticker.Detail` shows before it scrolls (its viewport's `max-block-size: 5lh`). */
+const DETAIL_LINES = 5;
+
+/**
+ * Keeps `element` at least as tall as it has been since it mounted (a running line's thought, mounted while the run goes
+ * on): a thought shorter than the one before keeps the room, so the rows below stay. Never more room than the thought's
+ * frame shows (Elanor's `Ticker.Detail`: five lines, then it scrolls): a long thought's whole height kept under a short
+ * one scrolled into blank lines. The room goes with the thought once the run is over.
+ */
+function onlyGrows(element: HTMLDivElement): () => void {
+	let most = 0;
+	const observer = new ResizeObserver(([entry]) => {
+		const height = entry!.borderBoxSize[0]!.blockSize;
+		if (height <= most) return;
+		most = height;
+		element.style.minBlockSize = `min(${height}px, ${DETAIL_LINES}lh)`;
+	});
+	observer.observe(element);
+	return () => observer.disconnect();
 }

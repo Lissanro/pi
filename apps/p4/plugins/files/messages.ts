@@ -25,6 +25,7 @@ export const messages = filesPlugin.messages({
 		/** The question before an upload replaces a file of its name. */
 		replaceShort: "Already there",
 		replaceYes: "Replace",
+		replaceFile: (name: string) => `Replace ${name}`,
 		/** An upload under way: how much of it went, in bytes. */
 		sentOf: (sent: number, size: number) => `${formatBytes(sent)} of ${formatBytes(size)}`,
 		/** A size in bytes, in the language read (`formatBytes`: "21 bytes", "1.5 kB"). */
@@ -35,9 +36,14 @@ export const messages = filesPlugin.messages({
 		retryUpload: (name: string) => `Try the upload of ${name} again`,
 		uploadHere: "Upload here…",
 		folderMenu: (name: string) => `More for ${name}`,
+		parentFolders: "Parent folders",
+		// The Files pane's menu item going back to where the conversation it shows works.
+		workingFolder: "Working folder",
 		downloadFile: (name: string) => `Download ${name}`,
-		showMore: "Show more",
-		showLess: "Show less",
+		/** The File pane's "…" menu at its foot, and its items. */
+		fileMenu: (name: string) => `More for ${name}`,
+		showInFiles: "Show in Files",
+		copyPath: "Copy path",
 		failedRetry: (why: string) => `${why} · Retry`,
 		uploadRefused: "You may not upload here.",
 		uploadFailed: "The upload failed.",
@@ -63,7 +69,7 @@ export const messages = filesPlugin.messages({
 		mediaFailed: "This file can't be played here.",
 		/** A PDF in a browser without a viewer of its own for PDFs in a page (Chrome on Android). */
 		noPdfViewer: "This browser can't show PDFs here. Download it to read it.",
-		/** The viewers' names, each a tab of a file's card when it has several. */
+		/** The viewers' names, each a choice of the File pane's viewers menu when a file has several. */
 		viewerText: "Source",
 		viewerMarkdown: "Rendered",
 		viewerPicture: "Picture",
@@ -82,6 +88,10 @@ export const messages = filesPlugin.messages({
 		notPage: "This is not an HTML page.",
 		noSignIn: "Sign in again to download.",
 		noMachine: "No machine is available to you here.",
+		/** A path a person with Read on the machine (not Use) names outside the place's folders. */
+		outsideFolders: "Only people who may use this machine can open files outside this place's folders.",
+		/** An upload by a person with Read on the machine (not Use): only a message's attachments land. */
+		viewOnly: "Only people who may use this machine can upload here.",
 		unreachable: "This machine can't be reached now.",
 		/** A machine's failure, in its own words. */
 		failed: (detail: string) => `The machine said: ${detail}`,
@@ -99,6 +109,11 @@ export const messages = filesPlugin.messages({
 		fileMention: "file",
 		/** A file mention's chip, read aloud after its place and name: its path as the label says it. */
 		chipPath: (path: string) => `, ${path}`,
+		/** A pressed link to a path naming no file (`file-links.tsx`): several files end in it, or none. */
+		linkChoose: "Which file?",
+		linkNotFound: (path: string, folder: string) => `No file named ${path} in ${folder} or below.`,
+		linkNotThere: (path: string) => `${path} isn't there.`,
+		linkPartial: "The folder is large: the search may have missed some.",
 		/** A file mention's chip: the place of a file uploaded from the browser. */
 		uploadPlace: "Upload",
 		/** A file mention's chip, composing: the agent can't read the file. */

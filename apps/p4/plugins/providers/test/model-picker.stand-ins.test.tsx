@@ -286,6 +286,8 @@ describe("the model picker on the picker page", () => {
 			),
 			["b", "a"],
 		);
+		// Each grouped row names its provider too: the list opens scrolled to the chosen row, its group's label out of sight.
+		assert.match(text(`${MODELS} [data-providers-model="gpt"]`), /GPT\s*OpenAI/);
 		await p.user.type(at(SEARCH), "zzz");
 		await waitFor(() => assert.equal(document.querySelectorAll(`${MODELS} [data-providers-model]`).length, 0));
 		assert.match(text(MODELS), /No models found\./, "nothing matches: No models found.");
@@ -305,7 +307,8 @@ describe("the model picker on the picker page", () => {
 		await p.user.click(at(`${MODELS} [data-providers-model="sonnet"]`));
 		await waitFor(() => assert.equal(choice(), "a/sonnet/medium"));
 		await drawn(LEVEL, "the level");
-		assert.equal(text(LEVEL), "medium");
+		// Its full name and its short form, both drawn: the narrow toolbar's CSS shows one (composer.test.ts holds which).
+		assert.equal(text(LEVEL), "mediummed");
 		// A level keeps the model.
 		await p.user.click(at(LEVEL));
 		await drawn(OPEN_HIGH, "the levels open");
@@ -332,6 +335,18 @@ describe("the model picker on the picker page", () => {
 		await waitFor(() => assert.equal(choice(), "a/haiku/high"));
 		await gone(LEVEL);
 		assert.deepEqual(p.log.moves.slice(moves), [], "the lists move no history");
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("Enter chooses the first fuzzy match with its provider", async () => {
+		const p = await open();
+		await p.user.click(at(MODEL));
+		await drawn(SEARCH);
+		await p.user.type(at(SEARCH), "cld hku");
+		await waitFor(() => assert.equal(shownRows(), 1));
+		await p.user.keyboard("{Enter}");
+		await waitFor(() => assert.equal(choice(), "a/haiku/medium"));
+		await gone(MODELS);
 		assert.deepEqual(p.errors, []);
 	});
 

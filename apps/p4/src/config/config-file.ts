@@ -4,9 +4,11 @@
 // `config`, `config-reader.ts`) finds, checks, parses and watches the files; one declaration holds a name.
 
 import {
+	type ComposeContext,
 	defineRegistry,
 	type FollowAttach,
 	invalid,
+	type RegistryTable,
 	type RegistryValue,
 	type Schema,
 	type Self,
@@ -38,14 +40,14 @@ export type ConfigFileOptions<S extends Schema, A extends Schema> = {
 	/** What may be shown, by JSON pointer pattern; required: nothing else is ever shown. */
 	readonly display: ConfigDisplay;
 	/**
-	 * The reporters (`<plugin>Plugin.id(short)`) whose report for a generation `p4 config check` waits for; a plugin's
-	 * reporters report from a running server only.
+	 * The reporters (`<plugin>Plugin.id(short)`) whose report for a generation `pi-roam config check` waits for; a
+	 * plugin's reporters report from a running server only.
 	 */
 	readonly reporters: readonly string[];
 };
 
 /**
- * A reporter of a file and who reports it: the base wherever the file is read (`p4 config check` with no server
+ * A reporter of a file and who reports it: the base wherever the file is read (`pi-roam config check` with no server
  * too), or only a running server (a plugin's object, the things store, the plugin sources), which an offline check
  * leaves unchecked.
  */
@@ -140,6 +142,37 @@ export type ConfigCandidates = ReadonlyMap<
 export const ConfigFiles = defineRegistry<readonly ConfigFileToken[], ConfigCandidates>("pi.config-files", {
 	version: 1,
 });
+
+/**
+ * The config files' declarations by name, each name's declarers in table order (the reader keeps the incumbent, a
+ * newcomer is refused at its attach): a name with two declarers is reported.
+ */
+export function configCandidates(
+	table: RegistryTable<readonly ConfigFileToken[]>,
+	{ report }: ComposeContext,
+): ConfigCandidates {
+	const candidates = new Map<string, { readonly token: ConfigFileToken; readonly plugin: PluginPath }[]>();
+	for (const { plugin, value } of table) {
+		for (const token of value) {
+			let declarers = candidates.get(token.name);
+			if (declarers === undefined) {
+				declarers = [];
+				candidates.set(token.name, declarers);
+			}
+			// Chord's registry rows name their plugin as text: its folder's path in its root.
+			declarers.push({ token, plugin: plugin as PluginPath });
+		}
+	}
+	for (const [name, declarers] of candidates) {
+		if (declarers.length > 1) {
+			report({
+				message: `config: ${name} is declared by more than one plugin: the one holding it keeps it`,
+				plugins: declarers.map(({ plugin }) => plugin),
+			});
+		}
+	}
+	return candidates;
+}
 
 /** One source's value as its layer read it: `kept` when its newest bytes failed and its last good value stands. */
 export type SourceRead<T> = { readonly source: ConfigSource; readonly value: T; readonly kept: boolean };

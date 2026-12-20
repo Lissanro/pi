@@ -1,16 +1,16 @@
 // The account (`account.tsx`) in a browser, a link to the person's own modal route, and Sign out there
 // (`me-modal-route.tsx`, at the side navigation's foot), which ends the page's sign-in and shows the page signed out,
-// no error shown on the way (who is signed in and where the link goes: `top-bar.stand-ins.test.tsx`, ERNDL-1768); a
+// no error shown on the way (who is signed in and where the link goes: `title-bar-view.stand-ins.test.tsx`, ERNDL-1768); a
 // sign-out that fails (the server erring or gone) or that the server refuses (another provider's sign-in) shows the
 // chrome's words under Sign out, the page stays signed in, and a second click signs out. Skipped without
 // `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, DESKTOP, ids, openPage, owner } from "@earendil-works/p4/v1/testing";
+import { pluginFile } from "../../../test/support.ts";
 import {
 	chromePage,
 	ERROR_TEXT,
@@ -128,12 +128,12 @@ describe("the account and Sign out", { skip: BROWSER_SKIP }, () => {
 			context,
 		);
 		try {
-			// A plugin of the user root whose web facet fails to build: the owner's chip says Apply failed.
+			// A plugin of the user root whose web facet fails to build: the owner's chip says 1 plugin failed.
 			await mkdir(page.server.userRoot, { recursive: true });
-			await writeFile(join(page.server.userRoot, "probe.web.tsx"), "export const broken = ;\n");
+			await writeFile(await pluginFile(page.server.userRoot, "probe", "web.tsx"), "export const broken = ;\n");
 			await page.server.apply(context);
 			await page.open("/");
-			await page.browser.wait(`document.querySelector("[data-plugins-chip]")?.textContent === "Apply failed"`);
+			await page.browser.wait(`document.querySelector("[data-plugins-chip]")?.textContent === "1 plugin failed"`);
 			await page.browser.wait(`document.querySelector("[data-account]") !== null`);
 			await failSignOut(page, 403);
 			await page.browser.click("[data-account]");

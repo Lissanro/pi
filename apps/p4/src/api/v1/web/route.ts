@@ -34,7 +34,14 @@ export type Target =
  * of this place in another app), a view (`?view=`: no app), or nothing yet (the page host resolves it, in place).
  */
 export type Face =
-	| { readonly kind: "settings" }
+	| {
+			readonly kind: "settings";
+			/**
+			 * The app a link to it was made in that draws no Settings face of its own (`?from=`, kept from the arrival):
+			 * its way up goes back to that app instead.
+			 */
+			readonly from?: ViewId;
+	  }
 	| { readonly kind: "app"; readonly app: ViewId }
 	| { readonly kind: "view"; readonly view: ViewId }
 	| { readonly kind: "none" };
@@ -217,7 +224,16 @@ export function routeOf(at: string): Route {
 	const named = targetNamed(workspace, after.slice(path.length));
 	if (named === undefined) return UNKNOWN;
 	const { target, settings, piece } = named;
-	const face: Face = settings ? SETTINGS : (app ?? (view !== undefined ? { kind: "view", view } : NONE));
+	// The app a Settings face was opened from (`?from=`): only on a face carrying no choice and no piece.
+	const from =
+		settings && asked.app === null && asked.view === null && piece.length === 0
+			? choiceOf(url.searchParams.get("from"))
+			: undefined;
+	const face: Face = settings
+		? from === undefined
+			? SETTINGS
+			: { kind: "settings", from }
+		: (app ?? (view !== undefined ? { kind: "view", view } : NONE));
 	return { kind: "target", path, target, face, piece, stray: settings && (asked.app !== null || asked.view !== null) };
 }
 
@@ -325,7 +341,9 @@ export function modalRoutePath(page: string, modalRoute: ModalRouteId, piece: re
  * one that opens a modal route keeps the page's key, so the page under it stays its screen (its lists kept); one naming
  * the modal route open (another piece of it: a section) changes it in place (`replaceModalRoute`), one history entry
  * per modal route; one without the modal route closes it (`closeModalRoute`). With sheets open, the new page takes the
- * entry of their stack, which closes (`sheet.ts`). The modal route is written last, whatever order `path` gives.
+ * entry of their stack, which closes (`sheet.ts`). The modal route is written last, whatever order `path` gives. A
+ * step to the arrival address the page is at renews its entry also from under open sheets: the page may still be
+ * resolving it, and a new entry decides it anew (a tap on a row whose switch seems stuck tries it again).
  */
 export function navigate(path: string): void {
 	const to = addressParts(path);
@@ -333,7 +351,7 @@ export function navigate(path: string): void {
 	// The modal route over this very page, as written (also one naming none readably, which a link without it closes too).
 	const over = to.page === here.page ? here.modalRoute : undefined;
 	const open = modalRouteIdOf(over);
-	if (over === undefined) step(to);
+	if (over === undefined) step(to, routeOf(to.page).kind === "at");
 	else if (to.modalRoute === undefined) closeModalRoute();
 	else if (open !== undefined && modalRouteIdOf(to.modalRoute) === open) modalRouteInPlace(open, to.modalRoute);
 	else step(to);
@@ -643,6 +661,7 @@ function withChoice(path: string, face: Face): string {
 		case "view":
 			return `${path}?view=${face.view}`;
 		case "settings":
+			return face.from === undefined ? path : `${path}?from=${face.from}`;
 		case "none":
 			return path;
 	}

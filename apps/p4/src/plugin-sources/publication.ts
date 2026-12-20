@@ -35,6 +35,8 @@ export type Planning = {
 	admits(source: PluginSourceKey): boolean;
 	/** Whether folder source `staged` reads now as its preview showed it. */
 	asPreviewed(staged: Staged, context: Context): Promise<boolean>;
+	/** What an install of `staged` may turn on now (its preview's `offered`, as the switches stand now). */
+	offeredNow(staged: Staged): readonly PluginName[];
 };
 
 /**
@@ -122,7 +124,7 @@ export class AllRefused extends Error {
 	}[];
 
 	constructor(outcomes: AllRefused["outcomes"]) {
-		super("p4: every plugin source change was refused");
+		super("pi-roam: every plugin source change was refused");
 		this.outcomes = outcomes;
 	}
 }
@@ -151,6 +153,9 @@ export async function plannedChange(
 		case "add": {
 			const { staged } = change;
 			if (view !== undefined) return refused(`${label} is listed already`);
+			// The plugins it requires as the preview found them: a switch made since changes what Install offered.
+			if (!sameList(pi.offeredNow(staged), staged.offered, (a, b) => a === b))
+				return refused(`${label}: the plugins it requires were switched since you looked: look it up again`);
 			if (!pi.admits(source)) return refused(`${label}: not allowed by device policy`);
 			// Windows: a junction still there (a removal waiting for the start) changes only at the next start.
 			if (deferring) return refused(`${label}: its earlier link goes at the next start: restart, then add it`);
@@ -307,7 +312,7 @@ async function followWithout(
 			restartNeeded: true,
 		});
 	}
-	const row = pending
+	const linkedRow = pending
 		? {
 				...withoutRevision(before),
 				...runningColumns(artifact),
@@ -327,6 +332,12 @@ async function followWithout(
 				pending: "none",
 				pendingWhy: undefined,
 			};
+	// A failed request that runs now (a Retry of a pending update whose copy failed to load once) is no longer failed: a
+	// lost copy of it is recovered, as `installedRecord` says for a staged one.
+	const row =
+		linkedRow.runningRequest !== undefined && linkedRow.runningRequest === before.failedRequest
+			? { ...linkedRow, failedRequest: undefined, failedWhy: undefined }
+			: linkedRow;
 	return planned(each, before, {
 		app: { kind: "keep" },
 		record: { kind: "put", row },
@@ -489,7 +500,7 @@ export function flipFailedRecord(
 }
 
 /** A record of `source` in `layer` running `staged` (its copy, or its folder), its What's new boundary kept. */
-function installedRecord(
+export function installedRecord(
 	source: PluginSourceKey,
 	layer: SourceLayer,
 	staged: Staged,
@@ -507,8 +518,10 @@ function installedRecord(
 		targetCopy: undefined,
 		pending: "none",
 		pendingWhy: undefined,
-		failedRequest: record?.failedRequest,
-		failedWhy: record?.failedWhy,
+		// A failed request that runs now (a Retry, an update to it) is no longer failed: a lost copy of it is recovered.
+		...(record?.failedRequest === staged.request
+			? { failedRequest: undefined, failedWhy: undefined }
+			: { failedRequest: record?.failedRequest, failedWhy: record?.failedWhy }),
 		publishedAt: now,
 		boundary: record?.boundary ?? [],
 	};

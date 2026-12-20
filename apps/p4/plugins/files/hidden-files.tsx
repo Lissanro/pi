@@ -4,7 +4,7 @@
 // others; changed by an item of a listing's "…" menu (`ShowHiddenItem`: the Files pane's folder menu on a desktop;
 // `HiddenMenu` on a phone, where "Upload here…" is a row, and in the pickers).
 
-import { IconButton } from "@earendil-works/elanor-react";
+import { IconButton, type IconButtonDensity } from "@earendil-works/elanor-react";
 import { bool } from "@earendil-works/p4/v1";
 import {
 	Menu,
@@ -15,6 +15,7 @@ import {
 	VisibilityIcon,
 	VisibilityOffIcon,
 } from "@earendil-works/p4/v1/web";
+import type { ReactNode } from "react";
 import { messages } from "./messages.ts";
 import { filesWeb } from "./web-plugin.ts";
 
@@ -36,8 +37,16 @@ export function ShowHiddenItem() {
 	);
 }
 
-/** A "…" menu holding only `ShowHiddenItem`, beside the crumbs of folder `name`. */
-export function HiddenMenu({ name }: { readonly name: string }) {
+/** A "…" menu holding `children` (a pane's own items), then `ShowHiddenItem`, beside the crumbs of folder `name`. */
+export function HiddenMenu({
+	density = "compact",
+	name,
+	children,
+}: {
+	readonly density?: IconButtonDensity;
+	readonly name: string;
+	readonly children?: ReactNode;
+}) {
 	const { t } = useMessages(messages);
 	const popup = usePopup();
 	return (
@@ -47,7 +56,7 @@ export function HiddenMenu({ name }: { readonly name: string }) {
 					<IconButton
 						aria-label={t("folderMenu", name)}
 						data-files-listing-menu=""
-						density="compact"
+						density={density}
 						hierarchy="tertiary"
 					/>
 				}
@@ -57,6 +66,7 @@ export function HiddenMenu({ name }: { readonly name: string }) {
 			<Menu.Portal>
 				<Menu.Positioner align="end" sideOffset={4}>
 					<Menu.Popup>
+						{children}
 						<ShowHiddenItem />
 					</Menu.Popup>
 				</Menu.Positioner>

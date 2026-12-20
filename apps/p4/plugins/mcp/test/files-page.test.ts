@@ -110,7 +110,7 @@ async function filesWorld(
 						store.makeWorkspace({ kind, workspace, name, input, by: BY }, ctx);
 					const project = await make(Project.name, pi, "webshop", { folder: work });
 					const session = await make(SessionWorkspace.name, project, "Fix", {
-						location: { machine, folder: work },
+						location: { kind: "folder", location: { machine, folder: work } },
 					});
 					made.path = [pi, project, session];
 					const owner = (await machineOwner(server, ctx)).person;
@@ -256,6 +256,10 @@ describe("the MCP files seen from a session", { skip: BROWSER_SKIP }, () => {
 			await press({ page: w.page }, row);
 			await shows(w, '[data-mcp-sign-in="ask"]');
 			assert.equal(await textOf(w, "[data-mcp-file-url]"), oauth.url);
+			assert.ok(
+				await w.page.browser.evaluate(`document.querySelector("[data-mcp-problem]") === null`),
+				"the normal sign-in requirement has no error notice",
+			);
 			await w.page.browser.screenshot(join(SHOTS, "mcp-files-session-sign-in-desktop.png"));
 			noErrors(w);
 		} finally {

@@ -1,7 +1,8 @@
-// Preferences' page contract (`@earendil-works/p4/v1/web/preferences`): bindings, the controls the person's own modal
-// route (the chrome's) puts in its Preferences section by group (`PreferenceViews`), the sections a plugin adds under
-// "Your preferences" (`PreferenceSections`), and the one choice control those preferences draw (`PreferenceChoice`, a
-// token: its implementation comes with the plugin's web facet).
+// Preferences' page contract (`@earendil-works/p4/v1/web/preferences`): bindings, the rows the person's own modal route
+// (the chrome's) puts in its Preferences section by group (`PreferenceViews`), the sections a plugin adds under
+// "Your preferences" (`PreferenceSections`), the rows a plugin adds to its profile (`ProfileRows`, drawn with
+// `ProfileValueRow`, a token the chrome implements), and the one choice row those preferences draw
+// (`PreferenceChoice`, a token: its implementation comes with the plugin's web facet).
 
 import {
 	type Context,
@@ -21,10 +22,11 @@ import { preferencesPlugin } from "./plugin.ts";
 
 /**
  * A personal preference in the person's own modal route: its title, the group it is listed in (a heading over the
- * group's rows; none: with the others of none, last) and a line saying what it means, as data, and its control. The
- * modal route draws the row (the title, the line under it, the control at its end) and groups and orders the rows; the
- * plugin's `component` draws only the control, named by the row (`PreferenceControlProps`): a choice among values is
- * `PreferenceChoice`, any other editor the plugin's own control, its failure under it.
+ * group's rows; none: with the others of none, last) and a line saying what it means, as data, and its row. The modal
+ * route groups and orders the rows, each group a list of rows (`RowList`), as a Settings face's; the plugin's
+ * `component` draws the preference's row in it from its title and line (`PreferenceControlProps`): a choice among values
+ * is `PreferenceChoice`, any other editor a row of the kit's (`SwitchRow`, `ValueRow` with a `control`), its failure
+ * under it.
  */
 export type PreferenceView = {
 	readonly preference: Preference;
@@ -34,19 +36,16 @@ export type PreferenceView = {
 	readonly component: ComponentType<PreferenceControlProps>;
 };
 
-/**
- * What a preference's control gets from the row it stands in: the id of the row's title (`aria-labelledby`: the
- * control's name) and of its line (`aria-describedby`; `undefined`: the row has none).
- */
-export type PreferenceControlProps = { readonly labelledBy: string; readonly describedBy: string | undefined };
+/** What a preference's row gets: its title and its line (`undefined`: none), as the person reads them. */
+export type PreferenceControlProps = { readonly label: string; readonly description: string | undefined };
 
-/** The preferences' controls of the person's own modal route, in plugin and contribution order. */
+/** The preferences' rows of the person's own modal route, in plugin and contribution order. */
 export const PreferenceViews = preferencesPlugin.registry<readonly PreferenceView[], readonly PreferenceView[]>(
 	"views",
 	{ version: 1 },
 );
 
-/** Adds the preference's control to the person's own modal route, in its group. */
+/** Adds the preference's row to the person's own modal route, in its group. */
 export function preferenceView(self: FacetSelf, entry: PreferenceView): void {
 	collect(self, PreferenceViews, [entry]);
 }
@@ -82,10 +81,28 @@ export function preferenceSection(self: FacetSelf, entry: PreferenceSection): vo
 	collect(self, PreferenceSections, [entry]);
 }
 
+/**
+ * A row a plugin adds to the profile of the person's own modal route (`slot: "profile"`), after their name, role and
+ * groups (a linked account): its `part`, `<plugin>.<name>`, one row per part, and its `component`, which draws the row
+ * with `ProfileValueRow` where it has something to say of the person, else nothing.
+ */
+export type ProfileRow = { readonly slot: "profile"; readonly part: string; readonly component: ComponentType };
+
+/** The rows plugins add to the profile of the person's own modal route, in plugin order, one per part. */
+// 2: `slot` and `part` (it was `name`).
+export const ProfileRows = preferencesPlugin.registry<readonly ProfileRow[], readonly ProfileRow[]>("profile-rows", {
+	version: 2,
+});
+
+/** Adds a row to the profile of the person's own modal route. */
+export function profileRow(self: FacetSelf, entry: ProfileRow): void {
+	collect(self, ProfileRows, [entry]);
+}
+
 /** One of a choice's values and its label as the person reads it. */
 export type ChoiceOption<T extends string | number> = { readonly value: T; readonly label: string };
 
-/** The choice's values are `T`s. A null value shows the placeholder. */
+/** The choice's values are `T`s. A null value shows the placeholder as the chosen one. */
 export type PreferenceChoiceProps<T extends string | number> = PreferenceControlProps & {
 	readonly value: T | null;
 	readonly placeholder?: string;
@@ -97,13 +114,24 @@ export type PreferenceChoiceProps<T extends string | number> = PreferenceControl
 /** The page's names of the preferences plugin: its component token. */
 const preferencesWeb = plugin("pi.preferences");
 
+/**
+ * A row of the profile read only, as its role and groups are: `label` at its start, `value` (a text, a link) at its
+ * end. The chrome implements it, with the kit's `ValueRow`.
+ */
+export const ProfileValueRow = preferencesWeb.component<{
+	readonly label: ReactNode;
+	readonly value: ReactNode;
+	readonly data?: RowData;
+}>("profile-value-row");
+
 /** `PreferenceChoice`'s token, over values of either type (`PreferenceChoice` gives it its callers' value type). */
 const PreferenceChoiceToken = preferencesWeb.component<PreferenceChoiceProps<string | number>>("choice");
 
 /**
- * A preference's choice among `options`: Elanor's dropdown named by its row (`labelledBy`, `describedBy`), the chosen
- * one checked, closed by Back as any popup. A pick other than `value` is saved at once (`onPick`, through an action of
- * its own: the latest pick wins), a refusal under it.
+ * A preference's choice among `options` as a row of the kit's (`PickRow`): its title (`label`, its line under it), the
+ * chosen value at its end; a press opens the values, the chosen one checked (a menu on a wide viewport, a small sheet
+ * on a phone). A pick other than `value` is saved at once (`onPick`, through an action of its own: the latest pick
+ * wins), a refusal under the row.
  */
 export const PreferenceChoice = PreferenceChoiceToken as ComponentToken<PreferenceChoiceProps<string | number>> &
 	// A token can't be generic; the choice hands `onPick` only values of `options`, the caller's `T`s.

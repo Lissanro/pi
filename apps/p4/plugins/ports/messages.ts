@@ -7,10 +7,21 @@ export const messages = portsPlugin.messages({
 	en: {
 		kindTitle: "Port forwards",
 		// What hiding port forwards from above means at a place (`thingPage`'s `hiddenLine`).
-		hiddenLine: "Disabled here: nobody here and below sees port forwards, and agents here can't forward ports.",
-		tickRead: "See port forwards",
+		hiddenLine:
+			"Disabled here: nobody here and below sees port forwards, and agents here and below get no port forward tools.",
+		tickRead: "See port forwards and which tools are on",
 		tickUse: "Forward ports",
 		tickManage: "Open and close port forwards",
+		tickEdit: "Switch the port forward tools on and off",
+		// The agents' tools' switches (Settings, under their heading, and the make form): the note above them, a row per
+		// tool.
+		toolsHeading: "Agent tools",
+		toolsNote:
+			"Agents give a dev server on the machine they work on an address of its own: they open, list and close port forwards.",
+		toolList: "List forwards",
+		toolOpen: "Open forwards",
+		toolOpenLine: "Gives a port of the session's machine an address.",
+		toolClose: "Close forwards",
 		// The Settings part.
 		settingsNote: "Programs listening on a port of a machine, reached at an address of their own.",
 		sessionNote: "The ports this session's agents forwarded.",
@@ -21,6 +32,7 @@ export const messages = portsPlugin.messages({
 		namePlaceholder: "Optional",
 		portOf: (port: number) => `Port ${port}`,
 		publicLabel: "Anyone with the link",
+		openPublicHint: "Leave unchecked to limit access to the signed-in owner",
 		publicHint: "Anyone may open it without signing in. Off: only the owner, signed in.",
 		openedByPerson: "Opened by",
 		openedByAgents: "Opened by the agents of",
@@ -32,15 +44,18 @@ export const messages = portsPlugin.messages({
 		publicAddress: "Public address",
 		noAddress: "Not known yet",
 		open: "Open",
+		openInNewTab: "Open in new tab",
 		copyLink: "Copy link",
 		copyPublicLink: "Copy public link",
 		copied: "Copied",
+		copyFailed: "Could not copy. Try again or copy manually.",
 		closeForward: "Close the forward",
 		forward: "Forward",
 		badPort: "A port is a number from 1 to 65535.",
 		// The agents' tools' cards: a call's verb while it runs and after.
 		cardForwarding: "Forwarding",
 		cardForwarded: "Forwarded",
+		itemForwarded: (address: string) => `Forwarded · ${address}`,
 		cardListing: "Listing",
 		cardListed: "Listed",
 		cardClosing: "Closing",

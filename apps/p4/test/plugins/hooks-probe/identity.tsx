@@ -15,11 +15,14 @@ import {
 	type IdOf,
 	type LinkRow,
 	type PersonId,
+	type PluginName,
+	type RequestId,
 	type SessionId,
 	type ThingId,
 	Workspace,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { RadiusAccount } from "@earendil-works/p4/v1/radius";
 import {
 	type Command,
 	type Hold,
@@ -34,6 +37,7 @@ import {
 	useCommandTakes,
 	useComponent,
 	useErrorText,
+	useFilePolicy,
 	useHeld,
 	useHeldEach,
 	useHost,
@@ -44,6 +48,7 @@ import {
 	useLinkHref,
 	useLinks,
 	useLocate,
+	useLockedFields,
 	useMakeIn,
 	useManagedThings,
 	useMe,
@@ -57,7 +62,10 @@ import {
 	usePeople,
 	usePerson,
 	usePopup,
+	usePreHold,
+	usePublicHref,
 	useRegistry,
+	useRequest,
 	useRolePlaces,
 	useScreenId,
 	useSelection,
@@ -68,7 +76,9 @@ import {
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
-import { useCommandMenuQuery } from "@earendil-works/p4/v1/web/commands";
+import { useSharedPhoneBar, useTitleRow } from "@earendil-works/p4/v1/web/chrome";
+import { useDrawerSwipe, useSessionTabs } from "@earendil-works/p4/v1/web/coding";
+import { useCommandMenuInput, useCommandMenuQuery, useOpenCommandMenu } from "@earendil-works/p4/v1/web/commands";
 import { useMachines } from "@earendil-works/p4/v1/web/environments";
 import { useFileLink } from "@earendil-works/p4/v1/web/files";
 import {
@@ -98,12 +108,15 @@ import {
 	usePersonRoles,
 	usePicker,
 	usePlaceAt,
+	usePluginInfo,
+	usePluginWords,
 	usePrivatePreview,
 	useRoute,
 	useThingFaces,
 	useViewChoices,
 	useViewOrder,
 } from "@earendil-works/p4/v1/web/kit";
+import { useSessionFileServerNames } from "@earendil-works/p4/v1/web/mcp";
 import { type ListGroup, type ListSource, useReportedList } from "@earendil-works/p4/v1/web/mentions";
 import { usePreference } from "@earendil-works/p4/v1/web/preferences";
 import { useModelNotice, useSessionModels } from "@earendil-works/p4/v1/web/providers";
@@ -111,15 +124,20 @@ import {
 	useConversationLocation,
 	useMainConversation,
 	useNearestDefaults,
+	usePaneConversations,
 	usePlaceActs,
 	useSessionAgent,
+	useSessionPreset,
 } from "@earendil-works/p4/v1/web/sessions";
-import { useMarkRead, useOpenConversation, useSessionSide } from "@earendil-works/p4/v1/web/transcript";
+import { useMarkRead, useModelChoice, useOpenConversation, useSessionSide } from "@earendil-works/p4/v1/web/transcript";
 import { memo, useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { BellKind, Flag, messages, Places } from "./contract.ts";
 import { hooksProbePlugin } from "./plugin.ts";
 
 /** What the identity probes count, for a test to read. */
+/** The plugins `usePluginInfo`'s fixture shows: a list's names, one array for the page's life. */
+const SHOWN_PLUGINS: readonly PluginName[] = ["pi.things" as PluginName, "pi.chrome" as PluginName];
+
 const counts = {
 	identity: {
 		/** Whether commits are counted (`arm` starts a round afresh). */
@@ -160,6 +178,7 @@ type Inputs = {
 	readonly w: WorkspaceId;
 	readonly t: ThingId;
 	readonly session: SessionId;
+	readonly request: RequestId | undefined;
 	readonly target: { readonly kind: "workspace"; readonly workspace: WorkspaceId };
 	readonly moved: {
 		readonly moving: "thing";
@@ -173,9 +192,14 @@ type Inputs = {
 /** A hook's answer with inputs that stay the same. */
 type Fixture = (inputs: Inputs) => unknown;
 
+const onMove = () => {};
+
 const onPiece = () => {};
 
 const onClose = () => {};
+
+/** No element, for `useDrawerSwipe`'s `within` while it is off. */
+const NO_ELEMENT = { current: null };
 
 const NO_PIECE: readonly string[] = [];
 
@@ -249,16 +273,21 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useCodeColors: () => useCodeColors(CODE, "txt", SHOWN),
 	useCollabText: () => useCollabText(TEXT, undefined, undefined),
 	useCommandKeys: () => useCommandKeys(Ring),
+	useCommandMenuInput: () => useCommandMenuInput(),
 	useCommandMenuQuery: () => useCommandMenuQuery(),
+	useOpenCommandMenu: () => useOpenCommandMenu(),
 	useCommandTakes: () => useCommandTakes(),
 	useComponent: () => useComponent(PageView),
 	useConversationLocation: ({ session }) => useConversationLocation(session, undefined),
 	useDialog: () => useDialog(onClose),
+	useDrawerSwipe: () =>
+		useDrawerSwipe({ side: "end", within: NO_ELEMENT, enabled: false, open: false, onOpen: onClose }),
 	useDrawingApp: () => useDrawingApp(),
 	useDrawnPage: () => useDrawnPage(usePageView()),
 	useErrorText: () => useErrorText(),
 	// Outside `FileLinks`: no link, the same answer.
 	useFileLink: () => useFileLink("a.txt"),
+	useFilePolicy: () => useFilePolicy(RadiusAccount.name),
 	useHeld: ({ w }) => useHeld(Workspace, { workspace: w }, INFO),
 	useHeldEach: ({ held }) => useHeldEach(Workspace, held, INFO),
 	useHost: () => useHost(),
@@ -272,6 +301,11 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useLinkHref: () => useLinkHref(),
 	useLinks: () => useLinks(),
 	useLocate: ({ w, t }) => useLocate({ kind: "thing", workspace: w, thing: t }),
+	useLockedFields: ({ t }) => {
+		const row = useFilePolicy(RadiusAccount.name);
+		// The seed on stand-ins, an unrelated thing when the files set nothing.
+		return useLockedFields(RadiusAccount.name, row === "loading" || row === null ? t : row.seed);
+	},
 	useMachines: ({ w }) => useMachines(w),
 	useMainConversation: ({ session }) => useMainConversation(session),
 	useMakeIn: () => useMakeIn(),
@@ -279,16 +313,19 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useMe: () => useMe(),
 	useMessageText: () => useMessageText(),
 	useMessages: () => useMessages(messages),
+	useModelChoice: () => useModelChoice(null, undefined, undefined),
 	useModelNotice: () => useModelNotice(undefined, undefined),
 	useMove: ({ moved }) => useMove(moved),
 	useMoveRead: ({ moved, w }) => useMoveRead(moved, w),
 	useNames: () => useNames(),
 	useNarrowViewport: () => useNarrowViewport(),
+	useSharedPhoneBar: () => useSharedPhoneBar(),
 	useNearestDefaults: ({ w }) => useNearestDefaults(w),
 	useMarkRead: ({ session }) => useMarkRead(session),
 	useOpenConversation: () => useOpenConversation(),
 	useOpenThing: () => useOpenThing(),
 	useOpensWith: ({ w }) => useOpensWith(w),
+	usePaneConversations: ({ session }) => usePaneConversations(session),
 	usePlaceActs: ({ w }) => usePlaceActs(w),
 	useOverlayCommandScope: () => useOverlayCommandScope(),
 	useCommandScopeMark: () => useCommandScopeMark(),
@@ -305,6 +342,8 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	},
 	usePageView: () => usePageView(),
 	usePeople: ({ w }) => usePeople(w),
+	usePluginInfo: () => usePluginInfo(SHOWN_PLUGINS),
+	usePluginWords: () => usePluginWords(),
 	usePerson: () => {
 		const me = useMe();
 		return usePerson(me?.kind === "person" ? me.person : undefined, NO_READ);
@@ -317,23 +356,37 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	usePicker: ({ w }) => usePicker(w, { purpose: "people" }),
 	usePlaceAt: () => usePlaceAt(),
 	usePopup: () => usePopup(),
+	usePreHold: () => usePreHold(),
 	usePreference: () => usePreference(Flag),
 	usePrivatePreview: ({ w }) => usePrivatePreview(w),
+	// `undefined` until `PublicOrigin` answered, then the function while the origin stays.
+	usePublicHref: () => usePublicHref(),
 	useRegistry: () => useRegistry(PageConnection),
 	useReportedList: () => useReportedList(ASKED, GROUPS, LIMITS),
+	useRequest: ({ request }) => {
+		const state = useRequest(request);
+		// With a question, wait for that question's read. Compare the whole answer, also with nothing selected.
+		return request === undefined || state.view?.request === request ? state : undefined;
+	},
 	useRolePlaces: ({ w }) => useRolePlaces(w, {}),
 	useRoute: () => useRoute(),
 	useScreenId: () => useScreenId(),
 	useSessionAgent: ({ session }) => useSessionAgent(session, []),
+	useSessionFileServerNames: ({ session, w }) => useSessionFileServerNames(session === w ? undefined : session),
 	useSessionModels: ({ w }) => useSessionModels(w, "new"),
+	useSessionPreset: ({ session }) => useSessionPreset(session, onMove),
 	useSelection: ({ w }) => useSelection(Places, { workspace: w }),
 	useSessionSide: () => useSessionSide(),
+	// Outside a session's area: none, the same answer.
+	useSessionTabs: () => useSessionTabs(),
 	useSheet: () => useSheet(),
 	// A new array of the same ids each render: the same answer.
 	useTargetNames: ({ w, t }) => useTargetNames({ workspaces: [w], things: [t] }),
 	useThing: ({ w, t }) => useThing(BellKind, w, t as IdOf<typeof BellKind>, NO_READ),
 	useThingFaces: () => useThingFaces(),
 	useThings: ({ w }) => useThings(w),
+	// Outside an app sharing the row: `null`, the same answer.
+	useTitleRow: () => useTitleRow(),
 	useViewChoices: ({ target }) => useViewChoices(target, "page"),
 	useViewOrder: ({ target }) => useViewOrder(target, { where: "page" }),
 	useWatch: ({ w }) => {
@@ -349,25 +402,31 @@ counts.identity.names = Object.keys(FIXTURES);
  * The inputs the fixtures get, the same objects in every render: the session `s` where given, else `w`, a workspace
  * that is no session (the session hooks then answer their loading state, as on any other page).
  */
-function useInputs(w: WorkspaceId, t: ThingId, s?: string | null): Inputs {
+function useInputs(w: WorkspaceId, t: ThingId, s?: string | null, request?: RequestId): Inputs {
 	return useMemo(
 		() => ({
 			w,
 			t,
 			// An id from the address: a test makes it where it comes in.
 			session: (s ?? w) as SessionId,
+			request,
 			target: { kind: "workspace", workspace: w },
 			moved: { moving: "thing", from: w, thing: t, name: "Bell" },
 			held: [{ workspace: w }],
 		}),
-		[w, t, s],
+		[w, t, s, request],
 	);
 }
 
 /** Every fixture's answer, compared at each commit with the last one's (see the file's head). */
-export function IdentityProbe(props: { readonly w: WorkspaceId; readonly t: ThingId; readonly s: string | null }) {
+export function IdentityProbe(props: {
+	readonly w: WorkspaceId;
+	readonly t: ThingId;
+	readonly s: string | null;
+	readonly request?: RequestId | undefined;
+}) {
 	const [bumps, setBumps] = useState(0);
-	const inputs = useInputs(props.w, props.t, props.s);
+	const inputs = useInputs(props.w, props.t, props.s, props.request);
 	// The fixtures run in a fixed order in every render: each a hook call at the same place.
 	const answers = Object.entries(FIXTURES).map(([name, fixture]) => [name, used(fixture(inputs))] as const);
 	useLayoutEffect(() => {

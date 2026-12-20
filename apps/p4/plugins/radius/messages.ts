@@ -1,4 +1,4 @@
-// Texts for Global → Radius, Home's setup card, machines, tools, remote access and port forwarding.
+// Texts for Global → Radius, machines, This device at Radius, tools, remote access and port forwarding.
 
 import { radiusPlugin } from "./plugin.ts";
 
@@ -6,7 +6,7 @@ import { radiusPlugin } from "./plugin.ts";
 export const messages = radiusPlugin.messages({
 	en: {
 		plugin: "Radius",
-		accountTitle: "Radius",
+		connectionTitle: "Radius connection",
 		radiusMachine: "Radius machine",
 		tickManage: "Manage",
 		tickEdit: "Edit",
@@ -20,28 +20,23 @@ export const messages = radiusPlugin.messages({
 		sessionEnded: "Sign in to Radius again: your session ended.",
 		otherAccount: "The Radius account changed. Sign in again.",
 		apiKey: "Sign in with your browser or a code; an API key can't be used here.",
+		signInEnded: "That sign-in was already used or has ended. Sign in again.",
 		otherGateway: "Radius changed for this Pi. Sign in again.",
 		signOut: "Sign out of Radius",
 		signOutTitle: "Sign this Pi out of Radius?",
 		signOutHint:
 			"Radius models, tools, machines and remote access stop until you sign in again. Model providers with their own sign-in keep working.",
 		signOutConfirm: "Sign out",
-		setupTitle: "Radius",
-		setupConnect: "Connect your Radius account",
-		setupAnywhere: "Link this Pi and open it from anywhere",
-		setupModels: "Use your Radius subscription and model providers",
-		setupMachines: "Reach your machines and backups",
-		notNow: "Not now",
-		laterSignInLine: "Not signed in to Radius.",
-		laterRemoteLine: "Remote access is off.",
-		laterRemoteOpen: "Turn on",
-		signedInLine: (user: string, organization: string) => `Signed in as ${user} (${organization}).`,
 		turnOnRemote: "Turn on remote access",
-		reachableLine: "Remote access is on.",
+		remoteDeviceOpen: "On the other device, open this Pi in Radius and sign in with Radius there.",
+		remoteAddressLabel: "This Pi in Radius",
+		remoteAddressQr: "This Pi in Radius as a QR code",
+		profileLabel: "Radius",
+		profileLinked: "Linked",
+		profileAccount: "Account settings",
 		openSettings: "Open Global → Radius",
 		cancel: "Cancel",
 		userIn: (user: string, organization: string) => `${user} (${organization})`,
-		gateway: "Radius",
 		details: "Details",
 		copied: "Copied",
 		copy: "Copy",
@@ -65,6 +60,8 @@ export const messages = radiusPlugin.messages({
 		modelsSignedIn: "Signed in through Global → Radius",
 		modelsSignedOut: "Global → Radius needs a sign-in",
 		modelsSignIn: "Radius models use this Pi's sign-in: sign in under Global → Radius.",
+		modelsOff: "Radius's models are turned off for this Pi.",
+		accountPolicyApplying: "Device policy for this Pi's Radius account is being applied. Try again in a moment.",
 		/** Radius's models in Pi while pi-ai's Radius provider can't be read. */
 		modelsUnlisted: "Radius's models can't be listed right now.",
 		toolsSwitch: "Add Radius tools to Pi",
@@ -90,7 +87,7 @@ export const messages = radiusPlugin.messages({
 		asking: "Asking Radius for a code…",
 		expires: (when: string) => `The code works once, until ${when}.`,
 		shell: "macOS and Linux",
-		powershell: "Windows (PowerShell)",
+		powershell: "Windows (PowerShell, experimental)",
 		newCode: "New code",
 		machine: "Machine",
 		machineId: "Radius ID",
@@ -105,6 +102,35 @@ export const messages = radiusPlugin.messages({
 		removeConfirm: "Remove",
 		removed: "Removed from Radius.",
 		notListed: "This machine isn't one of yours at Radius now.",
+		isThisDevice: "This machine is this device. It is in Pi as This device.",
+		// This device's own Radius agent (pi-env).
+		thisDevice: "This device",
+		deviceSwitch: "Add this device to Radius",
+		deviceHint:
+			"Installs the Radius agent (pi-env) on this device, so it is one of your machines at Radius and your other Pis reach it. Turning this off removes it from Radius.",
+		deviceSignedOut: "Sign this Pi in to Radius at Global → Radius to add this device to Radius.",
+		deviceStopped: "Not running",
+		deviceByHand: "Installed by hand",
+		deviceVersion: (version: string) => `pi-env ${version}`,
+		deviceOther: (gateway: string) =>
+			`This device's Radius agent is connected to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
+		deviceOtherNamed: (name: string, gateway: string) =>
+			`This device's Radius agent is connected as "${name}" to another Radius account or Radius (${gateway}). Replace it to use this Pi's account.`,
+		deviceReplace: "Replace it with this Pi's account",
+		deviceReplaceTitle: "Replace this device's Radius agent?",
+		deviceReplaceHint:
+			"Pi removes the agent connected to the other account (from Radius too, where it can) and adds this device with this Pi's account. Sessions other Pis have on this device stop.",
+		deviceReplaceConfirm: "Replace",
+		deviceRemoveTitle: "Remove this device from Radius?",
+		deviceRemoveHint:
+			"Its Radius agent was installed by hand. Pi removes this device from Radius and uninstalls the agent. Sessions other Pis have on this device stop.",
+		deviceRemoveConfirm: "Remove",
+		deviceRevoked:
+			"This device was removed at Radius. Its agent, installed by hand, is left as it is. Turn this on to add the device again, or uninstall the agent.",
+		deviceUninstall: "Uninstall the agent from this device",
+		deviceFailed: "Couldn't use this device's Radius agent (pi-env). The details say what went wrong.",
+		deviceChanged: "This device's Radius agent changed meanwhile. Look at it again, then try once more.",
+		ownerOnlyDevice: "Only an owner of this Pi can add this device to Radius or remove it there.",
 		signedInAgain: "This Pi signed in to Radius again meanwhile. Try again.",
 		notAgent: "Only a session's agent working on this machine may connect to it.",
 		staleTarget: "This connection to the machine is no longer valid. Ask for the machine again.",
@@ -122,6 +148,10 @@ export const messages = radiusPlugin.messages({
 		remoteOffline: "Offline, trying again",
 		remoteOpen: "Open in Radius",
 		ownerOnlyRemote: "Only an owner of this Pi can turn remote access on or off.",
+		remoteName: "Name",
+		remoteNameHint: "What Radius calls this Pi. Leave it empty to use this device's name.",
+		remoteNameSave: "Save",
+		ownerOnlyName: "Only an owner of this Pi can change its name at Radius.",
 		remoteFailed: "Radius refused this Pi. The details say what it answered.",
 		remoteNotEnabled:
 			"Radius hasn't turned on remote access for this account yet. Ask your Radius administrator. This Pi keeps trying meanwhile.",
@@ -129,8 +159,6 @@ export const messages = radiusPlugin.messages({
 		remoteRateLimited: "This Pi tried to reach Radius too often. It tries again in a minute.",
 		remoteLost: "This Pi lost its connection to Radius. It tries again.",
 		remoteSignIn: "Radius",
-		remoteSigningIn: "Signing in…",
-		remoteSignInFailed: "Radius couldn't sign you in to this Pi. Reload to try again.",
 		// This device's port forwards, carried on the link.
 		forwardsSignedOut:
 			"This Pi isn't signed in to Radius, so it can't forward ports. An owner signs it in at Settings → Radius.",

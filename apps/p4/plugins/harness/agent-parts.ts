@@ -120,7 +120,11 @@ type Built = {
 	readonly tools: readonly HarnessTool[];
 	readonly hooks: Extension["hooks"];
 	readonly tasks: HarnessPart["tasks"];
-	readonly result: HarnessPart;
+	/**
+	 * Its part's prompt sections. Only these of the part's result: a build kept across a reload of the part's plugin
+	 * (nothing it is built from changed) would keep the whole result, that plugin's old code, for good.
+	 */
+	readonly prompt: HarnessPart["prompt"];
 	/** Whether a tool of it is behind code mode (its namespace groups them): found once, when the tools are built. */
 	readonly codeMode: boolean;
 };
@@ -547,7 +551,12 @@ export class AgentParts {
 		}
 		const { result } = given;
 		const refused = new Map<string, unknown>();
-		given.partTools = this.#named(result.tools ?? NO_TOOLS, { kind: "under", name }, refused);
+		const naming = {
+			kind: "under" as const,
+			name,
+			...(result.ownNamespace === undefined ? {} : { own: result.ownNamespace }),
+		};
+		given.partTools = this.#named(result.tools ?? NO_TOOLS, naming, refused);
 		this.#reports.refused(kind, "tools", refused);
 		const effect = this.#running.get(kind);
 		const fresh = effect?.part !== part || effect.objects !== objects;
@@ -610,17 +619,31 @@ export class AgentParts {
 
 	/**
 	 * What `given`'s extension is built from: `namespace`, its part's checked tools then its kind's (`entry`'s, built
-	 * once per declaration and objects), its hooks.
+	 * once per declaration and objects, unless the part withholds them), its hooks; no namespace once the part withholds
+	 * the kind's tools and gives none in it.
 	 */
 	#built(kind: string, given: Given, entry: KindToolsEntry | undefined, namespace: Extension["namespace"]): Built {
 		const { result, things, partTools } = given;
-		const kindTools = entry === undefined ? NO_TOOLS : this.#kindToolsOf(kind, entry, given.objects);
+		const kindTools =
+			entry === undefined || result.kindTools === "withheld"
+				? NO_TOOLS
+				: this.#kindToolsOf(kind, entry, given.objects);
 		const tools = kindTools.length === 0 ? partTools : [...partTools, ...kindTools];
 		const partHooks = things.length > 0 ? result.hooks : undefined;
 		const hooks = entry?.hooks === undefined ? partHooks : [...(partHooks ?? []), ...entry.hooks];
 		// A tool in a namespace of its own (an MCP server's) needs none of its slot's.
 		const codeMode = tools.some((tool) => tool.direct !== true && tool.namespace === undefined);
-		return { namespace, namespaces: result.namespaces, tools, hooks, tasks: given.tasks, result, codeMode };
+		return {
+			// Every switch off (the kind's own tools withheld, none of the part's left): no line for nothing to call. A
+			// kind with nothing held keeps its line, its own tools there to make one.
+			namespace: result.kindTools === "withheld" && !codeMode ? undefined : namespace,
+			namespaces: result.namespaces,
+			tools,
+			hooks,
+			tasks: given.tasks,
+			prompt: result.prompt,
+			codeMode,
+		};
 	}
 
 	/**
@@ -909,7 +932,7 @@ function namespaceOf(
  * tools as the harness installs them (`installedTool`: behind code mode unless `direct`).
  */
 function extensionOf(kind: string, built: Built, tasks: HarnessPart["tasks"]): Extension {
-	const sections = built.result.prompt;
+	const sections = built.prompt;
 	return {
 		name: kind,
 		...(built.namespace === undefined ? {} : { namespace: built.namespace }),
@@ -932,7 +955,7 @@ function sameBuilt(a: Built, b: Built): boolean {
 		sameList(a.tools, b.tools) &&
 		sameList(a.hooks, b.hooks) &&
 		sameList(a.tasks, b.tasks) &&
-		sameList(a.result.prompt, b.result.prompt)
+		sameList(a.prompt, b.prompt)
 	);
 }
 

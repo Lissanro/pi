@@ -53,7 +53,6 @@ import {
 	PiGroupRowOrder,
 	PiLinkRowOrder,
 	PiPersonRowOrder,
-	PreviewedThingOrder,
 	PrivateLeavingOrder,
 	type ShareBy,
 	type ShareRow,
@@ -68,9 +67,7 @@ import { type AgentsSource, agentsList, type PickerSource, pickerList } from "./
 import {
 	type InheritedSource,
 	type InviteAgentsSource,
-	type InvitePreviewSource,
 	inviteAgents,
-	invitePreview,
 	type PrivatePreviewSource,
 	privateLeaving,
 } from "./previews.ts";
@@ -307,8 +304,8 @@ export function managedRow(r: ListReads, here: Here, thing: ThingId, filter: Thi
 /**
  * Thing `thing` as the caller of `here` may manage it without being let in on it (target §14): available there or
  * hidden there (a Hide holder's), shown by `filter`, of a kind with ticks at all, and with an action on it there: Move
- * (it lives here, not fixed, not kept), Hide (from above: hiding a shown one or showing a hidden one), or Share
- * (as its write accepts it, `sharesThing`).
+ * (it lives here, not fixed, not kept: Delete; moving it needs Share's check too, never on a bare row), Hide (from
+ * above: hiding a shown one or showing a hidden one), or Share (as its write accepts it, `sharesThing`).
  */
 function bareAt(
 	r: ListReads,
@@ -632,7 +629,8 @@ export type KeyedSource =
 	| ({ readonly kind: "locate" } & LocateSource)
 	| ({ readonly kind: "place" } & PlaceSource)
 	| ({ readonly kind: "inherited" } & InheritedSource)
-	| { readonly kind: "roles"; readonly workspace: WorkspaceId; readonly asker: Caller };
+	| { readonly kind: "roles"; readonly workspace: WorkspaceId; readonly asker: Caller }
+	| { readonly kind: "rolePersons"; readonly workspace: WorkspaceId; readonly asker: Caller };
 
 /** A computed list's source as its object names it: which list, where, for whom, filtered how. */
 export type ComputedSource =
@@ -646,7 +644,6 @@ export type ComputedSource =
 	| ({ readonly list: "agents" } & AgentsSource)
 	| ({ readonly list: "linkPeople" } & LinkPeopleSource)
 	| ({ readonly list: "personRoles"; readonly workspace: WorkspaceId } & PersonRolesSource)
-	| ({ readonly list: "invitePreview" } & InvitePreviewSource)
 	| ({ readonly list: "inviteAgents" } & InviteAgentsSource)
 	| ({ readonly list: "privateLeaving" } & PrivatePreviewSource);
 
@@ -729,8 +726,6 @@ export function rowsSpecOf(r: ListReads, source: ComputedSource): RowsSpec<Schem
 			return { ...base, order: LinkPersonOrder, compute: () => linkPeople(r, source), keyed: undefined };
 		case "personRoles":
 			return { ...base, order: PersonRoleRowOrder, compute: () => personRoles(r, source), keyed: undefined };
-		case "invitePreview":
-			return { ...base, order: PreviewedThingOrder, compute: () => invitePreview(r, source), keyed: undefined };
 		case "inviteAgents":
 			return { ...base, order: AgentsThingOrder, compute: () => inviteAgents(r, source), keyed: undefined };
 		case "privateLeaving":

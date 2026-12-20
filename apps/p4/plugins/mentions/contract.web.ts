@@ -32,9 +32,12 @@ import { mentionsPlugin } from "./plugin.ts";
 
 export {
 	carriesMentions,
+	copyMentionParts,
 	type DraggedMentions,
 	dragMentions,
 	droppedMentions,
+	type MentionParts,
+	pastedMentionParts,
 } from "./mention-drag.ts";
 export { useMentionSearch } from "./mention-search.ts";
 export { byRank } from "./rank.ts";
@@ -80,6 +83,7 @@ export type MentionTypePage<R extends JsonValue> = {
 	/**
 	 * The text a sent chip of `subject` (labelled `label`) dragged out carries for targets other than this origin's page
 	 * (a field, a terminal, another app): a file's full path. None: the address a click on it opens, else `@<label>`.
+	 * A copy of a sent chip gives it too; none: `@<label>`.
 	 */
 	readonly dragText?: (subject: R, label: string) => string;
 	/**
@@ -94,10 +98,10 @@ export type MentionTypePage<R extends JsonValue> = {
 	 */
 	readonly scope?: (subject: R, label: string, where: MentionWhere) => MentionScope | undefined;
 	/**
-	 * How the paths the agent writes in answers (a code span, a link's target, a `file://` address) are read as
-	 * mentions of it: rendered once per shown conversation, it reports a `read` (again whenever what it reads with
-	 * changes; `undefined` while it can't read). None: the type takes no path. The first type in plugin order with one
-	 * reads every path.
+	 * How the paths the agent writes in answers (a code span) and a call acts on are read as mentions of it: rendered
+	 * once per shown conversation, it reports a `PathReading` (again whenever what it reads with changes; `undefined`
+	 * while it can't place paths). None: the type takes no path. The first type in plugin order with one reads every
+	 * path.
 	 */
 	readonly pathReader?: ComponentType<PathReaderProps<R>>;
 };
@@ -134,19 +138,44 @@ export type DragFile = {
 	readonly url: (ctx: Ctx<P4Principal>) => Promise<string>;
 };
 
-/** What a type's `PathReader` is rendered with: where the conversation shows, and where it reports its `read`. */
+/** What a type's `PathReader` is rendered with: where the conversation shows, and where it reports its reading. */
 export type PathReaderProps<R extends JsonValue> = {
 	readonly where: MentionWhere;
-	/** Takes the reader's `read`, or `undefined` while it can't read; keeps its identity per reader. */
-	readonly report: (read: PathRead<R> | undefined) => void;
+	/** Takes the reader's reading, or `undefined` while it can't place paths; keeps its identity per reader. */
+	readonly report: (reading: PathReading<R> | undefined) => void;
 };
 
 /**
- * What path `path` names (as an answer wrote it, without a `file://` scheme or a line after it, `:12`, `#L12`: full,
- * from the home folder `~/…`, or relative to where the conversation works): a subject, or `undefined` when it names
- * nothing the reader may open (the words stay as written); it rejects when it can't be asked now (asked again later).
+ * How a type reads the paths an answer wrote (as written, without a `file://` scheme or a line after it, `:12`, `#L12`:
+ * full, from the home folder `~/…`, or relative to where the conversation works). `place`: where a path would be, from
+ * its form alone, asking nothing (a chip draws from it; `undefined`: it can't be one of this type's). `check`: what it
+ * names now, asked when its chip is pressed: the path itself, else what a search below where it was placed finds
+ * ending in it (a bare `install.md` for `docs/install.md`).
  */
-export type PathRead<R extends JsonValue> = (path: string) => Promise<PathSubject<R> | undefined>;
+export type PathReading<R extends JsonValue> = {
+	readonly place: (path: string) => PathSubject<R> | undefined;
+	readonly check: PathRead<R>;
+};
+
+/**
+ * What path `path` names now (`PathCheck`); it rejects when it can't be asked now (asked again at the next press).
+ */
+export type PathRead<R extends JsonValue> = (path: string) => Promise<PathCheck<R>>;
+
+/**
+ * What a press found a path names: one subject (`found`: the path itself, as the reader found it, or the one entry a
+ * search found ending in it), several entries ending in it to choose from (`several`, each `shown` as its path below
+ * where the search looked), or none (`none`: `searched`, where the search looked, `undefined` where nothing was
+ * searched); `partial`: the search was cut short (a very large folder), so it may have missed some.
+ */
+export type PathCheck<R extends JsonValue> =
+	| ({ readonly kind: "found" } & PathSubject<R>)
+	| {
+			readonly kind: "several";
+			readonly found: readonly (PathSubject<R> & { readonly shown: string })[];
+			readonly partial: boolean;
+	  }
+	| { readonly kind: "none"; readonly searched: string | undefined; readonly partial: boolean };
 
 /**
  * What a path names, as its reader found it: the mention's subject, and how its chip is labelled from the words that

@@ -9,8 +9,9 @@
 // chosen in place (a replace: one entry whatever the sections chosen), kept over a reload, the chosen section's link
 // focused again on a desktop; one Back goes to the page under it, Forward opens it again at the last section; a phone's
 // bar has Back and the close button as touch targets of 48 px, a desktop's section heading and close button share one
-// line; its close goes back to the page below it, the focus left on something. On a desktop: Tab to a sign-in's Sign
-// out shows its tooltip; Escape closes its question, returning focus without the tooltip, then closes the modal. A
+// line; its close goes back to the page below it, the focus left on something. On a desktop: Sign in another device,
+// the row above Sign-ins, makes a device link as it opens (on loopback, so it says to open it in another browser on
+// this device, with no QR code), which signs another browser in, whose sign-in then shows in Sign-ins "with Sign-in link"; Tab to a sign-in's Sign out shows its tooltip; Escape closes its question, returning focus without the tooltip, then closes the modal. A
 // narrower window swaps it for the sheet at the same section. The profile: the name typed in place (Escape in its
 // field takes the edit back alone; Enter saves it, the head following), the field bounded, their groups. On page
 // stand-ins (`me-modal-route.stand-ins.test.tsx`): the head, the groups and sections, the start, an old preference's
@@ -21,7 +22,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type PersonId, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
-import { BROWSER_SKIP, DESKTOP, type OpenedPage, PHONE } from "@earendil-works/p4/v1/testing";
+import { BROWSER_SKIP, Browser, DESKTOP, type OpenedPage, PHONE } from "@earendil-works/p4/v1/testing";
 import { at, chromePage, historyMoves, meOver, pathTo, recordHistory } from "./chrome-page.ts";
 
 /** The listed sign-ins: each row's name, whether it is this browser's, its facts, and whether it fits the window. */
@@ -217,17 +218,15 @@ describe("the person's own modal route", { skip: BROWSER_SKIP }, () => {
 					await at(page, meOver(settings, "sign-ins"));
 					await shows(page, "sign-ins");
 					if (width === "phone") {
-						// Review round 2 (B): Back and the close button are touch targets of 48 px.
+						// Back is the single control in the section's bar, with a 48 px touch target.
 						assert.deepEqual(
-							await page.browser.evaluate(
-								`["[data-me-back]", "[data-me-close]"].map((at) => { const box = document.querySelector(at).getBoundingClientRect(); return [box.width, box.height]; })`,
-							),
-							[
-								[48, 48],
-								[48, 48],
-							],
+							await page.browser.evaluate(`(() => {
+								const box = document.querySelector("[data-me-back]").getBoundingClientRect();
+								return [box.width, box.height];
+							})()`),
+							[48, 48],
 						);
-						// A section's bar has Back to the sections, in place; the sections' bar has the close button.
+						assert.ok(await page.browser.evaluate(`document.querySelector("[data-me-close]") === null`));
 						await page.browser.click("[data-me-back]");
 						await at(page, meOver(settings));
 						await shows(page, "");
@@ -278,6 +277,43 @@ describe("the person's own modal route", { skip: BROWSER_SKIP }, () => {
 					await browser.evaluate(`document.querySelector("[data-sign-in-tip]").textContent`),
 					"Sign out of this browser",
 				);
+			},
+			{ viewport: DESKTOP },
+		);
+	});
+
+	it("signs another browser in by a device link it shows, that browser's sign-in then listed live", async () => {
+		await chromePage(
+			"anna",
+			async (page, { pi, A }) => {
+				await page.open(meOver(pathTo([pi, A], "/settings"), "sign-ins"));
+				await shows(page, "sign-ins");
+				await page.browser.wait(`document.querySelectorAll("[data-sign-in]").length === 1`);
+				// Sign in another device, the row above Sign-ins: its link made as it opens.
+				await page.browser.click('[data-me-section="another-device"]');
+				await shows(page, "another-device");
+				await page.browser.wait(visible("[data-device-link] [data-device-link-local]"));
+				const url = await page.browser.evaluate<string>(`document.querySelector("[data-device-link-url]").value`);
+				assert.ok(url.startsWith(`${page.origin}/_pi-roam/sign-in/link/#`), url);
+				assert.equal(
+					await page.browser.evaluate(`document.querySelector("[data-device-link] [data-things-qr]") === null`),
+					true,
+					"on loopback: to open in another browser here, no QR code",
+				);
+				const other = await Browser.start();
+				try {
+					await other.open(url);
+					await other.wait(
+						`location.pathname === "/" && localStorage.getItem(${JSON.stringify(SIGN_IN_STORAGE)}) !== null`,
+					);
+				} finally {
+					await other.close();
+				}
+				await page.browser.click('[data-me-section="sign-ins"]');
+				await shows(page, "sign-ins");
+				await page.browser.wait(`document.querySelectorAll("[data-sign-in]").length === 2`);
+				const rows = await page.browser.evaluate<{ name: string; current: boolean; facts: string[] }[]>(ROWS);
+				assert.match(rows[1]?.facts.at(-1) ?? "", / with Sign-in link$/, JSON.stringify(rows));
 			},
 			{ viewport: DESKTOP },
 		);

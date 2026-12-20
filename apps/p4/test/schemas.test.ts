@@ -1,6 +1,6 @@
 // The published schemas of `pi.json`, `keybindings.json` and `plugin.json` (`scripts/generate-schemas.ts`): the
 // committed files are what the script renders; an editor checking against them flags what the config reader refuses in
-// device policy (the port, a plugins section, a Radius pin) while a Pi's own file with `$schema` passes, flags a keys
+// device policy (the port, the Pi's own plugins keys, a Radius pin), takes its plugins section, while a Pi's own file with `$schema` passes, flags a keys
 // entry the commands plugin skips, and flags in a manifest what the manifest's reader refuses or warns on but for what
 // depends on where the file sits (`PluginManifestFile`), while every shipped plugin's, recipe's and the example's
 // manifest passes.
@@ -35,22 +35,34 @@ describe("the published schemas", () => {
 	});
 
 	it("take a Pi's own pi.json with $schema, and refuse in device policy what the reader refuses there", async () => {
-		const own = compile(await published("p4.schema.json"));
+		const own = compile(await published("pi-roam.schema.json"));
 		assert.ok(
-			own.check({ $schema: "https://pi.dev/schemas/p4.schema.json", port: 9000, plugins: { off: ["pi.ssh"] } }),
+			own.check({ $schema: "https://pi.dev/schemas/pi-roam.schema.json", port: 9000, plugins: { off: ["pi.ssh"] } }),
 		);
-		const admin = compile(await published("p4-admin.schema.json"));
+		const admin = compile(await published("pi-roam-admin.schema.json"));
 		assert.ok(admin.check({ $schema: "x", kinds: { "pi.mcp.server": { allow: [{ url: "https://mcp.acme/" }] } } }));
-		for (const refused of [{ port: 1 }, { plugins: { on: ["x"] } }, { radius: { org: "x" } }]) {
+		const plugins = {
+			ownFolder: false,
+			allowSources: [{ npm: "@acme/*" }],
+			required: ["acme.tools"],
+			deny: ["pi.ssh"],
+		};
+		assert.ok(admin.check({ plugins }), "device policy's plugins section");
+		for (const refused of [
+			{ port: 1 },
+			{ plugins: { on: ["x"] } },
+			{ plugins: { allowSources: ["@acme/*"] } },
+			{ radius: { org: "x" } },
+		]) {
 			assert.equal(admin.check(refused), false, `device policy refuses ${JSON.stringify(refused)}`);
 		}
 	});
 
 	it("flag in a plugin.json what the manifest's reader refuses or warns on, where the file sits aside", async () => {
-		const plugin = compile(await published("p4-plugin.schema.json"));
+		const plugin = compile(await published("pi-roam-plugin.schema.json"));
 		const base = { name: "acme.polls", version: "1.2.0", title: "Polls", description: "Polls and votes." };
 		const samples: readonly Record<string, unknown>[] = [
-			{ ...base, $schema: "https://pi.dev/schemas/p4-plugin.schema.json" },
+			{ ...base, $schema: "https://pi.dev/schemas/pi-roam-plugin.schema.json" },
 			{ ...base, icon: "how_to_vote", requires: ["pi.notes", "acme.votes"], default: "off" },
 			...["Acme", "pi", "mcp", "mcp.tools", "acme..polls", "acme.-polls", "a".repeat(129)].map((name) => ({
 				...base,
@@ -95,9 +107,9 @@ describe("the published schemas", () => {
 	});
 
 	it("take a keybindings.json with $schema, and flag an entry the commands plugin skips", async () => {
-		const keys = compile(await published("p4-keys.schema.json"));
+		const keys = compile(await published("pi-roam-keys.schema.json"));
 		const entry = { add: ["mod+k", { key: "mod+j", args: { session: "s1" } }], remove: ["mod+t"] };
-		assert.ok(keys.check({ $schema: "https://pi.dev/schemas/p4-keys.schema.json", "pi.commands.open": entry }));
+		assert.ok(keys.check({ $schema: "https://pi.dev/schemas/pi-roam-keys.schema.json", "pi.commands.open": entry }));
 		for (const skipped of [
 			{ "a.b": ["mod+k"] },
 			{ "a.b": { add: "mod+k" } },

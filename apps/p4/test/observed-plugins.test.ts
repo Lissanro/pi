@@ -85,7 +85,7 @@ const NOTHING_SWITCHED: SelectionInputs = {
 /** The root's selection: its plugins someone's own. */
 function selectionOf(): PluginSelection {
 	return new PluginSelection(
-		[{ path: root, origin: "yours", required: false, layer: undefined }],
+		[{ path: root, origin: "yours", required: false, layer: undefined, installed: false }],
 		NO_SOURCES_ROOT,
 		"9.9.9",
 	);
@@ -221,6 +221,10 @@ describe("the observed plugins component", () => {
 
 	it("tells the page's first web set's failed builds once, with the build's errors", async () => {
 		await mkdir(join(root, "broken"));
+		await writeFile(
+			join(root, "broken", "plugin.json"),
+			JSON.stringify({ name: "broken", version: "1.0.0", title: "Broken", description: "Its build fails." }),
+		);
 		await writeFile(join(root, "broken", "web.tsx"), "export const broken = ;\n");
 		await plugins.scripts("web", context);
 		const shownFailures = failures.followed.value.map(({ host, failed }) => ({
@@ -282,7 +286,10 @@ describe("judgements", () => {
 				return fail === undefined ? judge.apply(this, args) : Promise.reject(fail);
 			},
 		);
-		await assert.rejects(plugins.scripts("server", context), /p4: the plugins could not be read: out of descriptors/);
+		await assert.rejects(
+			plugins.scripts("server", context),
+			/pi-roam: the plugins could not be read: out of descriptors/,
+		);
 		await pluginFolder("gamma", "server.ts");
 		await plugins.build([], context);
 		assert.deepEqual(
@@ -301,7 +308,7 @@ describe("judgements", () => {
 
 	it("takes nothing after the close: a judgement still held then publishes no rows", async () => {
 		const selection = new HeldSelection(
-			[{ path: root, origin: "yours", required: false, layer: undefined }],
+			[{ path: root, origin: "yours", required: false, layer: undefined, installed: false }],
 			NO_SOURCES_ROOT,
 			"9.9.9",
 		);
@@ -570,7 +577,7 @@ describe("baselines", () => {
 
 	it("records no baseline after the close, also once a held first judgement settles", async () => {
 		const selection = new HeldSelection(
-			[{ path: root, origin: "yours", required: false, layer: undefined }],
+			[{ path: root, origin: "yours", required: false, layer: undefined, installed: false }],
 			NO_SOURCES_ROOT,
 			"9.9.9",
 		);
@@ -609,7 +616,7 @@ describe("baselines", () => {
 
 	it("tells nothing of the page's first set after the close", async () => {
 		const selection = new HeldSelection(
-			[{ path: root, origin: "yours", required: false, layer: undefined }],
+			[{ path: root, origin: "yours", required: false, layer: undefined, installed: false }],
 			NO_SOURCES_ROOT,
 			"9.9.9",
 		);

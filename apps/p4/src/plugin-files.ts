@@ -98,20 +98,39 @@ export async function readPluginFile(
 	);
 }
 
+/** A file's whole text, and the checked real path it was read at when it was read (server-side only). */
+export type PluginTextAt = { readonly text: PluginText; readonly path: string | undefined };
+
+/**
+ * `file`'s whole text within its bound and the path it was read at, from one open descriptor: for a caller showing
+ * both (the docs plugin, a path only under Work), without opening the file a second time for its path.
+ */
+export async function readPluginFileAt(
+	location: PluginLocation,
+	file: PluginFile,
+	context: Context,
+): Promise<PluginTextAt> {
+	const found = await checkedPath(location, file);
+	if (found.kind !== "path") return { text: found, path: undefined };
+	const text = await opened(found.path, context, (handle, stats) => wholeText(handle, stats, boundOf(file), context));
+	return { text, path: text.kind === "text" ? found.path : undefined };
+}
+
 /**
  * One of p4's own package files (`folderLocation` of p4's folder, never a plugin's) whole, as large as its descriptor
  * says when opened: p4 ships it, so no plugin text's bound applies; its reader bounds what it answers instead (the
  * shipped docs read by section, `shipped-docs.ts`). Grown past that size while read: `too_large`.
  */
-export async function readOwnFile(location: PluginLocation, file: PluginFile, context: Context): Promise<PluginText> {
+export async function readOwnFile(location: PluginLocation, file: PluginFile, context: Context): Promise<PluginTextAt> {
 	const found = await checkedPath(location, file);
-	if (found.kind !== "path") return found;
-	return opened(found.path, context, (handle, stats) => wholeText(handle, stats, stats.size, context));
+	if (found.kind !== "path") return { text: found, path: undefined };
+	const text = await opened(found.path, context, (handle, stats) => wholeText(handle, stats, stats.size, context));
+	return { text, path: text.kind === "text" ? found.path : undefined };
 }
 
 /** The topics of the plugin's `docs/`, by name, each with its `statPluginFile` outcome; a bad entry never fails it. */
 export async function listPluginTopics(location: PluginLocation, context: Context): Promise<readonly TopicEntry[]> {
-	const listed = await topicsIn(location);
+	const listed = await topicsIn(location, context);
 	const entries: TopicEntry[] = [];
 	for (const topic of listed.topics) {
 		context.abortSignal?.throwIfAborted();
@@ -124,17 +143,20 @@ export async function listPluginTopics(location: PluginLocation, context: Contex
  * The names of the plugin's `docs/` topics, sorted, without opening any: what a caller showing them a page at a time
  * stats only for its page (`statPluginFile` with `{ kind: "topic", topic }`).
  */
-export async function pluginTopicNames(location: PluginLocation): Promise<readonly string[]> {
-	return (await topicsIn(location)).topics;
+export async function pluginTopicNames(location: PluginLocation, context: Context): Promise<readonly string[]> {
+	return (await topicsIn(location, context)).topics;
 }
 
 /** The plugin's `docs/` (its checked real path) and its topics' names, sorted; none when it has no such folder. */
 async function topicsIn(
 	location: PluginLocation,
+	context: Context,
 ): Promise<{ readonly docs: string; readonly topics: readonly string[] }> {
 	if (location.layout === "file") return NO_TOPICS;
 	const docs = await containedPath(location.dir, join(location.dir, "docs"));
 	if (docs.kind !== "path") return NO_TOPICS;
+	// Checked between the folder's resolve and its listing, as between a file's reads.
+	context.abortSignal?.throwIfAborted();
 	let names: string[];
 	try {
 		// `docs/` that is no directory fails here (`ENOTDIR`): no topics.

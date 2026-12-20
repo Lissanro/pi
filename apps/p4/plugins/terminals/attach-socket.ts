@@ -1,9 +1,10 @@
 // The page's end of a terminal's attach socket (`socket-protocol.ts`), kept connected, a fresh address per attempt.
 // A socket silent for three of the server's pings is replaced: an idle terminal sends nothing else, so a dead
-// connection would look open. Every close but a final one (the program ended, Use withdrawn, the terminal gone) is
-// followed by a new socket; an address refused for good (`forbidden`, `gone`, `invalid`) ends the loop too, while a
-// failure of the link or `unavailable` (the host restarting across an apply or a server restart) is tried again. An
-// abandoned socket's late close changes nothing. Each socket starts over: the server sends a snapshot first, and its
+// connection would look open. Every close but a final one (the program ended, every access to its machine withdrawn,
+// the terminal gone) is followed by a new socket, a change of the person's access too (`CLOSE_ACCESS`); an address
+// refused for good (`forbidden`, `gone`, `invalid`) ends the loop too, while a failure of the link or `unavailable`
+// (the host restarting across an apply or a server restart) is tried again. An abandoned socket's late close changes
+// nothing. Each socket starts over: the server sends a snapshot first, and its
 // acknowledged byte counts are its own.
 
 import {
@@ -44,12 +45,15 @@ export type AttachEvents = {
 /** A socket silent this long missed three of the server's pings: it is replaced. */
 const SILENCE_MS = 3 * PING_MS;
 
-/** The closes after which no socket is opened again: the program ended, the person's Use withdrawn, the terminal gone. */
+/**
+ * The closes after which no socket is opened again: the program ended, the person's every access to its machine
+ * withdrawn, the terminal gone.
+ */
 const FINAL_CLOSES: ReadonlySet<number> = new Set([CLOSE_ENDED, CLOSE_FORBIDDEN, CLOSE_GONE]);
 
 /**
- * The refusals of an address that no new attempt changes: Use withheld, the terminal gone, no sign-in. The host
- * restarting (an apply, a server restart) refuses `unavailable`: tried again, as a failure of the link.
+ * The refusals of an address that no new attempt changes: every access withheld, the terminal gone, no sign-in. The
+ * host restarting (an apply, a server restart) refuses `unavailable`: tried again, as a failure of the link.
  */
 const FINAL_REFUSALS: ReadonlySet<ChordErrorCode> = new Set(["forbidden", "gone", "invalid"]);
 
@@ -110,11 +114,6 @@ export class AttachSocket {
 		if (this.open) this.#socket!.send(bytes as Uint8Array<ArrayBuffer>);
 	}
 
-	/** Sends a message to the server. */
-	message(message: ViewerMessage): void {
-		if (this.open) this.#socket!.send(JSON.stringify(message));
-	}
-
 	/** `bytes` the socket delivered are drawn or dropped: acknowledged at `ACK_BATCH`, else after `ACK_DELAY_MS`. */
 	acknowledge(bytes: number): void {
 		this.#unacked += bytes;
@@ -126,7 +125,8 @@ export class AttachSocket {
 		clearTimeout(this.#ackTimer);
 		this.#ackTimer = undefined;
 		if (this.#unacked === 0) return;
-		this.message({ type: "ack", bytes: this.#unacked });
+		const ack: ViewerMessage = { type: "ack", bytes: this.#unacked };
+		if (this.open) this.#socket!.send(JSON.stringify(ack));
 		this.#unacked = 0;
 	}
 

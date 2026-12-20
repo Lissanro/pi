@@ -18,6 +18,7 @@ import {
 	ControlPlugins,
 	FailingOrder,
 	type InstallAnswer,
+	PageErrorOrder,
 	type PluginDetails,
 	type PluginEntry,
 	PluginEntryOrder,
@@ -70,6 +71,7 @@ export type SourceCall = { readonly method: string; readonly args: unknown };
 /** What the case answers each source method with. */
 export type SourceAnswers = {
 	lookUp: (args: { readonly source: string }) => Promise<SourcePreview>;
+	cancel: (args: { readonly ticket: string }) => Promise<Record<string, never>>;
 	install: (args: { readonly ticket: string; readonly turnOn: readonly string[] }) => Promise<InstallAnswer>;
 	removeSource: () => Promise<SourcesChanged>;
 	update: () => Promise<SourcesChanged>;
@@ -120,12 +122,14 @@ export function sourcesStandIn() {
 	const sources = standInRows("sources", SourceRowOrder, []);
 	const problems = standInRows("problems", ProblemOrder, []);
 	const failing = standInRows("failing", FailingOrder, []);
+	const pageErrors = standInRows("page-errors", PageErrorOrder, []);
 	const updates = standInValue<UpdatesState>(NEVER_CHECKED);
 	const calls: SourceCall[] = [];
 	// Each plugin's CHANGELOG by its folder (none where the case sets none).
 	const changelogs = new Map<string, PluginText>();
 	const answers: SourceAnswers = {
 		lookUp: async () => ({ kind: "refused", why: "no answer set" }),
+		cancel: async () => ({}),
 		install: async () => ({ kind: "refused", why: "no answer set" }),
 		removeSource: async () => NOTHING_CHANGED,
 		update: async () => NOTHING_CHANGED,
@@ -148,6 +152,7 @@ export function sourcesStandIn() {
 					plugins: plugins.list(self, "plugins").value,
 					problems: problems.list(self, "problems").value,
 					failing: failing.list(self, "failing").value,
+					pageErrors: pageErrors.list(self, "page-errors").value,
 					marks: constant(NO_MARKS),
 					lastApply: constant(null),
 					supervised: constant(false),
@@ -156,13 +161,17 @@ export function sourcesStandIn() {
 					updates: updates.watch(self),
 					apply: async () => ({ seq: 1 }),
 					restart: async () => ({}),
-					switch: async () => ({ kind: "delivered", switched: [], sources: [], record: null }),
+					switch: async () => ({ kind: "delivered", switched: [], sources: [], record: null, states: [] }),
+					toApply: constant(0),
+					recheck: async () => ({ kind: "applied", seq: 1 }),
+					changes: async () => [],
 					more: async () => null,
 					details: async () => NO_DETAILS,
 					file: async ({ plugin, file }) =>
 						file.kind === "changelog" ? (changelogs.get(plugin) ?? { kind: "none" }) : { kind: "none" },
 					topics: async () => ({ topics: [], more: false }),
 					lookUp: recorded("lookUp", (args) => answers.lookUp(args)),
+					cancel: recorded("cancel", (args: { readonly ticket: string }) => answers.cancel(args)),
 					install: recorded("install", (args) => answers.install(args)),
 					removeSource: recorded("removeSource", () => answers.removeSource()),
 					update: recorded("update", () => answers.update()),
@@ -183,7 +192,7 @@ export function sourcesStandIn() {
 		calls,
 		answers,
 		changelogs,
-		serve: [plugins, sources, problems, failing, served],
+		serve: [plugins, sources, problems, failing, pageErrors, served],
 	};
 }
 

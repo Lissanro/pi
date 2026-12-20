@@ -83,6 +83,12 @@ export const messages = providersPlugin.messages({
 		// The command menu's model commands (`model-commands.tsx`).
 		changeModel: "Change model…",
 		thinkingLevelCommand: "Thinking level…",
+		/** What else Cmd+K finds Thinking level… by. */
+		modelThinkingLevel: "Change model thinking",
+		/** Thinking levels' page without a model to change the level of. */
+		noModelChosen: "No model chosen yet.",
+		/** Thinking levels' page over a model that doesn't reason. */
+		noThinkingLevels: "This model has no thinking levels.",
 		thinking: "Thinking",
 		pickedModel: (name: string, provider: string) => `Model: ${name} (${provider})`,
 		pickedLevel: (level: string) => `Thinking level: ${level}`,
@@ -142,7 +148,8 @@ export const messages = providersPlugin.messages({
 		checkModelId: (model: string) => `The model's id must be ${model}.`,
 		keptField: (file: string) => `Set in this Pi's ${file}: edit the file to change it.`,
 		keyInFile: (file: string) => `Its key is set in ${file}: no sign-in here.`,
-		keptPending: "Its entry in models.json isn't in force now: see `p4 config check`.",
+		keeperWaiting: "Its provider can't be loaded now: kept as it was.",
+		keptPending: "Its entry in models.json isn't in force now: see `pi-roam config check`.",
 		configNoLongerFits: "Its configuration no longer fits: edit it as JSON.",
 		// A provider's configuration in its Settings (`config-sheets.tsx`).
 		address: "Address",
@@ -165,6 +172,23 @@ export const messages = providersPlugin.messages({
 		notJson: (problem: string) => `Not JSON: ${problem}`,
 		jsonNotObject: "Not a provider entry: an object of its fields.",
 		save: "Save",
+		key: "Key",
+		keyStored: "Signed in",
+		keyNone: "None: sign in",
+		keyFromFile: (how: string) => `${how} (models.json)`,
+		keyValue: "Key value",
+		keyValueHint:
+			'"$NAME" reads a variable of the login shell, "!command" runs a command on the server, per request. A key typed as it is goes through Sign in.',
+		headerValues: "Header values",
+		resetReasoning: "Reset reasoning",
+		apiInherited: "The endpoint's",
+		fieldImages: "Takes images",
+		pricesHint: "Prices per million tokens; empty: none.",
+		priceInput: "Input",
+		priceOutput: "Output",
+		priceCacheRead: "Cache reads",
+		priceCacheWrite: "Cache writes",
+		checkNumbers: "A context window and a max output are whole numbers above 0, a price a number of 0 or more.",
 		anyKeyHint: "A local server takes any key.",
 		addModel: "Add model",
 		addedHere: "Added here: not in the provider's catalog.",

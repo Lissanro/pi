@@ -6,9 +6,9 @@ import assert from "node:assert/strict";
 import { writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { join } from "node:path";
 import { type Context, checkValue, until } from "@earendil-works/p4/v1";
 import { type Browser, DESKTOP, within } from "@earendil-works/p4/v1/testing";
+import { pluginFile } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { PageMessage, type Values } from "../spec/schemas.ts";
 import { CHANNEL } from "../spec/wire.ts";
@@ -29,10 +29,11 @@ export const AREAS: Values = {
  * The shell's stand-in: frames `?src=` and records in `__got` each message its frame posts (`from`: `frame` through
  * the frame's window, `gone` through no window, `port` on a `hello`'s port) and each `hello` it sends (`from`:
  * `shell`); answers the page's `hello` with its own while `__autoHello` is set. `__post(message, origin)` posts in the
- * envelope, `__hello(linkBase)` the shell's `hello` with the next number's values, the capability `route` and a port of
+ * envelope, `__hello(linkBase, areas)` the shell's `hello` with its initial layout, the capability `route` and a port of
  * its own; `__next()` takes the next number.
  */
-const SHELL = `<!doctype html><body style="margin:0"><iframe style="border:0;width:1280px;height:900px"></iframe><script>
+function shell(width: number): string {
+	return `<!doctype html><body style="margin:0"><iframe style="border:0;width:${width}px;height:900px"></iframe><script>
 const frame = document.querySelector("iframe");
 frame.src = new URL(location.href).searchParams.get("src");
 const target = new URL(frame.src).origin;
@@ -46,8 +47,8 @@ const record = (from, origin, data) => {
 	if (window.__autoHello && from === "frame" && data?.message?.kind === "hello") __hello();
 };
 window.__post = (message, origin = target, ports = []) => frame.contentWindow.postMessage({ channel: "pi-host", message }, origin, ports);
-window.__hello = (linkBase) => {
-	const values = { ...${JSON.stringify(AREAS)}, ...(linkBase === undefined ? {} : { linkBase }) };
+window.__hello = (linkBase, areas = ${JSON.stringify(AREAS)}) => {
+	const values = { ...areas, ...(linkBase === undefined ? {} : { linkBase }) };
 	const message = { kind: "hello", version: 1, sequence: ++sequence, values, capabilities: ["route"] };
 	const channel = new MessageChannel();
 	channel.port1.onmessage = (event) => {
@@ -62,6 +63,7 @@ addEventListener("message", (event) => {
 	if (from !== "other") record(from, event.origin, event.data);
 });
 </script></body>`;
+}
 
 /** A frame beside the Pi's, on the shell's origin, which posts a `hello` numbered 99 to the Pi's frame. */
 const SIBLING = `<script>parent.frames[0].postMessage({ channel: "pi-host", message: { kind: "hello", version: 1, sequence: 99, values: ${JSON.stringify(AREAS)}, capabilities: [] } }, "*");</script>`;
@@ -88,17 +90,18 @@ export class ShellPage {
 	 * Serves the shell's stand-in and lets its origin frame the Pi's pages, as the relay's verified framer does in
 	 * Radius, and the Pi's own origin too, for a parent of the page's own origin (as an artifact preview would be).
 	 */
-	static async start(pi: TestPi, context: Context): Promise<ShellPage> {
+	static async start(pi: TestPi, context: Context, width = DESKTOP.width): Promise<ShellPage> {
+		const page = shell(width);
 		const server = createServer((request, response) => {
 			response.setHeader("Content-Type", "text/html");
-			response.end(request.url?.startsWith("/sibling") === true ? SIBLING : SHELL);
+			response.end(request.url?.startsWith("/sibling") === true ? SIBLING : page);
 		});
 		await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
 		const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 		try {
 			const t = pi.server;
 			await writeFile(
-				join(t.userRoot, "framer.server.ts"),
+				await pluginFile(t.userRoot, "framer", "server.ts"),
 				`import { contribute, defineFacet } from "@earendil-works/p4/v1";
 import { Http } from "@earendil-works/p4/v1/server";
 export default defineFacet((host) => contribute(host, "framer.http", (self) => self.contribute(Http, { framers: ${JSON.stringify([origin, pi.origin])}, csp: { "frame-src": ["'self'"] } })));

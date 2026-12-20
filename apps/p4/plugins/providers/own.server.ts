@@ -69,8 +69,8 @@ export const Route = obj({
 export type Route = Static<typeof Route>;
 
 /**
- * Where a model provider's key comes from when no file declares one: Secrets (`secret`, a sign-in or the login
- * import's copy), an owner's `"$NAME"` or `"!command"` key value (`config-value`), or nowhere (`none`).
+ * Where a model provider's key comes from when no models.json entry declares one: Secrets (`secret`, a sign-in), an
+ * owner's `"$NAME"` or `"!command"` key value (`config-value`), or nowhere (`none`).
  */
 export const KeyFrom = oneOf("secret", "config-value", "none");
 
@@ -125,6 +125,8 @@ export const ModelProviderRow = obj({
 	keyFrom: KeyFrom,
 	keyVariables: arr(str()),
 	keyCommand: bool(),
+	/** The digest of an owner's key value's text (`""`: none), what its own catalog is bound to; never the text. */
+	keyDigest: str(),
 	/** The route its stored credential was signed in for (absent: the default route). */
 	signedFor: opt(Route),
 });
@@ -180,15 +182,17 @@ export const LoginPlace = union([
 export type LoginPlace = Static<typeof LoginPlace>;
 
 /**
- * Every built-in model provider, keyed by thing id: its Secrets token, model ids, and its request auth, refreshed here
+ * Every model provider of this plugin's kinds (a built-in kind's, a compatible endpoint), keyed by thing id: its Secrets token, model ids, and its request auth, refreshed here
  * and only here. Server code of this plugin only: it checks no caller (the things layer admits them).
  */
 export const ModelProviderStore = providersPlugin.local("model-providers", {
 	// 14: no logins following a variable: no `notFollowed`, `following`, `keyChanged` or `setNotFollowed`, no row
 	// `source`. 15: kept providers, `createKept` and `settleKept`. 16: `authorize` only without a configuration,
 	// `catalogAuth` with its key source, `saveCatalog` bound to it. 17: a carried login's route (`logins`, `placeOf`,
-	// `LoginPlace.signInAgain`'s revision).
-	version: 17,
+	// `LoginPlace.signInAgain`'s revision). 18: `request`'s `modelRevision`, checked in its turn. 19: `request` bound
+	// to its model's revision alone, resolving from the configuration now. 20: a row's `keyDigest`; a catalog bound to
+	// its key's identity, kept across a restart while that is the key.
+	version: 20,
 	params: {},
 	members: {
 		/**
@@ -321,13 +325,14 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 			obj({ auth: RequestAuth, keySource: str(), destination: opt(str()) }),
 		),
 		/**
-		 * One request's auth for model `model` of model provider `provider` at configuration revision `revision`: its key
-		 * (a stored credential, an owner's key value resolved now), its configured headers (the provider's, then the
-		 * model's) and `Authorization` when `authHeader`. Refused `pi.providers.stale` when the configuration is at
-		 * another revision before or after the key was resolved; resolved once more when only the key changed meanwhile
-		 * (then `pi.providers.key-switched`). One request at a time per provider, everything it waits on within one budget.
+		 * One request's auth for model `model` of model provider `provider`, bound to its definition's revision
+		 * `modelRevision`: its key (a stored credential, an owner's or a file's key value resolved now), its configured
+		 * headers (the provider's, then the model's) and `Authorization` when `authHeader`, from the configuration now.
+		 * Refused `pi.providers.stale` when the model's definition is at another revision when its turn comes; resolved
+		 * once more when the configuration or the key moved during the resolution (a wait ending at once), then
+		 * `pi.providers.key-switched`. One request at a time per provider, everything it waits on within one budget.
 		 */
-		request: method(obj({ provider: ProviderId, model: ModelId, revision: ConfigRevision }), RequestAuth),
+		request: method(obj({ provider: ProviderId, model: ModelId, modelRevision: str({ max: 64 }) }), RequestAuth),
 		/**
 		 * Saves model provider `provider`'s own catalog while its key source is still `token` (`catalogAuth`'s
 		 * `keySource`); answers whether it did.
@@ -357,7 +362,7 @@ export const ModelProviderStore = providersPlugin.local("model-providers", {
 
 /**
  * The login shell's variables the model providers' keys and headers read, as last read (`provider-variables.ts`):
- * those of owners' key and header values. `read` answers `names`' values now (`values`,
+ * those of owners' key and header values and of the models.json entries in force. `read` answers `names`' values now (`values`,
  * memory only), the ones unset or empty (`missing`) and the ones whose changes can't be read now (`stopped`), waiting
  * while one was not read yet since it was named, until the caller's context ends. Server code of this plugin only.
  */

@@ -16,7 +16,12 @@ import {
 	TellingLink,
 } from "@earendil-works/chord";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { createPluginRuntime, type PluginScript } from "@earendil-works/chord/plugins/runtime";
+import {
+	CodeCache,
+	createPluginRuntime,
+	type PluginRuntime,
+	type PluginScript,
+} from "@earendil-works/chord/plugins/runtime";
 import { crossed, crossedReport, processLock } from "@earendil-works/chord/workers/child";
 import * as v1 from "@earendil-works/p4/v1";
 import { reportError, Session } from "@earendil-works/p4/v1";
@@ -51,7 +56,8 @@ if (import.meta.main && process.send !== undefined) runWorker();
 function runWorker(): void {
 	// A forked process is an IPC port. Made first: it queues what the server sends before the host listens.
 	const ipc = ipcLink(process as unknown as IpcPort);
-	const runtime = createPluginRuntime();
+	// Made at the start, which names the code cache's folder.
+	let runtime: PluginRuntime | undefined;
 	let started: WorkerRuntime | undefined;
 	let stopping = false;
 	/** The plugins excluded on purpose, as the runner last told (with the start, then whenever they change). */
@@ -67,7 +73,11 @@ function runWorker(): void {
 		if (stopping) return false;
 		stopping = true;
 		setTimeout(() => {
-			reportError("p4 worker", new Error(`its close did not finish within ${FORCED_EXIT_MS / 1000} s`), context);
+			reportError(
+				"pi-roam worker",
+				new Error(`its close did not finish within ${FORCED_EXIT_MS / 1000} s`),
+				context,
+			);
 			process.exit(1);
 		}, FORCED_EXIT_MS).unref();
 		return true;
@@ -82,7 +92,7 @@ function runWorker(): void {
 				failed.push(error);
 			}
 		}
-		if (failed.length > 0) reportError("p4 worker: its close failed", failed, context);
+		if (failed.length > 0) reportError("pi-roam worker: its close failed", failed, context);
 		process.exit(failed.length === 0 ? 0 : 1);
 	};
 	/** Stops the worker (`shutdown`, its link's close, a signal). */
@@ -105,13 +115,15 @@ function runWorker(): void {
 		// and names the lock when it never said `locked`.
 		await processLock(message.lock, context);
 		void sent({ kind: "locked" });
+		const plugins = createPluginRuntime({ codeCache: new CodeCache(message.codeCache) });
+		runtime = plugins;
 		started = await open(
 			message,
 			parent,
 			() => void leave(),
 			() => excluded,
 		);
-		const report = await runtime.load(
+		const report = await plugins.load(
 			started.host,
 			{
 				kind: "worker",
@@ -123,7 +135,7 @@ function runWorker(): void {
 		);
 		// Node writes its compile cache only at exit otherwise: the next workers start from this one's, warm.
 		flushCompileCache();
-		const runs = runtime.runs(started.host);
+		const runs = plugins.runs(started.host);
 		// The load as a reload report, as Chord's workers send it: every plugin that loaded is added. The runner reads its
 		// failures; the rest keeps `ready` in Chord's shape, so a runner that knows Chord's reads it as it is.
 		const loaded = {
@@ -135,7 +147,7 @@ function runWorker(): void {
 	};
 	// The runner sends a reload only once the previous one was answered, and the plugin runtime queues a host's reloads.
 	const reload = async (scripts: readonly PluginScript[]): Promise<void> => {
-		if (started === undefined) return;
+		if (started === undefined || runtime === undefined) return;
 		// An ending worker takes no reload: it says so at once (its session's next worker runs the new code).
 		if (stopping || started.ending) {
 			void sent({ kind: "ending" });
@@ -189,7 +201,7 @@ async function open(
 		store,
 		heartbeat: { close: SERVER_SILENCE_MS },
 		onError: (error) => {
-			if (!aboutExcluded(error, excluded())) reportError(`p4 worker ${message.session}`, error, context);
+			if (!aboutExcluded(error, excluded())) reportError(`pi-roam worker ${message.session}`, error, context);
 		},
 	});
 	host.connect(parent, { principal: SERVER, trusted: true }, context);
@@ -243,7 +255,7 @@ export function workerEnding(session: SessionId, close: () => void): Pick<Worker
 			void Promise.allSettled(runs).then((settled) => {
 				for (const each of settled) {
 					if (each.status === "rejected")
-						reportError(`p4 worker ${session}: its end failed`, each.reason, context);
+						reportError(`pi-roam worker ${session}: its end failed`, each.reason, context);
 				}
 				close();
 			});
@@ -261,7 +273,7 @@ export function workerEnding(session: SessionId, close: () => void): Pick<Worker
 
 /** An error nothing handles: printed (the server's log gets it), and the worker exits 1. */
 function fatal(error: unknown): void {
-	reportError("p4 worker: fatal", error, context);
+	reportError("pi-roam worker: fatal", error, context);
 	process.exit(1);
 }
 

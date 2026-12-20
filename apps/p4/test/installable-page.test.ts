@@ -48,10 +48,12 @@ describe("the installable app in a browser", { skip: BROWSER_SKIP }, () => {
 			readonly errors: readonly { readonly message: string }[];
 			readonly data?: string;
 		};
-		assert.equal(manifest.url, `${page.origin}/manifest.webmanifest`);
+		// The head test pins the cache version. Chromium must load the full URL the page links, query included.
+		assert.equal(new URL(manifest.url).pathname, "/manifest.webmanifest");
+		assert.equal(manifest.url, await page.browser.evaluate(`document.querySelector('link[rel="manifest"]').href`));
 		assert.deepEqual(manifest.errors, []);
 		const data = JSON.parse(manifest.data ?? "{}") as { name: string; icons: { src: string; sizes: string }[] };
-		assert.equal(data.name, "Pi");
+		assert.equal(data.name, "Pi Roam");
 		const { installabilityErrors } = (await page.browser.call("Page.getInstallabilityErrors")) as {
 			readonly installabilityErrors: readonly { readonly errorId: string }[];
 		};
@@ -97,10 +99,10 @@ describe("the installable app in a browser", { skip: BROWSER_SKIP }, () => {
 		await page.browser.wait(`document.querySelector("[data-connection]")?.dataset.connection === "waiting"`);
 		assert.equal(
 			await page.browser.evaluate(
-				`document.querySelector("[data-connection]").checkVisibility({ visibilityProperty: true, opacityProperty: true })`,
+				`document.querySelector("[data-connection] svg").checkVisibility({ visibilityProperty: true, opacityProperty: true })`,
 			),
 			true,
-			"the connection chip says offline",
+			"the offline icon is visible",
 		);
 		assert.notEqual(
 			await page.browser.evaluate<string>(

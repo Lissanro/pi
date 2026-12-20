@@ -12,7 +12,7 @@ import { allow, constant, BACKGROUND_CONTEXT as context, ordered, type Static, s
 import { type MachineId, MachineRow, Machines, MachineV1 } from "@earendil-works/p4/v1/environments";
 import { DESKTOP, ids } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, type StandIn, standInRows } from "@earendil-works/p4/v1/testing/page";
-import { waitFor } from "@testing-library/dom";
+import { waitFor, within } from "@testing-library/dom";
 import { codingStandIns, DEPLOY_FIX, P3, PI, sessionModels } from "../../../test/coding-stand-ins.tsx";
 import { type ConversationStandIn, conversationStandIn } from "../../../test/conversation-stand-in.ts";
 import { pathTo } from "../../../test/page-tools.ts";
@@ -28,7 +28,7 @@ const BOX: Static<typeof MachineRow> = {
 	machine: box,
 	name: "Build box",
 	sortName: "build box",
-	usable: true,
+	access: "use",
 	agentsWork: true,
 	status: "ready",
 };
@@ -125,10 +125,26 @@ describe("the forward tools' cards on stand-ins (desktop)", () => {
 		const line = await present(`[data-ports-card-forward="${WEB.forward}"]`);
 		assert.match(line.textContent ?? "", /^Web/, "its name");
 		assert.equal(
-			line.querySelector("[data-ports-card-open]")?.getAttribute("href"),
+			line.querySelector("[data-ports-card-open]")?.getAttribute("data-ports-card-open"),
 			WEB.url,
 			"Open goes to its address",
 		);
+		const card = within(line);
+		assert.ok(card.getByRole("button", { name: "Open in new tab" }).hasAttribute("data-ports-card-open"));
+		const copy = card.getByRole("button", { name: "Copy link" });
+		const copyPublic = card.getByRole("button", { name: "Copy public link" });
+		assert.equal(copyPublic.textContent, "Copy public link", "visible without hover");
+		// Stand-ins have no CSS. Elanor reads this duration when it schedules the checkmark's reset.
+		for (const button of [copy, copyPublic]) button.style.setProperty("--semantic-duration-confirmation", "0ms");
+		await page.user.click(copy);
+		assert.equal(await navigator.clipboard.readText(), WEB.url);
+		await page.user.click(copyPublic);
+		assert.equal(await navigator.clipboard.readText(), WEB.publicUrl);
+		forwards.set([{ ...WEB, public: false, publicUrl: null }]);
+		await waitFor(() => assert.ok(card.queryByRole("button", { name: "Copy public link" }) === null));
+		assert.ok(card.getByRole("button", { name: "Copy link" }) === copy, "ordinary copy still available");
+		forwards.set([{ ...WEB, public: false, publicUrl: null, url: null }]);
+		await waitFor(() => assert.equal(card.queryAllByRole("button").length, 0, "nothing to open or copy yet"));
 		forwards.set([]);
 		const closed = await present('[data-ports-card="5173"] [data-ports-card-closed]');
 		assert.ok(document.querySelector(`[data-ports-card-forward="${WEB.forward}"]`) === null, "the forward gone");

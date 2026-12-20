@@ -62,7 +62,7 @@ describe("a project's machine", { skip: BROWSER_SKIP }, () => {
 						kind: SessionWorkspace.name,
 						workspace: w.pi,
 						name: "Build",
-						input: { location },
+						input: { location: { kind: "folder", location } },
 						by: { kind: "person", person: w.page.as.person },
 					},
 					ctx,
@@ -131,6 +131,9 @@ describe("a project's folder", { skip: BROWSER_SKIP }, () => {
 					await browser.click("[data-coding-new-more]");
 					await browser.click("[data-coding-new-entry='pi.coding.project']");
 					await browser.wait(`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === "Choose"`);
+					await w.page.browser.wait(
+						`document.querySelector('[data-things-private-choice][role="checkbox"]') !== null`,
+					);
 					await pick();
 					await browser.wait(
 						`document.querySelector(${JSON.stringify(FOLDER)})?.textContent === ${JSON.stringify(shown)}`,

@@ -5,8 +5,7 @@
 // it is, that changes made elsewhere are not kept, and Cancel, and a cancelled one says so above the steps; a stuck one
 // says the Pi stays held, with no steps; a folder picked while the last look is out looks too; the old Pi's recovery
 // key's field is hidden until Show, Restore sends the key when typed (trimmed) and none when the field is empty, and
-// leaving the step forgets it. The browser twin
-// (`restore-card.test.ts`) shows the card on a fresh Pi's home, at both widths.
+// leaving the step forgets it.
 
 import assert from "node:assert/strict";
 import { it, type TestContext } from "node:test";
@@ -74,6 +73,8 @@ const SIGNED_IN = standIn(RadiusAccount, ({ answer }) => ({
 	tools: () => constant(false),
 	remote: () => constant(false),
 	remoteStatus: () => constant({ status: "off" }),
+	remoteName: () => constant({ chosen: null, device: "studio" }),
+	device: () => constant({ kind: "off" }),
 	signIn: (args, ctx) => answer("signIn", args, ctx),
 	signOut: (args, ctx) => answer("signOut", args, ctx),
 	setSync: (args, ctx) => answer("setSync", args, ctx),
@@ -82,6 +83,9 @@ const SIGNED_IN = standIn(RadiusAccount, ({ answer }) => ({
 	setModels: (args, ctx) => answer("setModels", args, ctx),
 	setTools: (args, ctx) => answer("setTools", args, ctx),
 	setRemote: (args, ctx) => answer("setRemote", args, ctx),
+	setRemoteName: (args, ctx) => answer("setRemoteName", args, ctx),
+	setDevice: (args, ctx) => answer("setDevice", args, ctx),
+	replaceDevice: (args, ctx) => answer("replaceDevice", args, ctx),
 }));
 
 /** An hour, in milliseconds. */
@@ -90,13 +94,8 @@ const HOUR = 3_600_000;
 /** The time as the card shows it for a day before yesterday, in the test's language. */
 const shown = (at: number) => formatTime(at, { dateStyle: "medium", timeStyle: "short" });
 
-/** The card's backup buttons once the owner chose Radius, with `backups` there. */
-async function choices(t: TestContext, backups: readonly PiBackup[]) {
-	return (await choicesOn(t, backups, [])).buttons;
-}
-
-/** The card's page and its backup buttons once the owner chose Radius, with `backups` there; each restore's arguments in `restores`. */
-async function choicesOn(t: TestContext, backups: readonly PiBackup[], restores: unknown[]) {
+/** The page and its backup buttons once the owner chose Radius; each restore's arguments in `restores`. */
+async function choices(t: TestContext, backups: readonly PiBackup[], restores: unknown[] = []) {
 	const page = await pageStandIns(
 		{
 			as: { person: ids.person("anna"), name: "Anna", owner: true },
@@ -145,7 +144,7 @@ async function choicesOn(t: TestContext, backups: readonly PiBackup[], restores:
 }
 
 it("tells two backups under one machine's name apart by when each last backed up, in the order listed", async (t) => {
-	const buttons = await choices(t, [
+	const { page, buttons } = await choices(t, [
 		{ device: LATER, name: "laptop", backedUpAt: NEWER, sessions: 23 },
 		{ device: EARLIER, name: "laptop", backedUpAt: OLDER, sessions: 1 },
 	]);
@@ -153,9 +152,11 @@ it("tells two backups under one machine's name apart by when each last backed up
 		buttons.map((button) => button.getAttribute("data-backup-restore-device")),
 		[LATER, EARLIER],
 	);
-	assert.deepEqual(
-		buttons.map((button) => button.textContent),
-		[`laptop · last backed up ${shown(NEWER)} · 23 sessions`, `laptop · last backed up ${shown(OLDER)} · 1 session`],
+	assert.ok(
+		page.screen.getByRole("button", { name: `laptop Last backed up ${shown(NEWER)} · 23 sessions` }) === buttons[0],
+	);
+	assert.ok(
+		page.screen.getByRole("button", { name: `laptop Last backed up ${shown(OLDER)} · 1 session` }) === buttons[1],
 	);
 });
 
@@ -163,24 +164,21 @@ it("says today or yesterday with the time of day for a backup of those days", as
 	const midnight = new Date(new Date().getFullYear(), new Date().getMonth(), new Date().getDate()).getTime();
 	// Noon of today and of yesterday, by the reader's calendar.
 	const [today, yesterday] = [midnight + 12 * HOUR, midnight - 12 * HOUR].map((at) => ids.epochMs(at));
-	const buttons = await choices(t, [
+	const { page } = await choices(t, [
 		{ device: LATER, name: "laptop", backedUpAt: today, sessions: 2 },
 		{ device: EARLIER, name: "laptop", backedUpAt: yesterday, sessions: 2 },
 	]);
 	const clock = (at: number) => formatTime(at, { timeStyle: "short" });
-	assert.deepEqual(
-		buttons.map((button) => button.textContent),
-		[
-			`laptop · last backed up today ${clock(today)} · 2 sessions`,
-			`laptop · last backed up yesterday ${clock(yesterday)} · 2 sessions`,
-		],
+	assert.ok(page.screen.getByRole("button", { name: `laptop Last backed up today ${clock(today)} · 2 sessions` }));
+	assert.ok(
+		page.screen.getByRole("button", { name: `laptop Last backed up yesterday ${clock(yesterday)} · 2 sessions` }),
 	);
 });
 
 it("restores with the old Pi's recovery key when typed, and without one when the field is left empty", async (t) => {
 	const restores: unknown[] = [];
 	const backups = [{ device: LATER, name: "laptop", backedUpAt: NEWER, sessions: 1 }];
-	const { page, buttons } = await choicesOn(t, backups, restores);
+	const { page, buttons } = await choices(t, backups, restores);
 	const button = buttons[0]!;
 	const field = document.querySelector<HTMLInputElement>("[data-backup-restore-key]");
 	assert.ok(field !== null, "the recovery key's field shows before Restore");
@@ -208,11 +206,14 @@ it("restores with the old Pi's recovery key when typed, and without one when the
 });
 
 it("says a backup's last time is not known where the target kept none", async (t) => {
-	const buttons = await choices(t, [{ device: EARLIER, name: null, backedUpAt: null, sessions: 2 }]);
-	assert.deepEqual(
-		buttons.map((button) => button.textContent),
-		["A Pi · last backup not known · 2 sessions"],
-	);
+	const { page } = await choices(t, [{ device: EARLIER, name: null, backedUpAt: null, sessions: 2 }]);
+	assert.ok(page.screen.getByRole("button", { name: "A Pi Last backup not known · 2 sessions" }));
+});
+
+it("offers the same way back to the source picker when there are no backups", async (t) => {
+	const { page } = await choices(t, []);
+	await page.user.click(await page.screen.findByRole("button", { name: "Back" }));
+	await page.screen.findByRole("button", { name: "Your Radius account" });
 });
 
 it("says why when the backup thing's hold fails, instead of drawing no card", async (t) => {
@@ -355,7 +356,9 @@ it("says a stuck restore holds the Pi, with no steps to try again", async (t) =>
 });
 
 /** A folder picker that picks `~/a`, then `~/b`, on its two buttons. */
-function TwoFolders({ onChange }: LocationPickerProps) {
+function TwoFolders(props: LocationPickerProps) {
+	// Where backups go is a folder: the picker takes no choice there.
+	const onChange = props.takes === "choice" ? undefined : props.onChange;
 	const machine = "this-device" as MachineId;
 	return (
 		<>

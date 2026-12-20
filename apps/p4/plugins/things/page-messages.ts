@@ -7,12 +7,51 @@ import { thingsPlugin } from "./plugin.ts";
 
 /** How `linkUntil` shows a link's expiry: one options object, so Chord keeps one formatter per reader's language. */
 const UNTIL: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+const SHORT_TIME: Intl.DateTimeFormatOptions = { timeStyle: "short" };
 
 /** The page components' messages, by key. */
 export const page = thingsPlugin.messages(
 	{
 		en: {
 			general: "General",
+			requestReviewRole: "Give role…",
+			requestRoleTitle: (role: string) => `${role} access for an agent`,
+			requestRoleBeneficiary: (asker: string) => `Role recipient: ${asker}`,
+			requestRoleBeneficiaryHidden: "Role recipient: Agent (session name unavailable)",
+			requestGiveRole: "Give role",
+			requestRoleElectorate: "Who may answer: Admins of the requested workspace (or the owner if there are none).",
+			requestRoleApproved: (role: string, place: string, name: string, at: number) => {
+				const grant = place ? `${role} at ${place}` : role;
+				return `${name ? `${name} approved ${grant}` : `Approved ${grant}`} · ${formatTime(at, SHORT_TIME)}`;
+			},
+			requestReviewMake: "Make…",
+			requestMakeTitle: (name: string) => (name ? `Make ${name}` : "Make a thing"),
+			requestWhere: "Where",
+			requestKind: "Kind",
+			requestAnswered: "You already answered",
+			requestSettled: "Settled",
+			requestReadOnly: "Unavailable to answer",
+			requestOtherType: "You can't answer this type of request from the Inbox yet.",
+			questionCard: "Question",
+			requestLoading: "Loading…",
+			requestAgent: "Agent",
+			requestTitle: "Request",
+			requestAsked: "Agent sent a request",
+			requestOpen: "Waiting for an answer",
+			requestResolved: "Answered",
+			requestDeclined: "Declined",
+			requestExpired: "Expired",
+			requestClosed: "Closed",
+			requestAllow: "Allow",
+			requestYes: "Yes",
+			requestNo: "No",
+			requestAnswerFailed: "Couldn't send your answer. Check the request and try again.",
+			requestInvalidAnswer: "Enter an answer of 1 to 4,000 characters or select one of the offered answers.",
+			questionAnswer: "Your answer",
+			questionSubmit: "Submit",
+			questionSubmitting: "Submitting…",
+			requestDecline: "Decline",
+			requestSendFailed: "Couldn't send your response. Check the request and try again.",
 			name: "Name",
 			rename: "Rename",
 			opensWith: "Opens with",
@@ -60,7 +99,25 @@ export const page = thingsPlugin.messages(
 			blockedApplying: "Being applied",
 			blockedUnapplied: (by: string): string =>
 				by === "organization" ? "Your organization's policy can't be applied" : "Device policy can't be applied",
-			blockedNotAppliedHere: "Not applied here",
+			blockedNotAppliedHere: (by: string): string =>
+				by === "pi"
+					? "Not applied here: set in pi.json"
+					: by === "organization"
+						? "Not applied here: set by your organization's policy"
+						: "Not applied here: set by device policy",
+			// What the config files fix on a seeded kind's thing (target §4, "a seeded kind's values and locks").
+			lockedBy: (by: string): string =>
+				by === "pi"
+					? "Set in pi.json"
+					: by === "organization"
+						? "Set by your organization's policy"
+						: "Set by device policy",
+			defaultsFrom: (by: string, fields: string): string =>
+				by === "pi"
+					? `Default from pi.json: ${fields}`
+					: by === "organization"
+						? `Default from your organization's policy: ${fields}`
+						: `Default from device policy: ${fields}`,
 			notAvailable: "Not available",
 			// An app drawing a place it can't show (`app-cannot-show.tsx`): its line and the ways on.
 			appCannotShow: (app: string, place: string) => `${app} can't show ${place}.`,
@@ -80,6 +137,7 @@ export const page = thingsPlugin.messages(
 			overrideOffer: (title: string) => `${title} · Override here`,
 			make: "Make",
 			nameMissing: "Give it a name.",
+			nameTooLong: (max: number) => `Use at most ${max} characters for the name.`,
 			// The make step's back control to the list of kinds, and a kind this reader may not make here.
 			allKinds: "All kinds",
 			notOffered: "You may not make this here.",
@@ -107,20 +165,29 @@ export const page = thingsPlugin.messages(
 			roleAdmin: "Admin",
 			and: " and ",
 			party: "Who",
-			inviteTitle: (name: string) => `Invite to ${name}`,
-			inviteNoteLabel: "Note",
+			inviteTitle: "Invite to",
+			inviteNoteLabel: "Name",
 			inviteNotePlaceholder: "Leo",
-			inviteNoteLine: "The newcomer sees it as a suggested name; Admins here see it as the link's name.",
+			inviteNoteLine:
+				"The link's name for Admins here. A one-use link also suggests it to the newcomer as their name.",
+			inviteOptions: "Options",
+			inviteOptionsLine: (uses: string, valid: string) => `${uses} · valid for ${valid}`,
+			inviteOptionsGroup: (line: string, group: string) => `${line} · into ${group}`,
+			usesLine: (count: number) => (count === 1 ? "One use" : `${count} uses`),
+			usesUnlimitedLine: "Unlimited uses",
+			usesUnsetLine: "Number of uses not set",
 			usesOne: "One use",
 			expiresIn: "Valid for",
 			days: (count: number) => (count === 1 ? "1 day" : `${count} days`),
 			inviteGroup: "Also into a group",
 			groupNone: "None",
 			createLink: "Create link",
-			inviteLinkOnce: "Copy it now: the link shows only this once.",
+			inviteLinkAgain: "Its row under Share by link shows it again.",
+			inviteLinkLocal: "This link works only on this device: this Pi has no address others can reach.",
 			inviteLink: "The invite link",
 			inviteLinkFor: (note: string) => `The invite link (${note})`,
 			copy: "Copy",
+			qrCodeLabel: "The invite link as a QR code",
 			// Share (target §11, §18): its people, role menus, Why?, Add people, the links, Private.
 			share: "Share",
 			// The commands on a hosted view's target (`target-commands.tsx`).
@@ -128,10 +195,14 @@ export const page = thingsPlugin.messages(
 			shareCommand: "Share…",
 			copyInviteLink: "Copy invite link…",
 			inviteAs: "Copy a link that invites as",
-			inviteDefaults: "one person, valid 7 days",
+			inviteDefaults: "unlimited uses, valid 1 day",
+			inviteDefaultsAdmin: "one person, valid 1 day",
 			shareOf: (name: string) => `Share ${name}`,
 			peopleWithAccess: "People with access",
-			sharingOptions: "Sharing options",
+			shareByLink: "Share by link",
+			shareByLinkNote: "For people not in this Pi yet: anyone with the link joins with its role.",
+			inviteByLink: (name: string) => (name === "" ? "Invite someone new by link" : `Invite “${name}” by link`),
+			newGroupNamed: (name: string) => (name === "" ? "New group" : `New group “${name}”`),
 			addPeople: "Add access",
 			addPeopleBack: "Back to Share",
 			grantAccess: "Grant access",
@@ -191,9 +262,11 @@ export const page = thingsPlugin.messages(
 			linkMadeBy: "Made by",
 			linkJoins: "Joins group",
 			linkCame: "Came through it",
-			linkShownOnce: "The link itself was shown once, when it was made.",
+			linkShow: "Show link",
+			linkNotKept: "This link was made before links were kept to show again. Make a new one to share it again.",
 			revoke: "Revoke",
 			revokeOpen: "Revoke…",
+			revokeLink: (name: string) => `Revoke “${name}”…`,
 			revokeTitle: (name: string) => `Revoke “${name}”?`,
 			revokeText: "Nobody can use it any more.",
 			revokePeople: (count: number) =>
@@ -310,20 +383,14 @@ export const page = thingsPlugin.messages(
 			noShareHere: "You can't change roles there.",
 			// The invite sheet (target §10, §18).
 			inviteRole: "Their role",
-			inviteTarget: "To",
-			inviteThisPlace: "This place",
-			inviteTargetLoading: "Loading…",
 			inviteTargetGone: "Not available any more",
-			inviteTargetAgain: "The thing you chose isn't available any more. Choose where to invite them again.",
 			inviteUses: "Uses",
 			usesNumber: "A number",
 			usesUnlimited: "Unlimited",
 			usesCount: "How many uses",
 			hour: "1 hour",
 			inviteAdminMany: "Everyone who opens this link becomes an Admin here.",
-			previewTitle: "What they will see",
-			previewNothing: "Nothing here gives them anything at that role.",
-			previewLine: (thing: string, ticks: string) => `${thing}: ${ticks}`,
+			inviteAdminManyThing: "Everyone who opens this link becomes an Admin of this thing.",
 			previewAgentMachines: (names: string) => `This session's agent works on: ${names}`,
 			// A thing's Settings face for a reader who manages it but isn't let in on it (target §18, §21).
 			livesHere: "Lives here",

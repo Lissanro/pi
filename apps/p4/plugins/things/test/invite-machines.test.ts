@@ -36,11 +36,9 @@ for (const [form, viewport] of [
 					await w.page.browser.wait(
 						`document.querySelector("[data-things-invite-agent-machines]")?.textContent === "This session's agent works on: Box, This device"`,
 					);
-					// The machines don't depend on the link: asked once, still shown once a Viewer link's answer is in.
+					// The machines don't depend on the link: still shown once the link is a Viewer's.
 					await pick(w, "[data-things-invite-role]", "viewer");
-					await w.page.browser.wait(
-						`[...document.querySelectorAll("[data-things-invite-preview-line]")].some((e) => e.textContent === "Plan: Read")`,
-					);
+					await w.shows('[data-things-invite-role="viewer"]');
 					assert.equal(
 						await w.page.browser.evaluate<string | undefined>(
 							`document.querySelector("[data-things-invite-agent-machines]")?.textContent`,

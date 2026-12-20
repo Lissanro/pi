@@ -2,9 +2,9 @@
 
 import { defineFacet, Translations } from "@earendil-works/p4/v1";
 import { flowOf } from "@earendil-works/p4/v1/auth";
-import { Components, componentOf, interfaceHeading, KeyIcon, thingPage } from "@earendil-works/p4/v1/web";
+import { Components, componentOf, interfaceHeading, NeurologyIcon, thingPage } from "@earendil-works/p4/v1/web";
 import { compatibleMake } from "./compatible-make.tsx";
-import { BUILT_IN_MODEL_PROVIDERS, CompatibleKind, ModelProviderV5 } from "./contract.ts";
+import { builtInModelProviders, CompatibleKind, ModelProviderV5 } from "./contract.ts";
 import {
 	ModelChoices,
 	ModelCommands,
@@ -12,10 +12,12 @@ import {
 	ModelsRefreshedRow,
 	ModelsRow,
 	PromptCacheSettings,
+	ProviderMark,
+	ThinkingChoices,
 } from "./contract.web.ts";
 import { BUILT_IN_PROVIDERS } from "./kinds.ts";
 import { messages } from "./messages.ts";
-import { ModelChoicesView, ModelCommandsView, modelCommands } from "./model-commands.tsx";
+import { ModelChoicesView, ModelCommandsView, modelCommands, ThinkingChoicesView } from "./model-commands.tsx";
 import { modelMentionPage } from "./model-mention-web.ts";
 import { ModelPickerView } from "./model-picker.tsx";
 import {
@@ -27,22 +29,23 @@ import {
 	STATUS_READ,
 } from "./model-provider-settings.tsx";
 import { PromptCacheSettingsView } from "./prompt-cache-settings.tsx";
+import { ProviderMarkView, providerIcon } from "./provider-marks.tsx";
 import { signInMake } from "./sign-in-make.tsx";
 
 export default defineFacet((_host, self) => {
 	// A login is configuration: shared through its place, never on its own (no Share on its face, no invite to it).
 	interfaceHeading(self, ModelProviderV5, {
 		title: messages.message("modelProvider"),
-		icon: KeyIcon,
+		icon: NeurologyIcon,
 		face: { share: false },
 	});
-	for (const [at, Kind] of BUILT_IN_MODEL_PROVIDERS.entries()) {
+	for (const [at, Kind] of builtInModelProviders().entries()) {
 		// The kinds are declared from `BUILT_IN_PROVIDERS`, in its order.
-		const { name } = BUILT_IN_PROVIDERS[at]!;
+		const { name, providerType } = BUILT_IN_PROVIDERS[at]!;
 		const flow = flowOf(Kind);
 		thingPage(self, Kind, {
 			title: messages.message("providerText", name),
-			icon: KeyIcon,
+			icon: providerIcon(providerType),
 			views: [],
 			configuration: true,
 			make: { component: signInMake(flow, name) },
@@ -54,7 +57,7 @@ export default defineFacet((_host, self) => {
 	const compatibleFlow = flowOf(CompatibleKind);
 	thingPage(self, CompatibleKind, {
 		title: messages.message("compatibleName"),
-		icon: KeyIcon,
+		icon: NeurologyIcon,
 		views: [],
 		configuration: true,
 		make: { component: compatibleMake(compatibleFlow) },
@@ -67,7 +70,9 @@ export default defineFacet((_host, self) => {
 		componentOf(ModelsRefreshedRow, ModelsRefreshedRowView),
 		componentOf(ModelCommands, ModelCommandsView),
 		componentOf(ModelChoices, ModelChoicesView),
+		componentOf(ThinkingChoices, ThinkingChoicesView),
 		componentOf(PromptCacheSettings, PromptCacheSettingsView),
+		componentOf(ProviderMark, ProviderMarkView),
 	]);
 	modelCommands(self);
 	modelMentionPage(self);

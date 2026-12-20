@@ -1,6 +1,6 @@
 // The chrome plugin's web facet: the page's root (`PageRoot`, the frame), the components and editors it offers, the
-// owner's Plugins app and the person's own modal route. Its page holds (`Me`, Pi, the owner's `pi.control.plugins`, the appearance) are held from
-// the page's start for its life.
+// owner's Plugins app and the person's own modal route (and the rows of its profile, `ProfileValueRow`). Its page holds
+// (`Me`, Pi, the owner's `pi.control.plugins`, the appearance) are held from the page's start for its life.
 
 import { defineFacet, PI_WORKSPACE, Translations } from "@earendil-works/p4/v1";
 import {
@@ -15,45 +15,59 @@ import {
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { modalRouteView, PageRoot } from "@earendil-works/p4/v1/web/kit";
-import { preferenceView } from "@earendil-works/p4/v1/web/preferences";
+import { ProfileValueRow, preferenceView } from "@earendil-works/p4/v1/web/preferences";
 import { AppTilesPart } from "./app-tiles.tsx";
 import { ChromeCommandsHold, chromeCommands } from "./commands.tsx";
 import {
 	AppTiles,
 	HostKeepsSignIn,
+	HostNeedsSeparateBar,
+	HostPhoneRail,
 	MeModalRoute,
 	meRoute,
 	PersonInitial,
 	PluginsApp,
 	TitleBarItem,
 	TitleBarTitle,
+	TitleBarView,
 } from "./contract.web.ts";
 import { Frame } from "./frame.tsx";
 import { LanguagePicker } from "./language.tsx";
 import { Language } from "./language-preference.ts";
 import { MeModalRoutePart } from "./me-modal-route.tsx";
+import { ProfileValueRowPart } from "./me-profile.tsx";
 import { messages } from "./messages.ts";
 import { PersonInitialPart } from "./person-initial.tsx";
+import { chromePlugin } from "./plugin.ts";
 import { OwnerPluginsHold } from "./plugins-chip.tsx";
 import { PluginsCommandsHold, pluginsCommands } from "./plugins-commands.tsx";
 import { PluginsAppView, PluginsSettingRow } from "./plugins-page.tsx";
 import { pluginsRoute } from "./plugins-route.ts";
+import { PolicySettingRow } from "./policy-page.tsx";
 import { Theme } from "./preferences.ts";
 import { TextBigger, TextReset, TextSizeHold, TextSmaller } from "./text-size.tsx";
 import { AppearanceHold, ThemePicker } from "./theme.tsx";
 import { TitleBarItemPart, TitleBarTitlePart } from "./title-bar-items.tsx";
+import { TitleBarViewImpl } from "./title-bar-view.tsx";
 
 export default defineFacet((host, self) => {
 	host.serve(HostKeepsSignIn, { compose: (table) => table.some((entry) => entry.value) });
+	host.serve(HostNeedsSeparateBar, { compose: (table) => table.some((entry) => entry.value) });
+	host.serve(HostPhoneRail, { compose: (table) => table[0]?.value ?? null });
 	self.contribute(PageRoot, Frame);
 	self.contribute(Components, [
 		componentOf(TitleBarItem, TitleBarItemPart),
+		componentOf(TitleBarView, TitleBarViewImpl),
 		componentOf(TitleBarTitle, TitleBarTitlePart),
 		componentOf(AppTiles, AppTilesPart),
 		componentOf(PersonInitial, PersonInitialPart),
+		componentOf(ProfileValueRow, ProfileValueRowPart),
 	]);
 	self.contribute(Translations, messages.translations);
-	self.contribute(PiSettings, { key: "plugins", order: 10, component: PluginsSettingRow });
+	self.contribute(PiSettings, [
+		{ slot: "this-pi", part: chromePlugin.id("plugins"), order: 10, component: PluginsSettingRow },
+		{ slot: "this-pi", part: chromePlugin.id("policy"), order: 11, component: PolicySettingRow },
+	]);
 	modalRouteView(self, { id: MeModalRoute, component: MeModalRoutePart, route: meRoute });
 	appView(self, {
 		id: PluginsApp,

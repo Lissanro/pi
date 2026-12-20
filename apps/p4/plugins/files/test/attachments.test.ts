@@ -1,8 +1,8 @@
 // A file attached to a message (`attachments.ts`, `Files.attach`), on p4's real server with This device in the mode
-// the process's `P4_LOCAL_PI_ENV` picks. Pins: the workspace's uploads folder is made in the machine's home when
+// the process's `PI_ROAM_LOCAL_PI_ENV` picks. Pins: the workspace's uploads folder is made in the machine's home when
 // missing, and the file lands there through the address `attach` answers; two attachments of one name land as two
 // files, each keeping the name after its random prefix; a name too long for the machine is cut, its extension kept;
-// without Use on the machine `attach` is refused.
+// Read alone on the machine lands an attachment, a person let in on none of it is refused.
 
 import assert from "node:assert/strict";
 import { readdir, readFile, realpath } from "node:fs/promises";
@@ -10,12 +10,12 @@ import { basename, dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, type P4Principal, until, type WorkspaceId } from "@earendil-works/p4/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
-import { OneThing } from "@earendil-works/p4/v1/server";
+import { envPathsOn, OneThing } from "@earendil-works/p4/v1/server";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
 import { person, refused, type TestServer, testServer, thingsStore, within } from "@earendil-works/p4/v1/testing";
 import { BY } from "../../../test/things/kind-server.ts";
 import { attachedName } from "../attachments.ts";
-import { Files, UPLOADS_FOLDER } from "../contract.ts";
+import { Files } from "../contract.ts";
 
 let server: TestServer;
 /** Pi's workspace. */
@@ -61,8 +61,8 @@ async function put(path: string, body: string): Promise<number> {
 	return response.status;
 }
 
-/** The workspace's uploads folder on This device, as the server's home places it. */
-const uploads = async () => join(await realpath(server.home), UPLOADS_FOLDER, pi);
+/** The workspace's folder in This device's uploads folder, as the server's home places it. */
+const uploads = async () => join(envPathsOn(process.platform, {}, await realpath(server.home)).uploads, pi);
 
 describe("an attachment", () => {
 	it("lands in the workspace's uploads folder, made when missing", async () => {
@@ -87,14 +87,18 @@ describe("an attachment", () => {
 		assert.equal(await readFile(second.path, "utf8"), "two");
 	});
 
-	it("is refused without Use on the machine", async () => {
+	it("lands for a person with Read alone on the machine, and is refused one let in on none of it", async () => {
 		const ann = await someone();
-		await server.host.root(async (ctx) => {
-			const things = await thingsStore(server.host, ctx);
-			const party = { kind: "person", person: ann.person } as const;
-			await things.setRole({ workspace: pi, thing: device, party, role: "viewer", source: BY, by: BY }, ctx);
-		}, context);
-		await refused(attached(ann, "a.txt"));
+		const onMachine = (role: "viewer" | "none") =>
+			server.host.root(async (ctx) => {
+				const things = await thingsStore(server.host, ctx);
+				const party = { kind: "person", person: ann.person } as const;
+				await things.setRole({ workspace: pi, thing: device, party, role, source: BY, by: BY }, ctx);
+			}, context);
+		await onMachine("viewer");
+		assert.match((await attached(ann, "a.txt")).path, /a\.txt$/, "a message's attachment lands with Read");
+		await onMachine("none");
+		await refused(attached(ann, "b.txt"));
 	});
 });
 

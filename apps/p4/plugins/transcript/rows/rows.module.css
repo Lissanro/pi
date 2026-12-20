@@ -17,6 +17,32 @@
 	font: var(--semantic-typography-ui-tertiary);
 }
 
+/* Manual paging at the top of the transcript and in a run further back than the loaded steps. */
+.history {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+	min-block-size: var(--semantic-dimension-size-medium);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+.history::after {
+	inset-block: 0;
+}
+
+/* Only the steps view has room for a taller button: the list's top edge has a fixed height. */
+@media (width < 48rem) {
+	:not(.edge) > .history {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+}
+
+@media (hover: hover) {
+	.history:hover {
+		color: var(--semantic-color-text-primary);
+	}
+}
+
 /*
  * A going run's comet (`WorkingMark`), at the start of its line in the place of the steps' icons (hidden while it
  * shows), as far from the words as an icon: the Line's gap is wider than an item's icon gap, so its end margin takes
@@ -68,6 +94,52 @@
 	white-space: nowrap;
 }
 
+/* A settled context marker's words as its button (`marker-row.tsx`): Elanor's Label, quiet until hovered, its chevron
+ * after the words saying it opens elsewhere, as a run's line's does. */
+.markerPress {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	transition: color var(--semantic-transition-feedback);
+}
+
+.markerPress:hover {
+	color: var(--semantic-color-text-primary);
+}
+
+.markerPress:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.markerPress > svg.markerChevron {
+	margin-inline: var(--semantic-dimension-space-gap-x-small) 0;
+}
+
+/* Below one line's room in the transcript (a narrow phone, large text), the button drops Elanor's rules and wraps its
+ * words instead of cutting them short. */
+@container (inline-size < 20rem) {
+	.marker:has(> .markerPress)::before,
+	.marker:has(> .markerPress)::after {
+		content: none;
+	}
+
+	.marker:has(> .markerPress) {
+		justify-content: center;
+		text-align: center;
+	}
+
+	.marker > .markerPress {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
 .thinking {
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
@@ -96,43 +168,9 @@
 	display: flex;
 	flex-direction: column;
 	gap: var(--semantic-dimension-space-gap-x-small);
-	padding-inline-start: var(--semantic-dimension-space-padding-large);
 	min-inline-size: 0;
 	-webkit-user-select: text;
 	user-select: text;
-}
-
-.cardHead {
-	display: flex;
-	gap: var(--semantic-dimension-space-gap-small);
-	margin: 0;
-	font: var(--semantic-typography-ui-secondary);
-}
-
-.cardWords {
-	flex: 1;
-	min-inline-size: 0;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	font-family: var(--semantic-font-family-code);
-}
-
-.cardStatus {
-	flex: none;
-	color: var(--semantic-color-text-secondary);
-}
-
-.card[data-status="error"] .cardStatus,
-.card[data-status="interrupted"] .cardStatus {
-	color: var(--semantic-color-text-negative);
-}
-
-.cardDetail {
-	display: flex;
-	flex-direction: column;
-	gap: var(--semantic-dimension-space-gap-x-small);
-	min-inline-size: 0;
 }
 
 .failure {
@@ -147,9 +185,16 @@
 
 .saidText,
 .agentText,
-.saidTime {
+.saidTime,
+.answerTime {
 	-webkit-user-select: text;
 	user-select: text;
+}
+
+/* Use the same muted colour as the session times in the coding rail. */
+.saidTime,
+.answerTime {
+	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
 }
 
 /* Keeps the message's line breaks; the bubble sets the font and wraps long words. */
@@ -163,10 +208,13 @@
  * `text-wrap: pretty`, which Safari applies to the whole paragraph (lines end early, and a streaming answer's lines
  * shift); Chromium only mends the last lines. `overflow-wrap: anywhere` breaks a long word or address instead of
  * widening the column. Table cells use normal breaks (including after / or - in paths); a table too wide
- * for the column scrolls sideways instead.
+ * for the column scrolls sideways instead. Its code at the secondary code size, as the steps' (Elanor's code snippet
+ * sets the primary code token itself, so the answer points that token at the secondary one), a tab two columns wide.
  */
 .answer {
+	--semantic-typography-code-primary: var(--semantic-typography-code-secondary);
 	overflow-wrap: anywhere;
+	tab-size: 2;
 }
 
 .answer :is(th, td) {
@@ -229,6 +277,8 @@
 	justify-content: space-between;
 	gap: var(--semantic-dimension-space-gap-small);
 	margin-block-start: var(--semantic-dimension-space-padding-large);
+	/* Line up the time with Message.Info inside the reader's bubble. */
+	padding-inline-end: var(--semantic-dimension-space-padding-x-large);
 	color: var(--semantic-color-icon-secondary);
 }
 
@@ -249,19 +299,15 @@
 }
 
 .answerTime {
-	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
-	-webkit-user-select: text;
-	user-select: text;
 }
 
 /*
- * On a touch screen each action is a finger's target, 48 px square (Elanor's x-large, as the other bars' buttons), its
- * icon at the interface's size (20 px: a quiet button's 16 px reads too small under a finger). The targets stand side
- * by side, never over each other; the first icon stays at the line's start, the targets overhanging the room before
- * it and above and below; before it no further than the transcript's column has room (12px in a narrow one, the icon
- * then 2px in).
+ * On a touch screen the icons keep their size (Mario: 48px squares with 20px icons read huge next to other chat apps'),
+ * 12px further apart than on a desktop; each one's finger target is an unseen area around it (page.md, "Phone and
+ * desktop"): 48px tall, and as wide as the room to its neighbour, so targets never overlap.
  */
 @media (pointer: coarse) {
 	.answerFoot {
@@ -269,24 +315,18 @@
 	}
 
 	.answerActions {
-		--answer-icon: var(--semantic-dimension-size-icon);
-		--answer-overhang: calc((var(--answer-icon) - var(--semantic-dimension-size-x-large)) / 2);
-		/* The room before the line: the column's padding; outside a column, the whole overhang. */
-		--answer-room: var(--transcript-column-padding, calc(-1 * var(--answer-overhang)));
-
-		gap: 0;
-		margin-block: var(--answer-overhang);
-		margin-inline-start: max(var(--answer-overhang), -1 * var(--answer-room));
+		gap: var(--semantic-dimension-space-gap-medium);
 	}
 
 	.answerActions > * {
-		inline-size: var(--semantic-dimension-size-x-large);
-		block-size: var(--semantic-dimension-size-x-large);
+		position: relative;
 	}
 
-	.answerActions svg {
-		inline-size: var(--answer-icon);
-		block-size: var(--answer-icon);
+	.answerActions > *::after {
+		content: "";
+		position: absolute;
+		inset-block: calc((var(--semantic-dimension-size-x-large) - 100%) / -2);
+		inset-inline: calc(var(--semantic-dimension-space-gap-medium) / -2);
 	}
 }
 
@@ -318,6 +358,40 @@
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
+}
+
+/* Many results folded: the heading is their button, its chevron after the words, down while closed. */
+.resultsToggle {
+	display: inline-flex;
+	align-items: center;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding: 0;
+	border: 0;
+	background: none;
+	cursor: pointer;
+}
+
+.resultsToggle:hover {
+	color: var(--semantic-color-text-primary);
+}
+
+.resultsToggle:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.resultsToggle > svg {
+	flex: none;
+	inline-size: var(--semantic-dimension-size-icon-small);
+	block-size: var(--semantic-dimension-size-icon-small);
+}
+
+/* The folded results while open: laid out as the open ones are. */
+.resultsPanel {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-start;
+	gap: var(--semantic-dimension-space-gap-small);
 }
 
 /* A drawn input's body (a page's send): the renderer's own content inside the bubble, as wide as the bubble lets it. */

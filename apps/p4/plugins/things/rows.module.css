@@ -21,12 +21,21 @@
 /* A row's item is the containing block of a control stretched over the row (the model picker's rows). */
 .item {
 	position: relative;
+}
+
+/*
+ * The list draws its last row's separator so it stays put while the rows scroll. At one class's weight (`:where`), as
+ * the rows' other lines, so a list of its own look (a grouped list, a boxed one) takes them off with one class.
+ */
+.list:where(:has(> .item:last-child)),
+.item:where(:not(.list > :last-child)) {
 	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
 }
 
+/* The space above it sets each group apart. */
 .heading {
 	margin: 0;
-	padding-block: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-x-small);
+	padding-block: var(--semantic-dimension-space-padding-xxx-large) var(--semantic-dimension-space-padding-x-small);
 	padding-inline: var(--semantic-dimension-space-padding-small);
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
@@ -74,22 +83,29 @@ button.row,
 a.row {
 	cursor: pointer;
 	text-decoration: none;
+	-webkit-tap-highlight-color: transparent;
 }
 
-/* Where the person is (`ChoiceRow`'s `current`). */
+/* The current choice fills the row up to its full-width dividers. */
 .row[data-current] {
+	border-radius: 0;
 	background: var(--semantic-color-background-fill-ghost-neutral-active);
 	font-weight: var(--semantic-font-weight-ui-selected);
 }
 
-button.row:hover:not(:disabled),
-a.row:hover {
-	background: var(--semantic-color-background-fill-ghost-neutral-hover);
+@media (hover: hover) {
+	.row:is(button:enabled, a):hover {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.row:is(button:enabled, a):active {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
 }
 
 .row:focus-visible {
 	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
-	outline-offset: 0;
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
 }
 
 .row:disabled,
@@ -106,7 +122,9 @@ a.row:hover {
 	color: var(--semantic-color-text-primary);
 }
 
-.row[data-tone="danger"] {
+.row[data-tone="danger"],
+.dangerMenuItem[role="menuitem"],
+.dangerMenuItem svg {
 	color: var(--semantic-color-text-negative);
 }
 
@@ -161,6 +179,7 @@ a.row:hover {
 .switchLabel {
 	display: flex;
 	grid-column: 1 / -1;
+	align-self: stretch;
 	align-items: center;
 	justify-content: space-between;
 	gap: var(--semantic-dimension-space-gap-medium);
@@ -298,14 +317,38 @@ a.row:hover {
 	font: var(--semantic-typography-heading-app-5);
 }
 
-/* The one search field: full width, with room around it for its focus ring. */
+/* The one search field: full width, with room around it for its focus ring (a sheet's scrolling body would cut it).
+ * `--search-field-ring-room` sets that room, for a place giving it already on some sides (the coding rail's inset). */
 .search {
 	align-self: stretch;
-	padding: var(--semantic-dimension-border-width-focus-halo);
+	padding: var(--search-field-ring-room, var(--semantic-dimension-border-width-focus-halo));
 }
 
 .search > * {
 	inline-size: 100%;
+}
+
+[data-sheet-frame="drawer"] .search {
+	input,
+	button {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
+
+	/* Unlike Input, Search draws the padding and focus ring on its wrapper. Let the input use that padding. */
+	input[type="search"] {
+		margin-block: calc(-1 * var(--semantic-dimension-space-control-padding-block-small));
+	}
+
+	/* Widen the icon-sized adornment too, so Clear doesn't overlap the text or extend past the field. */
+	:has(> button) {
+		inline-size: var(--semantic-dimension-size-x-large);
+		margin-inline-end: calc(-1 * var(--semantic-dimension-space-control-padding-inline-small));
+	}
+
+	button {
+		inline-size: var(--semantic-dimension-size-x-large);
+		outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+	}
 }
 
 /* A row with a ⋯ of its own (`more`): room at its end for the button, which sits over it, centred. */
@@ -313,9 +356,47 @@ a.row:hover {
 	padding-inline-end: calc(var(--semantic-dimension-space-padding-small) + var(--semantic-dimension-size-medium));
 }
 
+.row[data-more][data-narrow] {
+	padding-inline-end: calc(var(--semantic-dimension-space-padding-small) + var(--semantic-dimension-size-x-large));
+}
+
 .more {
 	position: absolute;
 	inset-block: 0;
 	inset-inline-end: var(--semantic-dimension-space-padding-x-small);
 	margin-block: auto;
+}
+
+.row[data-narrow] + .more {
+	inline-size: var(--semantic-dimension-size-x-large);
+	block-size: var(--semantic-dimension-size-x-large);
+	inset-inline-end: 0;
+}
+
+/* A linked switch row (`SwitchRow` with `href`): its switch over the row's end, before the row's own ›. */
+.row[data-aside] {
+	padding-inline-end: calc(
+		var(--semantic-dimension-space-padding-small) +
+		var(--semantic-dimension-size-icon) +
+		var(--semantic-dimension-space-gap-medium) +
+		var(--semantic-dimension-size-large)
+	);
+}
+
+.aside {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: calc(
+		var(--semantic-dimension-space-padding-small) +
+		var(--semantic-dimension-size-icon) +
+		var(--semantic-dimension-space-gap-medium)
+	);
+	display: flex;
+	align-items: center;
+}
+
+.row[data-aside] > .end {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-end: var(--semantic-dimension-space-padding-small);
 }

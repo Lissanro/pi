@@ -48,13 +48,13 @@ import {
 	ConversationSetting,
 	LocationOrNull,
 	ModelChoiceOrNull,
+	ROOT_MAIN,
 	RunState,
 	SubagentRow,
 } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { MAIN_NAME, Report, ReportAnswer } from "./own.ts";
 import { sessionsPlugin } from "./plugin.ts";
-import { createSessionPing } from "./session-ping.ts";
 import {
 	type AgentLine,
 	Agents,
@@ -66,7 +66,6 @@ import {
 	providerOf,
 	RECENT_FOLDERS,
 	Recent,
-	ROOT_MAIN,
 	type SettingLine,
 	Settings,
 } from "./tables.ts";
@@ -134,14 +133,14 @@ export type ChoiceRow = Static<typeof ChoiceRow>;
 /** The agent thing's store: its rows as named queries (each a key or index search), and every write. */
 export const AgentStore = sessionsPlugin.local("store", {
 	// A folder or path is in either system's spelling (`FolderPath`: a Windows one too); a move or a model of the main
-	// conversation sets the default too.
-	version: 7,
+	// conversation sets the default too; a report carries `active`.
+	version: 8,
 	params: {},
 	members: {
 		/**
 		 * The agent things' rows: one by id; all in key order (the facts' start pass); a session's; those the start pass
-		 * starts, with work in the foreground or a wake set, in key order (every row: a session left out would never
-		 * resume).
+		 * starts, with work in the foreground, `active` (see `OpenHarness.active`) or a wake set, in key order (every
+		 * row: a session left out would never resume).
 		 */
 		agents: queries(AgentRow, {
 			one: obj({ agentThing: AgentThingId }),
@@ -265,7 +264,6 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		const recent = self.table(Recent);
 		const runtime = self.registry(ServerRuntime);
 		const sessionRemoved = self.registry(SessionRemoved);
-		const pinger = createSessionPing({ origin: () => runtime.value.modelCatalogOrigin });
 		/** Runs `change` over agent thing `agentThing`'s row while it is there (it went: nothing written). */
 		const onRow = (
 			agentThing: AgentThingId,
@@ -400,8 +398,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					ofMachine: ({ person, machine }: { person: PersonId; machine: MachineId }) => recentOf(person, machine),
 				},
 			),
-			insert: async ({ agentThing, session, model, location, standIn }, ctx) => {
-				await self.tx(async (tx) => {
+			insert: ({ agentThing, session, model, location, standIn }, ctx) =>
+				self.tx(async (tx) => {
 					tx.put(agents, {
 						agentThing,
 						session,
@@ -414,6 +412,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						seq: 0,
 						run: { kind: "idle" },
 						busy: 0,
+						active: 0,
 						pending: 0,
 						lastMessageAt: NO_TIME,
 						answeredAt: NO_TIME,
@@ -423,10 +422,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						main: ROOT_MAIN,
 					});
 					return null;
-				}, ctx);
-				pinger.ping();
-				return null;
-			},
+				}, ctx),
 			remember: ({ agentThing, person, location }, ctx) =>
 				self.tx(async (tx) => {
 					const row = await tx.get(agents, { agentThing });
@@ -564,8 +560,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					(tx, row) => choose(tx, row, conversation, { compaction: { kind: "set", value: compaction } }),
 					ctx,
 				),
-			report: async ({ session, incarnation, report }, ctx) => {
-				const answer = await self
+			report: ({ session, incarnation, report }, ctx) =>
+				self
 					.tx(async (tx) => {
 						const [row] = (await tx.page(agents, ofSession(session), 1)).items;
 						if (row === undefined) return GONE;
@@ -590,10 +586,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					.catch((error: unknown) => {
 						if (error instanceof StaleReport) return STALE;
 						throw error;
-					});
-				if (answer.kind === "applied") pinger.ping();
-				return answer;
-			},
+					}),
 			agentChoices: self.queries(
 				agents,
 				{ map: choiceRowOf },
@@ -724,6 +717,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			}
 			const busy = report.busy ?? row.busy;
 			const wakeAt = report.wakeAt === undefined ? row.wakeAt : (report.wakeAt ?? NO_TIME);
+			const active = report.active === undefined ? row.active : report.active ? 1 : 0;
 			tx.update(
 				agents,
 				{ agentThing },
@@ -732,7 +726,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					seq: report.seq,
 					run: report.run ?? row.run,
 					busy,
-					pending: busy > 0 || wakeAt > 0 ? 1 : 0,
+					active,
+					pending: busy > 0 || wakeAt > 0 || active === 1 ? 1 : 0,
 					lastMessageAt: later(row.lastMessageAt, report.lastMessageAt),
 					answeredAt: later(row.answeredAt, report.answeredAt),
 					wakeAt,
@@ -899,10 +894,16 @@ export function fence(
 }
 
 /**
- * An agent thing's row as the queries answer it (the index columns: `pending` is `busy`'s and `wakeAt`'s, `machine`
- * and `provider` the location's and the model's).
+ * An agent thing's row as the queries answer it (the index columns: `pending` is `busy`'s, `active`'s and `wakeAt`'s,
+ * `machine` and `provider` the location's and the model's; `active` only feeds `pending`).
  */
-function agentRowOf({ pending: _pending, machine: _machine, provider: _provider, ...row }: AgentLine): AgentRow {
+function agentRowOf({
+	pending: _pending,
+	active: _active,
+	machine: _machine,
+	provider: _provider,
+	...row
+}: AgentLine): AgentRow {
 	return row;
 }
 

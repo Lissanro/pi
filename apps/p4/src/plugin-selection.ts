@@ -10,15 +10,16 @@
 import { realpath } from "node:fs/promises";
 import type { Context } from "@earendil-works/chord/context";
 import type { Discovery, Plugin } from "@earendil-works/chord/plugins";
-import type {
-	PluginManifest,
-	PluginName,
-	PluginOrigin,
-	PluginPath,
-	PluginRow,
-	PluginSwitch,
-	PluginVerdict,
-	UnshownWhy,
+import {
+	type PluginManifest,
+	type PluginName,
+	type PluginOrigin,
+	type PluginPath,
+	type PluginRow,
+	type PluginSwitch,
+	type PluginVerdict,
+	shadowedInStack,
+	type UnshownWhy,
 } from "@earendil-works/p4/v1";
 import { type PluginLocation, pluginLocation, readPluginFile, statPluginFile } from "./plugin-files.ts";
 import {
@@ -42,7 +43,7 @@ export type SelectionRoot = {
 	readonly origin: PluginOrigin | "per_plugin";
 	readonly required: boolean;
 	readonly layer: OwnerLayer | undefined;
-	readonly installed?: true;
+	readonly installed: boolean;
 };
 
 /** A plugin's root as its judgement reads it: where the plugin comes from, whether its root is required, its layer. */
@@ -118,14 +119,21 @@ export class PluginSelection {
 
 	/**
 	 * Reads every plugin of `discovery` and every copy it shadowed (`READS_AT_ONCE` folders at a time, each one file at a
-	 * time, in discovery's order) and judges them all, each folder's last claim the adopted judgement's. Rejects when the process is out of
-	 * descriptors (nothing is judged then).
+	 * time, in discovery's order) and judges them all, each folder's last claim the adopted judgement's. `real`: the
+	 * configured roots' real paths now, in their order, when the caller resolved them already. Rejects when the process
+	 * is out of descriptors (nothing is judged then).
 	 */
-	async judge(discovery: Discovery, context: Context): Promise<SelectionSnapshot> {
+	async judge(discovery: Discovery, context: Context, real?: readonly string[]): Promise<SelectionSnapshot> {
 		// The configured roots' real paths, once per judgement: a root made since (an owner's first plugin) matches then.
-		const roots = await Promise.all(
-			this.#roots.map(async (root) => ({ ...root, path: await realpath(root.path).catch(() => root.path) })),
-		);
+		const roots =
+			real === undefined
+				? await Promise.all(
+						this.#roots.map(async (root) => ({
+							...root,
+							path: await realpath(root.path).catch(() => root.path),
+						})),
+					)
+				: this.#roots.map((root, at) => ({ ...root, path: real[at]! }));
 		const locations = new Map<Plugin, PluginLocation>();
 		const read = (plugin: Plugin) => this.#candidate(plugin, roots, locations, context);
 		const candidates = await inTurns(discovery.plugins, read);
@@ -154,11 +162,11 @@ export class PluginSelection {
 						...configured,
 						origin: configured.origin === "per_plugin" ? this.#originOf(plugin) : configured.origin,
 					};
-		let read = root.installed === true ? this.#installedReads.get(plugin) : undefined;
+		let read = root.installed ? this.#installedReads.get(plugin) : undefined;
 		if (read === undefined) {
 			const location = await pluginLocation(plugin);
 			read = { location, files: await this.#read(location, root, context) };
-			if (root.installed === true) this.#installedReads.set(plugin, read);
+			if (root.installed) this.#installedReads.set(plugin, read);
 		}
 		locations.set(plugin, read.location);
 		return { plugin, root, ...read.files, lastClaim: this.#claims.get(folderKey(plugin.root, plugin.dir)) };
@@ -238,11 +246,12 @@ const MISSING = { kind: "missing" } as const;
 /** A maker past its bound: one value. */
 const MAKER_TOO_LARGE = { kind: "too_large" } as const;
 
-/** A root p4 didn't configure: someone's own, not required, no layer. */
-const UNKNOWN_ROOT: CandidateRoot = {
+/** A root p4 didn't configure: someone's own, not required, no layer, not installed. */
+const UNKNOWN_ROOT: CandidateRoot & Pick<SelectionRoot, "installed"> = {
 	origin: "yours",
 	required: false,
 	layer: undefined,
+	installed: false,
 };
 
 /** A folder as one key: its root's and its own real path (the claims', the applied record's names). */
@@ -295,7 +304,7 @@ function claimOf(candidate: CandidateRead): PluginName | undefined {
 	return candidate.lastClaim;
 }
 
-/** Whether the reserved rule refuses `candidate`'s `claim`: a name under `pi` or `earendil` outside Pi's shipped plugins. */
+/** Whether the reserved rule refuses `candidate`'s `claim`: a name under `pi` or `earendil` outside Pi Roam's shipped plugins. */
 function reservedRefused(candidate: CandidateRead, claim: PluginName): boolean {
 	return candidate.root.origin !== "earendil" && reservedName(claim);
 }
@@ -326,7 +335,7 @@ function verdictOf(
 		manifest.kind === "read" ? { manifest: manifest.manifest, warnings: manifest.warnings } : NOTHING_READ;
 	if (contending === undefined)
 		return refusedFor(
-			`plugin.json: ${quoted(name)} is reserved for Pi's shipped plugins: name it after yourself (acme.${lastPart(name)})`,
+			`plugin.json: ${quoted(name)} is reserved for Pi Roam's shipped plugins: name it after yourself (acme.${lastPart(name)})`,
 			shown,
 		);
 	const winner = shadowedBy.get(at);
@@ -390,9 +399,9 @@ function shadowedVerdict(candidate: CandidateRead, by: string, candidates: reado
  * Whether `row` is a copy Chord shadowed in a stack (`discovery.shadowed`: never handed to the selection's hook, so no
  * choice of Chord's names it), not one rule 5a shadowed by its manifest's name.
  */
-export function shadowedByChord(row: PluginRow): boolean {
+export function shadowedByChord(row: Pick<PluginRow, "plugin" | "verdict">): boolean {
 	const { verdict } = row;
-	return verdict.kind === "shadowed" && (verdict.by.kind === "problem" || verdict.by.plugin === row.plugin);
+	return verdict.kind === "shadowed" && shadowedInStack(row.plugin, verdict.by);
 }
 
 /** Chosen: one value. */

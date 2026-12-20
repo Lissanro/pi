@@ -9,6 +9,7 @@ import { AnswerRow } from "./answer-row.tsx";
 import { CallRow } from "./call-row.tsx";
 import { EdgeRow, GapRow } from "./edge-row.tsx";
 import { EntryRow } from "./entry-row.tsx";
+import { HandedRow } from "./handed-row.tsx";
 import { FailedRow, QueuedRow, RunFailedRow } from "./live-rows.tsx";
 import { MarkerRow } from "./marker-row.tsx";
 import { LiveNestedRow, NestedRow } from "./nested-row.tsx";
@@ -52,7 +53,7 @@ export const RowView = memo(function RowView({
 			// on it together (an inner key would leave the watch on the element it replaced).
 			return <ThoughtRow key={String(row.open)} entry={row.entry} open={row.open} answeredAt={row.answeredAt} />;
 		case "results":
-			return <ResultsRow results={row.results} inline={row.placed === "inline"} />;
+			return <ResultsRow results={row.results} />;
 		case "nested":
 			return <NestedRow call={row.call} toolCall={row.toolCall} />;
 		case "live-nested":
@@ -60,13 +61,14 @@ export const RowView = memo(function RowView({
 		case "entry":
 			return <EntryRow entry={row.entry} expand={expand} />;
 		case "marker":
-			return <MarkerRow marks={row.marks} active={false} text={row.handoffText} />;
+		case "compacting":
+			return <MarkerRow row={row} />;
 		case "failed":
 			return <FailedRow entry={row.entry} />;
 		case "queued":
 			return <QueuedRow item={row.item} />;
-		case "compacting":
-			return <MarkerRow marks="compacted" active />;
+		case "handed":
+			return <HandedRow id={row.id} />;
 		case "run-failed":
 			return <RunFailedRow />;
 	}

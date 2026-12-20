@@ -1,10 +1,12 @@
-// A page attached to a terminal (`viewer.ts`) over a stand-in socket, on a real headless terminal (`running.ts`).
-// Pins: the screen first (`snapshot`, then its bytes), then live output; past `OUTPUT_WINDOW` unacknowledged it gets
-// none until it catches up, then a fresh snapshot instead of what it missed; input reaches the program; a resize sizes
-// the terminal and every viewer hears the size, the one that asked included; a malformed message is ignored; an ended
-// program ends the socket; a running terminal publishes when its program last printed live, at most once a second;
-// the headless terminal answers colour queries with the palette made from the latest page's
-// colours.
+// A page attached to a terminal (`viewer.ts`) over a stand-in socket, on a real headless terminal (`running.ts`). Pins:
+// the screen first (`snapshot`, then its bytes), then live output; past `OUTPUT_WINDOW` unacknowledged it gets none
+// until it catches up, then a fresh snapshot instead of what it missed; input reaches the program, and a page's text is
+// never a resize; a resize sizes the terminal and every viewer hears the size; a malformed message is ignored; an ended
+// program ends the socket, its final screen keeping its size; a viewer with Read alone watches: its keys are dropped,
+// its acknowledgements kept, and it never drives; the page whose person typed last drives the terminal in a drive of
+// its own, and hears when it no longer does, and so does one left alone at it whose person has Use; a resize for an
+// earlier drive changes nothing; a running terminal publishes when its program last printed live, at most once a
+// second; the headless terminal answers colour queries with the palette made from the latest page's colours.
 
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
@@ -15,6 +17,7 @@ import type { RemoteTerminal, WebSocketHandle } from "@earendil-works/p4/v1/serv
 import { ids } from "@earendil-works/p4/v1/testing";
 import type { TerminalId } from "../contract.ts";
 import { Ghostty } from "../ghostty.ts";
+import type { TerminalAccess } from "../own.ts";
 import { RunningTerminal } from "../running.ts";
 import { CLOSE_ENDED, OUTPUT_WINDOW } from "../socket-protocol.ts";
 import type { StoredTerminal } from "../store.ts";
@@ -93,15 +96,28 @@ const ROW: StoredTerminal = {
 	readAt: 0,
 };
 
-/** A running terminal attached to a stand-in machine, and a viewer on a stand-in socket. */
-function attached() {
+/** A viewer of `running` with `access` on a stand-in socket. */
+function viewerOf(running: RunningTerminal, access: TerminalAccess) {
+	const socket = new Socket();
+	// A stand-in with the members the viewer uses.
+	new Viewer(socket as unknown as WebSocketHandle, running, access).start();
+	return socket;
+}
+
+/** A running terminal attached to a stand-in machine, and a viewer with `access` on a stand-in socket. */
+function attached(access: TerminalAccess = "use") {
 	const running = new RunningTerminal(ROW, { cols: 80, rows: 24 }, ghostty, { screenChanged: () => {} });
 	const machine = remote();
 	running.attached(machine.terminal, { kind: "continued", from: 0, liveFrom: 0, cols: 80, rows: 24 });
-	const socket = new Socket();
-	// A stand-in with the members the viewer uses.
-	new Viewer(socket as unknown as WebSocketHandle, running).start();
-	return { running, machine, socket };
+	return { running, machine, socket: viewerOf(running, access) };
+}
+
+/** The drives the `driving` messages `socket` got told, in order (`null`: it drives no more). */
+function driving(socket: Socket): (number | null)[] {
+	return socket.texts.flatMap((text) => {
+		const message = text as { readonly type: string; readonly drive?: number | null };
+		return message.type === "driving" && message.drive !== undefined ? [message.drive] : [];
+	});
 }
 
 describe("a viewer", () => {
@@ -128,20 +144,19 @@ describe("a viewer", () => {
 		assert.deepEqual(socket.texts.at(-1), { type: "snapshot", cols: 80, rows: 24 });
 	});
 
-	it("passes input to the program and ignores a malformed message", () => {
+	it("passes input to the program, never a resize in text, and ignores a malformed message", () => {
 		const { machine, socket } = attached();
 		socket.emit("message", Buffer.from("ls\r"), true);
-		socket.page({ type: "resize", cols: 0, rows: 5 });
+		socket.page({ type: "resize", cols: 100, rows: 30 });
 		socket.emit("message", Buffer.from("{nope"), false);
 		assert.deepEqual(machine.written, ["ls\r"]);
 		assert.deepEqual(machine.sizes, []);
 	});
 
-	it("sizes the terminal on a resize; every viewer hears the size, the one that asked included", () => {
+	it("sizes the terminal on a resize; every viewer hears the size", () => {
 		const { running, machine, socket } = attached();
-		const other = new Socket();
-		new Viewer(other as unknown as WebSocketHandle, running).start();
-		socket.page({ type: "resize", cols: 100, rows: 30 });
+		const other = viewerOf(running, "read");
+		running.resize(100, 30);
 		assert.deepEqual(machine.sizes, [[100, 30]]);
 		assert.deepEqual(other.texts.at(-1), { type: "size", cols: 100, rows: 30 });
 		assert.deepEqual(socket.texts.at(-1), { type: "size", cols: 100, rows: 30 });
@@ -169,7 +184,7 @@ describe("a viewer", () => {
 		const ended: StoredTerminal = { ...ROW, run: { kind: "ended", at: ids.epochMs(2), exitCode: 3 } };
 		const running = new RunningTerminal(ended, { cols: 80, rows: 24 }, ghostty, { screenChanged: () => {} });
 		const socket = new Socket();
-		new Viewer(socket as unknown as WebSocketHandle, running).start();
+		new Viewer(socket as unknown as WebSocketHandle, running, "use").start();
 		assert.equal(socket.closed, undefined, "not ended yet");
 		running.attached(remote().terminal, { kind: "fresh", from: 0, liveFrom: 5, cols: 80, rows: 24 });
 		running.output(new TextEncoder().encode("final"), 0);
@@ -179,11 +194,85 @@ describe("a viewer", () => {
 		assert.equal(socket.closed, CLOSE_ENDED);
 	});
 
+	it("keeps an ended program's final screen at its size: a resize after the end changes nothing", () => {
+		const { running, machine, socket } = attached();
+		running.end(0, { ...ROW, run: { kind: "ended", at: ids.epochMs(2), exitCode: 0 } });
+		running.resize(10, 3);
+		assert.deepEqual([running.vt.cols, running.vt.rows], [80, 24], "an ended terminal was resized");
+		assert.deepEqual(machine.sizes, []);
+		assert.equal(socket.texts.filter((text) => (text as { type: string }).type === "size").length, 0);
+	});
+
 	it("ends with the program", () => {
 		const { running, socket } = attached();
 		running.end(2, { ...ROW, run: { kind: "ended", at: ids.epochMs(2), exitCode: 2 } });
 		assert.deepEqual(socket.texts.at(-1), { type: "ended", exitCode: 2 });
 		assert.equal(socket.closed, CLOSE_ENDED);
+	});
+});
+
+describe("a watching viewer (Read alone)", () => {
+	it("gets the screen and live output", () => {
+		const { running, socket } = attached("read");
+		running.output(new TextEncoder().encode("hello"), 0);
+		assert.deepEqual(socket.texts[0], { type: "snapshot", cols: 80, rows: 24 });
+		assert.equal(new TextDecoder().decode(socket.frames.at(-1)), "hello");
+	});
+
+	it("drops its keys", () => {
+		const { machine, socket } = attached("read");
+		socket.emit("message", Buffer.from("rm -rf ~\r"), true);
+		assert.deepEqual(machine.written, [], "a watcher's keys reached the program");
+	});
+
+	it("never drives, also alone at the terminal", () => {
+		const { socket } = attached("read");
+		assert.deepEqual(driving(socket), [], "a watcher drove the terminal");
+	});
+
+	it("keeps its acknowledgements: past the window it catches up to a fresh snapshot", () => {
+		const { running, socket } = attached("read");
+		const chunk = new Uint8Array(64 * 1024).fill(0x61);
+		for (let at = 0; at < 6; at++) running.output(chunk, at * chunk.length);
+		const sent = socket.frames.length;
+		running.output(chunk, 6 * chunk.length);
+		assert.equal(socket.frames.length, sent, "nothing more while behind");
+		socket.page({ type: "ack", bytes: 7 * chunk.length });
+		assert.deepEqual(socket.texts.at(-1), { type: "snapshot", cols: 80, rows: 24 });
+	});
+});
+
+describe("who drives a terminal's size", () => {
+	it("is the viewer alone at it whose person has Use; a second viewer's attaching changes nothing", () => {
+		const { running, socket } = attached();
+		const other = viewerOf(running, "use");
+		assert.deepEqual([driving(socket), driving(other)], [[1], []]);
+	});
+
+	it("is the viewer whose person typed last, until another types", () => {
+		const { running, socket } = attached();
+		const other = viewerOf(running, "use");
+		socket.emit("message", Buffer.from("a"), true);
+		other.emit("message", Buffer.from("b"), true);
+		assert.deepEqual([driving(socket), driving(other)], [[1, null], [2]]);
+	});
+
+	it("is the viewer the others left alone at the terminal", () => {
+		const { running, socket } = attached();
+		const other = viewerOf(running, "use");
+		other.emit("message", Buffer.from("b"), true);
+		other.close(1000);
+		assert.deepEqual(driving(socket), [1, null, 3]);
+	});
+
+	it("takes a resize for the current drive only: one asked in an earlier drive changes nothing", () => {
+		const { running, machine, socket } = attached();
+		const other = viewerOf(running, "use");
+		socket.emit("message", Buffer.from("a"), true);
+		other.emit("message", Buffer.from("b"), true);
+		running.resizeFor(1, 100, 30);
+		running.resizeFor(2, 90, 20);
+		assert.deepEqual(machine.sizes, [[90, 20]], "a resize of an ended drive sized the terminal");
 	});
 });
 

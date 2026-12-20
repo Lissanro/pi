@@ -41,6 +41,15 @@
 	color: var(--semantic-color-icon-primary);
 }
 
+.head:has(> .headText > :only-child),
+.head[data-settings-drawer-head] {
+	align-items: center;
+}
+
+.head[data-settings-drawer-head] {
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
 .kindIcon > svg {
 	inline-size: var(--semantic-dimension-size-icon);
 	block-size: var(--semantic-dimension-size-icon);
@@ -87,12 +96,44 @@
 	display: none;
 }
 
-/* "Edit where it lives ›" under a thing from above's lines: quiet, at the rows' start. */
-.whereItLives {
-	align-self: flex-start;
+/* The rows under a thing from above's lines: drawn over the face's gap, so their last line is the next list's first. */
+.fromRows {
+	display: flex;
+	flex-direction: column;
+	margin-block-end: calc(
+		-1 *
+		(var(--semantic-dimension-space-gap-x-small) + var(--semantic-dimension-border-width-small))
+	);
 }
 
 /* The way up ("‹ Webshop Settings", settings-up.tsx): at the face's top, at the start. */
 .up {
 	align-self: flex-start;
+	max-inline-size: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: start;
+}
+
+.up,
+.quiet {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+	min-block-size: var(--semantic-dimension-size-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+@media (hover: hover) {
+	.up:hover,
+	.quiet:enabled:hover {
+		color: var(--semantic-color-text-primary);
+	}
+}
+
+@media (width < 48rem) {
+	.up,
+	.quiet {
+		min-block-size: var(--semantic-dimension-size-large);
+	}
 }

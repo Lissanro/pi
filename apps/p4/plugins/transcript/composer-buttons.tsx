@@ -21,7 +21,7 @@ import { type ComposerButtonProps, type ComposerPart, ComposerParts } from "./co
 import { messages } from "./messages.ts";
 
 /** A button entry of `ComposerParts`. */
-type ButtonPart = Extract<ComposerPart, { readonly slot: "controls" | "footer" }>;
+type ButtonPart = Extract<ComposerPart, { readonly slot: "controls" | "footer" | "below" }>;
 
 /** How many buttons of a slot a phone shows before the rest go into More. */
 const PHONE_BUTTONS = 2;
@@ -44,11 +44,12 @@ export function ComposerButtons(props: { readonly slot: ButtonPart["slot"]; read
 		[actions, where],
 	);
 	if (buttons.length === 0) return null;
-	const shown = narrow ? buttons.slice(0, PHONE_BUTTONS) : buttons;
+	// The row under the frame wraps instead: it has the column's width to itself.
+	const shown = narrow && slot !== "below" ? buttons.slice(0, PHONE_BUTTONS) : buttons;
 	const more = buttons.slice(shown.length);
 	return (
 		<>
-			{shown.map(({ part, button: Button }) => (
+			{shown.map(({ part, component: Button }) => (
 				// biome-ignore lint/a11y/noStaticElementInteractions: no control of its own; it keeps a press on its button from moving the focus.
 				<span className={styles.entry} key={part} onMouseDown={keepFocus}>
 					<Button {...button} />
@@ -113,7 +114,7 @@ function MoreButtons(props: { readonly buttons: readonly ButtonPart[]; readonly 
 						finalFocus={false}
 						initialFocus={false}
 					>
-						{props.buttons.map(({ part, button: Button }) => (
+						{props.buttons.map(({ part, component: Button }) => (
 							// A pick closes the menu once the button acted (its click, also a key's, bubbles here after).
 							// biome-ignore lint/a11y/noStaticElementInteractions lint/a11y/useKeyWithClickEvents: no control of its own; its button is the one (Enter and Space click it).
 							<div

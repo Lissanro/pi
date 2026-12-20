@@ -1,66 +1,67 @@
 // What the main area shows, named in the window's title bar (`TitleBarTitle`), only while the rail is out of view (a
 // phone, whose rail is a closed drawer; a collapsed sidebar): the expanded rail selects what shows, so then the bar
 // names nothing, and without it nothing else would say what the reader is working on. The title is the session or the
-// focus by its name (a subagent's breadcrumb for a session bound to one), the subtitle the place it is in, none for
+// focus by its name, the subtitle the place it is in, none for
 // Global: every path starts there, so it says nothing (names.md, "The root on the page"). Nothing is
 // held while the rail shows. Settings faces, the start screen and the Plugins page name themselves in their content.
+// What the title shows is the `CodingScreenTitle` token's (the built-in here, or a plugin's replacement).
 
 import { Pi, type SessionId } from "@earendil-works/p4/v1";
-import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import { GroupIcon, PersonIcon, type Target, useKindIcon, useLocate, useNames } from "@earendil-works/p4/v1/web";
 import { TitleBarTitle } from "@earendil-works/p4/v1/web/chrome";
-import { SubagentTitle } from "@earendil-works/p4/v1/web/subagents";
-import { type ComponentType, useContext } from "react";
+import { type ComponentType, useContext, useMemo } from "react";
 import { RailHidden } from "./app-frame.tsx";
 import styles from "./coding.module.css";
+import { type CodingScreenShows, CodingScreenTitle, type CodingScreenTitleProps } from "./contract.web.ts";
 import { HeaderMark } from "./session-header.tsx";
 
 /**
- * Session `session`'s title in the title bar while the rail is out of view: its status mark and name, or, bound to a
- * `subagent`'s `conversation`, its breadcrumb; the place it is in under it.
+ * Session `session`'s title in the title bar while the rail is out of view (`CodingScreenTitle`; the built-in: its
+ * status mark, name and place).
  */
-export function SessionTitle(props: {
-	readonly session: SessionId;
-	readonly conversation: ConversationKey | undefined;
-	readonly subagent: boolean;
-}) {
-	return useContext(RailHidden) ? <ShownSessionTitle {...props} /> : null;
+export function SessionTitle({ session }: { readonly session: SessionId }) {
+	const shows = useMemo(() => ({ kind: "session", session }) as const, [session]);
+	return useContext(RailHidden) ? <CodingScreenTitle BuiltIn={BuiltInTitle} shows={shows} /> : null;
 }
 
-/** The session's title (see `SessionTitle`), its name and place from its `Locate`, which the page holds anyway. */
-function ShownSessionTitle({
-	session,
-	conversation,
-	subagent,
-}: {
-	readonly session: SessionId;
-	readonly conversation: ConversationKey | undefined;
-	readonly subagent: boolean;
-}) {
+/** The focus `target`'s title in the title bar while the rail is out of view (`CodingScreenTitle`). */
+export function FocusTitle({ target }: { readonly target: Target }) {
+	const shows = useMemo(() => ({ kind: "focus", target }) as const, [target]);
+	return useContext(RailHidden) ? <CodingScreenTitle BuiltIn={BuiltInTitle} shows={shows} /> : null;
+}
+
+/** The built-in `CodingScreenTitle`. */
+export function CodingScreenTitleImpl({ shows }: CodingScreenTitleProps) {
+	return <BuiltInTitle shows={shows} />;
+}
+
+/** The built-in title of what shows, by its kind. */
+function BuiltInTitle({ shows }: { readonly shows: CodingScreenShows }) {
+	switch (shows.kind) {
+		case "session":
+			return <ShownSessionTitle session={shows.session} />;
+		case "focus":
+			return <ShownFocusTitle target={shows.target} />;
+	}
+}
+
+/** The session's title: its status mark and name, the place it is in, from its `Locate`, which the page holds anyway. */
+function ShownSessionTitle({ session }: { readonly session: SessionId }) {
 	const shown = useShown({ kind: "workspace", workspace: session });
 	return (
 		<TitleBarTitle
-			icon={subagent ? undefined : <HeaderMark session={session} />}
+			icon={<HeaderMark session={session} />}
 			subtitle={shown.place}
 			title={
-				subagent && conversation !== undefined ? (
-					<SubagentTitle conversation={conversation} session={session} />
-				) : (
-					<span className={styles.titleName} data-coding-title="session">
-						{shown.name}
-					</span>
-				)
+				<span className={styles.titleName} data-coding-title="session">
+					{shown.name}
+				</span>
 			}
 		/>
 	);
 }
 
-/** The focus `target`'s title in the title bar while the rail is out of view: its kind's icon, its name, its place. */
-export function FocusTitle({ target }: { readonly target: Target }) {
-	return useContext(RailHidden) ? <ShownFocusTitle target={target} /> : null;
-}
-
-/** The focus's title (see `FocusTitle`). */
+/** The focus's title: its kind's icon, its name, the place it is in. */
 function ShownFocusTitle({ target }: { readonly target: Target }) {
 	const { name, place, Icon } = useShown(target);
 	return (

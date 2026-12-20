@@ -9,6 +9,7 @@ import {
 	constant,
 	deny,
 	invalid,
+	isLoopback,
 	type NativeWatchable,
 	obj,
 	opt,
@@ -30,6 +31,11 @@ import { McpFilesKind } from "./files-kind.ts";
 /** The problem `status` holds: none while connected, or while connecting the first time. */
 export function statusProblem(status: McpStatus): Problem | null {
 	return status.kind === "connected" ? null : status.problem;
+}
+
+/** Whether a server in `status` asks a person to sign in: what its Settings and the agents' ask both show Sign in for. */
+export function asksSignIn(status: McpStatus): boolean {
+	return status.kind === "signIn";
 }
 
 /**
@@ -99,14 +105,6 @@ export function serverKey(namespace: string, url: string, machine: MachineId): M
 	// The one mint of a server's key.
 	return (isLoopback(parsed) ? `${key}|${machine}` : key) as McpServerKey;
 }
-
-/** Whether `url`'s host is this machine's own: `localhost`, `127.0.0.0/8` or `::1` (`URL.hostname`'s `[::1]`). */
-export function isLoopback(url: URL): boolean {
-	return LOOPBACK_HOST.test(url.hostname);
-}
-
-/** A loopback host as `URL.hostname` writes it. */
-const LOOPBACK_HOST = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
 
 /**
  * The person `caller` is: the sign-ins (an MCP server's Edit, an MCP files thing's) are people's; server code and the

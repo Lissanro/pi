@@ -17,6 +17,7 @@ import {
 	type OrderedMember,
 	type P4Principal,
 	type PluginRow,
+	type PluginRowKey,
 	type Schema,
 	type Static,
 	sortedSplices,
@@ -28,20 +29,22 @@ import {
 	pluginTopicNames,
 	readPluginFile,
 	ServerRuntime,
+	type SwitchProjection,
 	statPluginFile,
 } from "@earendil-works/p4/v1/server";
 import {
 	ControlPlugins,
 	FailingOrder,
+	PageErrorOrder,
 	type PluginDetails,
 	PluginEntryOrder,
-	type PluginRowKey,
 	ProblemOrder,
 	TOPICS_PAGE,
 	type TopicRow,
 } from "./contract.ts";
 import { controlPlugin } from "./plugin.ts";
-import { entryRows, failingRows, needsOf, pluginsStatus } from "./plugin-states.ts";
+import { switchedAnswer } from "./plugin-list.ts";
+import { applyChangesOf, entryRows, failingRows, needsOf, pluginsStatus, toApplyOf } from "./plugin-states.ts";
 import { restartSupervised } from "./restart.ts";
 import { SourcesObject } from "./sources-object.ts";
 
@@ -53,9 +56,10 @@ const NO_SUPERVISOR = "control: no supervisor would start the server again";
  * values it is made of, and lets them go with its last window; see the file's head).
  */
 const PluginLists = controlPlugin.local("plugin-lists", {
-	version: 2,
+	// 3: the errors pages hit (`pageErrors`).
+	version: 3,
 	params: {},
-	members: { plugins: PluginEntryOrder, problems: ProblemOrder, failing: FailingOrder },
+	members: { plugins: PluginEntryOrder, problems: ProblemOrder, failing: FailingOrder, pageErrors: PageErrorOrder },
 });
 
 /** How many plugin folders a holder of `plugins` gets at first, and each `more` adds. */
@@ -69,8 +73,16 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 		return {
 			plugins: self.ordered(
 				spliced(
-					[view().discovery, view().marks, view().failures, view().applied, view().owed] as const,
-					([rows, marks, failures, applied, owed]) => entryRows(rows.plugins, { marks, failures, applied, owed }),
+					[
+						view().discovery,
+						view().marks,
+						view().failures,
+						view().applied,
+						view().owed,
+						view().projection,
+					] as const,
+					([rows, marks, failures, applied, owed, projection]) =>
+						entryRows(rows.plugins, { marks, failures, applied, owed, projection }),
 					PluginEntryOrder,
 				),
 			),
@@ -84,6 +96,10 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 			failing: self.ordered(
 				spliced([view().failures] as const, ([failures]) => failingRows(failures), FailingOrder),
 			),
+			// The base's entries, oldest first: the order's.
+			pageErrors: self.ordered(
+				spliced([view().pageErrors] as const, ([errors]) => [...errors.errors], PageErrorOrder),
+			),
 		};
 	});
 	host.serve(
@@ -96,29 +112,44 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 			const marks = self.follow((observer, ctx) => view().marks(observer, ctx));
 			const failures = self.follow((observer, ctx) => view().failures(observer, ctx));
 			const policy = self.follow((observer, ctx) => view().policy(observer, ctx));
+			const projection = self.follow((observer, ctx) => view().projection(observer, ctx));
+			const discovery = self.follow((observer, ctx) => view().discovery(observer, ctx));
+			const owed = self.follow((observer, ctx) => view().owed(observer, ctx));
 			self.onLive(async () => view().recordBases());
 			const plugins = self.list("plugins", lists.plugins, { first: PLUGIN_ROWS_WINDOW });
+			// Over every row, never only the window a page loaded.
+			const toApply = self.derive([discovery, marks, owed], ([rows, given, debts]) =>
+				toApplyOf(rows.plugins, given, debts),
+			);
 			return {
 				// A derive's equal value sends nothing: a worker starting or stopping changes the chip only when it says so.
-				status: self.derive([marks, failures, policy, sources.available], ([given, failed, device, updates]) =>
-					pluginsStatus(given, failed, device, updates),
+				status: self.derive(
+					[failures, marks, policy, toApply, sources.available],
+					([failed, given, device, changes, updates]) => pluginsStatus(failed, given, device, changes, updates),
 				),
+				toApply,
 				plugins: plugins.value,
 				problems: self.list("problems", lists.problems).value,
 				failing: self.list("failing", lists.failing).value,
+				// Whole: at most 20 a plugin.
+				pageErrors: self.list("page-errors", lists.pageErrors).value,
 				marks,
 				lastApply: self.follow((observer, ctx) => view().lastApply(observer, ctx)),
 				supervised: constant(runtime.value.supervised),
 				policy,
 				apply: async (_args, ctx) => ({ seq: (await runtime.value.apply(ctx)).record.seq }),
+				// The same values `toApply` counts, read now.
+				changes: async () => applyChangesOf(discovery.value.plugins, marks.value, owed.value),
 				restart: async (_args, ctx) => restartSupervised(runtime.value, NO_SUPERVISOR, ctx),
-				switch: (request, ctx) => runtime.value.plugins.change({ kind: "switch", request }, ctx),
+				switch: async (request, ctx) =>
+					switchedAnswer(runtime.value, await runtime.value.plugins.change({ kind: "switch", request }, ctx), ctx),
+				recheck: (key, ctx) => runtime.value.plugins.recheck(key, ctx),
 				more: (ctx) => plugins.more(ctx),
-				details: async (key) => detailsOf(view().rows(), key),
+				details: async (key) => detailsOf(view().rows(), key, projection.value),
 				file: async ({ file, ...key }, ctx) => {
 					const location = locationOf(view().rows(), key);
 					// A topic is one the plugin lists, checked before anything is read.
-					if (file.kind === "topic" && !(await pluginTopicNames(location)).includes(file.topic))
+					if (file.kind === "topic" && !(await pluginTopicNames(location, ctx)).includes(file.topic))
 						throw invalid("args", NO_TOPIC);
 					return readPluginFile(location, file, ctx);
 				},
@@ -127,6 +158,7 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 				sources: self.list("sources", sources.rows).value,
 				updates: sources.updates,
 				lookUp: (args, ctx) => sources.lookUp(args, ctx),
+				cancel: (args, ctx) => sources.cancel(args, ctx),
 				install: (args, ctx) => sources.install(args, ctx),
 				removeSource: (args, ctx) => sources.removeSource(args, ctx),
 				update: (args, ctx) => sources.update(args, ctx),
@@ -157,15 +189,23 @@ function locationOf(rows: PluginRows, key: PluginRowKey): PluginLocation {
 	return location;
 }
 
-/** One plugin's details (see `PluginDetails`): who requires it is the snapshot's index of dependents, never a walk. */
-function detailsOf(rows: PluginRows, key: PluginRowKey): PluginDetails {
+/**
+ * One plugin's details (see `PluginDetails`): who requires it is the snapshot's index of dependents, never a walk; what
+ * of its requirements don't run with it by the projection's switches, as the page's rows show them.
+ */
+function detailsOf(rows: PluginRows, key: PluginRowKey, projection: SwitchProjection): PluginDetails {
 	const row = rowOf(rows, key);
 	// Only a chosen row holds its name: a refused or shadowed copy saying it is no one's requirement.
 	const name = row.verdict.kind === "chosen" ? row.manifest?.name : undefined;
+	const shown = new Map(projection.map(({ plugin, switch: current }) => [plugin, current] as const));
 	return {
 		warnings: [...row.warnings],
 		requires: [...(row.manifest?.requires ?? [])],
-		needs: needsOf(row, (required) => rows.byName(required)),
+		needs: needsOf(row, (required) => {
+			const holder = rows.byName(required);
+			// The holder's switch as the projection shows it, as the page's rows do.
+			return holder === undefined ? undefined : (shown.get(required) ?? holder.switch);
+		}),
 		neededBy: name === undefined ? [] : [...rows.neededBy(name)],
 		docs: row.docs,
 		folder: row.dir,
@@ -178,7 +218,7 @@ async function topicsOf(
 	after: string | null,
 	ctx: Context,
 ): Promise<{ readonly topics: TopicRow[]; readonly more: boolean }> {
-	const names = await pluginTopicNames(location);
+	const names = await pluginTopicNames(location, ctx);
 	const from = after === null ? 0 : names.findIndex((topic) => topic > after);
 	const page = from === -1 ? [] : names.slice(from, from + TOPICS_PAGE);
 	const topics: TopicRow[] = [];

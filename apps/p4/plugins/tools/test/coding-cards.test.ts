@@ -1,15 +1,17 @@
 // The coding tools' cards in the steps view of the coding app's session area in a browser, at a phone's width and a
 // desktop's, on calls written as Durable writes them (`cards-page.ts`, `test/steps-page.ts`): what only a browser lays
 // out or loads: a failed step's exit code whole at the end of its title's line; a read of a picture opens to the
-// picture alone, which opens the viewer as a history step (pushState) that Back closes, and Download saves it through a
+// picture alone, which opens the viewer as a history step (pushState) that Back closes (on a phone above the steps
+// sheet, in its entry: Back closes both), and Download saves it through a
 // link; a command's block scrolls nothing sideways but its code, its whole output's lines drawn one a line, as written
-// (empty lines and trailing spaces kept); one long line scrolls sideways in its block on a phone and wraps on a desktop,
-// nothing to open either way; an edit's diff
-// fills as wide as its widest line, the edit and the write colored in their files' languages. Where the files are on
+// (empty lines and trailing spaces kept); one long line wraps at both widths, nothing scrolling sideways and nothing
+// to open; an edit's diff
+// fills across its block, its long lines wrapped, the edit and the write colored in their files' languages. Where the files are on
 // the session's machine (`~/p3`, Deploy fix's folder): a read picture's file chip opens the picture full screen;
-// Open in tab takes it to the File pane (the viewer gone), whose picture opens full screen in
-// turn, Back closing it; a command's path at a line opens its file there, the line marked and in sight. The cards' words,
-// blocks, toggles and marks at both widths are on page stand-ins (`coding-cards.stand-ins.test.tsx`, ERNDL-1768). Shots
+// Open in tab takes it to the File pane (the viewer gone), whose picture opens full screen in turn, Back closing it; a
+// command's path at a line opens its file there, the line marked and in sight (one naming no file says so at the link). The
+// cards' words, blocks, toggles and marks at both widths are on page stand-ins (`coding-cards.stand-ins.test.tsx`,
+// ERNDL-1768). Shots
 // in `SHOTS` (`coding-cards-<case>-<width>`). Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
@@ -145,7 +147,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 				const panel = await page.browser.evaluate<string>(
 					`document.querySelector(${JSON.stringify(`${step(0)} [role="region"]`)}).innerText.trim()`,
 				);
-				assert.equal(panel, "Image", "the picture is the output: nothing after it");
+				assert.match(panel, /\nImage$/, "the picture is the output, after the file's chip: nothing after it");
 				assert.equal(await page.browser.evaluate(HARNESS_SHOWN), false);
 				await page.browser.settled("[data-transcript-steps]");
 				await page.browser.screenshot(join(SHOTS, `coding-cards-image-${width}.png`));
@@ -156,16 +158,21 @@ for (const viewport of [PHONE, DESKTOP]) {
 				await page.browser.wait(
 					`document.querySelector("[data-transcript-viewer] img[data-image-viewer-picture]")?.naturalWidth === 192`,
 				);
-				await moved(page, seen, ["pushState"], "the viewer opened: a step");
+				// On a phone the steps view is a sheet already: the viewer opens above it in the sheets' one entry.
+				await moved(page, seen, viewport.phone ? [] : ["pushState"], "the viewer opened: a step");
 				// Grown from its thumbnail onto the dark stage: the shot once the flight ended.
 				await page.browser.wait(`document.getAnimations().every((animation) => animation.playState !== "running")`);
 				await page.browser.screenshot(join(SHOTS, `coding-cards-viewer-${width}.png`));
 				await page.browser.back();
 				await page.browser.wait(`!(${VIEWER_SHOWN})`);
-				assert.equal((await page.browser.history()).index, index, "Back closed the viewer, the page as it was");
+				// On a phone Back closes the sheets' stack: the viewer and the steps sheet under it.
 				assert.equal(
-					await page.browser.evaluate(`document.querySelector(${JSON.stringify(picture)}) !== null`),
-					true,
+					(await page.browser.history()).index,
+					viewport.phone ? index - 1 : index,
+					"Back closed the viewer, the page as it was",
+				);
+				await page.browser.wait(
+					`(document.querySelector(${JSON.stringify(picture)}) !== null) === ${!viewport.phone}`,
 				);
 				noErrors(w);
 			} finally {
@@ -227,7 +234,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 		});
 
 		it(
-			"a command's path at a line opens its file at that line, marked and in sight",
+			"a command's path at a line opens its file at that line, marked and in sight; one naming no file says so",
 			{ skip: viewport.phone },
 			async () => {
 				const { w } = await areaWorld(viewport);
@@ -243,13 +250,28 @@ for (const viewport of [PHONE, DESKTOP]) {
 					await showSteps(page, 1);
 					await openStep(page, 0);
 					const link = `${step(0)} [data-tools-path="src/app.ts"]`;
+					const gone = `${step(0)} [data-tools-path="src/gone.ts"]`;
 					await page.browser.wait(`document.querySelector(${JSON.stringify(link)}) !== null`);
+					// Both link from their form; a press on the one naming no file searches, says so at the link, and keeps it.
+					await page.browser.click(gone);
+					await page.browser.wait(
+						`document.querySelector("[data-files-link-none]")?.textContent.includes("src/gone.ts") === true`,
+					);
 					assert.equal(
-						await page.browser.evaluate(
-							`document.querySelector('${step(0)} [data-tools-path="src/gone.ts"]') === null`,
-						),
+						await page.browser.evaluate(`document.querySelector(${JSON.stringify(gone)}) !== null`),
 						true,
-						"a path naming no file stays words",
+					);
+					for (const type of ["keyDown", "keyUp"])
+						await page.browser.call("Input.dispatchKeyEvent", {
+							type,
+							key: "Escape",
+							code: "Escape",
+							windowsVirtualKeyCode: 27,
+						});
+					assert.equal(
+						await page.browser.evaluate(`document.querySelector("[data-files-file]") === null`),
+						true,
+						"a path naming no file opens nothing",
 					);
 					await page.browser.click(link);
 					const mark = `[data-files-file] [data-files-text] [data-files-line-mark="150"]`;
@@ -321,6 +343,16 @@ for (const viewport of [PHONE, DESKTOP]) {
 					for (let index = 0; index < COMMANDS.length; index++) await openStep(page, index);
 					assert.equal(await page.browser.evaluate(NO_SIDEWAYS), true, "nothing scrolls sideways but code");
 					await page.browser.settled("[data-transcript-steps]");
+					const fold = await page.browser.evaluate(`(() => {
+						const block = document.querySelector('${step(0)} [data-tools-code]');
+						const code = block.querySelector('[data-code-snippet]').getBoundingClientRect();
+						const button = block.querySelector('button[aria-expanded]');
+						const target = button.getBoundingClientRect();
+						const label = document.createRange();
+						label.selectNodeContents(button.firstChild);
+						return { inset: label.getBoundingClientRect().left - code.left, gap: target.top - code.bottom, height: target.height };
+					})()`);
+					assert.deepEqual(fold, { inset: 0, gap: 2, height: 48 }, "a flush disclosure with a full phone target");
 					await page.browser.screenshot(join(SHOTS, `coding-cards-command-${width}.png`));
 					await page.browser.click(`${step(0)} [data-tools-code] > button[aria-expanded]`);
 					await page.browser.wait(
@@ -358,7 +390,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 			},
 		);
 
-		it("one long line scrolls sideways in its block on a phone and wraps on a desktop: nothing to open", async () => {
+		it("one long line wraps: nothing scrolls sideways, nothing to open", async () => {
 			const { w } = await areaWorld(viewport);
 			try {
 				const { page } = w;
@@ -378,8 +410,8 @@ for (const viewport of [PHONE, DESKTOP]) {
 					await page.browser.evaluate(
 						`[...document.querySelectorAll('${step(0)} [data-code-snippet] *')].some((e) => e.scrollWidth > e.clientWidth + 1 && !["visible", "hidden", "clip"].includes(getComputedStyle(e).overflowX))`,
 					),
-					viewport.phone,
-					viewport.phone ? "it scrolls sideways in its block" : "it wraps: nothing scrolls sideways",
+					false,
+					"it wraps: nothing scrolls sideways",
 				);
 				assert.equal(await page.browser.evaluate(NO_SIDEWAYS), true, "nothing else scrolls sideways");
 				noErrors(w);
@@ -388,10 +420,10 @@ for (const viewport of [PHONE, DESKTOP]) {
 			}
 		});
 
-		// The phone's run: a diff's fills as wide as its widest line where the code scrolls sideways, and the code's colors
+		// The phone's run: a diff's fills across its block, its long lines wrapped, and the code's colors
 		// (a block colors the lines in view). Its marks and texts at both widths: `coding-cards.stand-ins.test.tsx`.
 		it(
-			"an edit's diff fills span its widest line; the edit and the write colored in their files' languages",
+			"an edit's diff fills span its block; the edit and the write colored in their files' languages",
 			{ skip: !viewport.phone },
 			async () => {
 				const { w } = await areaWorld(viewport);
@@ -400,7 +432,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 					await write(w, CHANGES, "Fixed the import.");
 					await showSteps(page, CHANGES.length);
 					for (let index = 0; index < CHANGES.length; index++) await openStep(page, index);
-					// Every line's fill as wide as the widest line, also where the code scrolls sideways (a phone).
+					// Every line's fill across the block, its lines wrapped (a phone).
 					assert.equal(
 						await page.browser.evaluate(`(() => {
 						const lines = document.querySelector('${step(0)} [data-tools-code-lines]');
@@ -408,7 +440,7 @@ for (const viewport of [PHONE, DESKTOP]) {
 							&& lines.scrollWidth <= lines.offsetWidth;
 					})()`),
 						true,
-						"a diff's fills span its widest line",
+						"a diff's fills span its block",
 					);
 					// Colored in the files' languages: JavaScript's `import` in the diff, TypeScript's `export` in the content.
 					for (const [index, word] of [

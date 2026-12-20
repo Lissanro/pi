@@ -88,6 +88,7 @@ import { type PathAsker, PresencePaths } from "./presence-paths.ts";
 import { partyInherited } from "./previews.ts";
 import { type MovePulseSource, Pulses } from "./pulses.ts";
 import type { RoleAnswer } from "./role-at.ts";
+import { rolePersons } from "./role-persons.ts";
 import { type RolePlacesChange, type RolePlacesSource, RolePlacesView } from "./role-places.ts";
 import { type Answer, GONE, sameAnswer, type ThingHere, thingAnswerOf, type WorkspaceAccess } from "./rules.ts";
 import { admin } from "./rungs.ts";
@@ -285,7 +286,10 @@ const NO_KEYS: ReadonlySet<PartyKey | PersonId> = new Set();
  */
 export type WorldSources = {
 	readonly kinds: () => Kinds;
-	/** The policy installed when the World is made (`policyChanged` tells each later one). */
+	/**
+	 * The policy installed now: read when the World is made and when the kinds change (the store installs a new
+	 * registration's policy with it); `policyChanged` tells each later one.
+	 */
 	readonly policy: () => PolicyNow;
 	readonly catalog: () => MakeCatalog;
 	readonly marks: () => ReadonlyMap<string, TableItem<Mark>>;
@@ -414,17 +418,18 @@ export class World {
 	 */
 	readonly #links = new Set<RowsSource>();
 	/**
-	 * The Pi-wide lists among them (the owners' `AllInviteLinks`, `AllGroups` and `AllPeople`), filed at Pi: asked again whole by any
-	 * change of links, role rows, presence (groups and their members), names or workspaces anywhere.
+	 * The Pi-wide lists among them (the owners' `AllInviteLinks`, `AllGroups` and `AllPeople`; the server's
+	 * `RolePersons`), filed at Pi: asked again whole by any change of links, role rows, presence (groups and their
+	 * members), names or workspaces anywhere.
 	 */
-	readonly #everywhere = new Set<RowsSource>();
+	readonly #everywhere = new Set<AskedSource>();
 	/**
 	 * The selected links' people lists among them (`InviteLink`), with their link: asked again as the links lists are
 	 * (`#showsLinks`), and at their link's expiry.
 	 */
 	readonly #linkPeople = new Map<RowsSource, InviteId>();
 	/**
-	 * The confirmations' previews among them (`InvitePreview`, `InviteAgents`, `PrivatePreview`), filed at their
+	 * The confirmations' previews among them (`InviteAgents`, `PrivatePreview`), filed at their
 	 * workspace: asked again by anything available there changing (a watched workspace) and by every presence change
 	 * (role rows, groups, members: the rows they walk), as the pickers are; one per open sheet.
 	 */
@@ -487,8 +492,9 @@ export class World {
 	readonly views: Views;
 	/** The access rules over the caches as adopted, with the memos (`access-rules.ts`). */
 	readonly rules: AccessRules;
-	/** The policy installed now (`policyChanged`). */
+	/** The policy installed now (`policyChanged`, `kindsChanged`). */
 	#policy: PolicyNow;
+	readonly #installedPolicy: () => PolicyNow;
 	/** The `ThingBlocks` watchers, by their thing. */
 	readonly #judged = new Map<ThingId, Set<JudgedWatch>>();
 	/** Pi's id, once read (`pi`). */
@@ -513,6 +519,7 @@ export class World {
 		context: Context,
 	) {
 		this.c = c;
+		this.#installedPolicy = policy;
 		this.#policy = policy();
 		this.#readArchived = archived;
 		this.#kinds = kinds;
@@ -596,10 +603,12 @@ export class World {
 	}
 
 	/**
-	 * The kinds changed (a plugin loaded, reloaded or removed), the store's snapshot of them installed: every memo is
-	 * dropped, every view and list asked (the kinds' rung tables read anew), every Selection's view resolved again.
+	 * The kinds changed (a plugin loaded, reloaded or removed), the store's snapshot of them installed with the policy
+	 * over them (a new registration's lock gated already): every memo is dropped, every view and list asked (the kinds'
+	 * rung tables read anew), every Selection's view resolved again.
 	 */
 	kindsChanged(): void {
+		this.#policy = this.#installedPolicy();
 		this.#catalog = undefined;
 		this.#accessAnew();
 		this.#rolePlacesRecataloged();
@@ -1594,8 +1603,7 @@ export class World {
 		if (source.list === "agents" && newestFirst(source)) this.#newestFirst.add(list);
 		if (source.list === "links" || source.list === "allLinks") this.#links.add(list);
 		if (source.list === "linkPeople") this.#linkPeople.set(list, source.invite);
-		if (source.list === "invitePreview" || source.list === "inviteAgents" || source.list === "privateLeaving")
-			this.#previews.add(list);
+		if (source.list === "inviteAgents" || source.list === "privateLeaving") this.#previews.add(list);
 		const shared = source.list === "share" && source.thing !== "" ? source.thing : undefined;
 		if (shared !== undefined) addTo(this.#thingShares, shared, list);
 		if (piWide) this.#everywhere.add(list);
@@ -1622,6 +1630,7 @@ export class World {
 		if (source.kind === "place") return this.#attachPlaced(source, observer);
 		if (source.kind === "inherited") return this.#attachInherited(source, observer);
 		if (source.kind === "roles") return this.#attachRoles(source, observer);
+		if (source.kind === "rolePersons") return this.#attachRolePersons(source, observer);
 		const reads = this.listReads();
 		const { workspace, asker } = source;
 		const spec = {
@@ -1648,6 +1657,23 @@ export class World {
 		const value = this.#fileList(
 			new ValueSource({ workspace: source.workspace, asker: source.asker, compute, ...UNKEYED }, observer),
 		);
+		const answer = value.start();
+		return { value: answer, detach: () => this.#detachList(value) };
+	}
+
+	/**
+	 * Attaches the persons with a role at a live place at or below the source's workspace (`RolePersons`,
+	 * `rolePersons`), filed there and asked again as the Pi-wide lists are (`#everywhere`).
+	 */
+	#attachRolePersons(
+		source: KeyedSource & { readonly kind: "rolePersons" },
+		observer: FollowObserver<unknown>,
+	): FollowAttachment<unknown> {
+		const reads = this.listReads();
+		const workspace = this.#resolved(source.workspace);
+		const compute = () => ({ value: rolePersons(reads, workspace), named: [] });
+		const value = this.#fileList(new ValueSource({ workspace, asker: source.asker, compute, ...UNKEYED }, observer));
+		this.#everywhere.add(value);
 		const answer = value.start();
 		return { value: answer, detach: () => this.#detachList(value) };
 	}
@@ -2095,7 +2121,7 @@ export class World {
 		this.#newestFirst.delete(list);
 		if (list instanceof RowsSource && (this.#links.delete(list) || this.#linkPeople.delete(list)))
 			this.#linkExpiries.dropOwner(list);
-		if (list instanceof RowsSource) this.#everywhere.delete(list);
+		this.#everywhere.delete(list);
 		this.#previews.delete(list);
 		for (const key of this.#shown.get(list) ?? []) removeFrom(this.#showing, key, list);
 		this.#shown.delete(list);
@@ -2485,7 +2511,8 @@ export class World {
 
 	/**
 	 * What a new session's own agents get in `view`'s workspace (`NEW_AGENTS`): on each available thing the ticks
-	 * Participant has for agents (`AccessRules.newAgentsTicks`); the last answers when nothing differs.
+	 * Participant has for agents and Editor's `here` ones (`AccessRules.newAgentsTicks`); the last answers when nothing
+	 * differs.
 	 */
 	#newAgentsAnswers(view: View, access: WorkspaceAccess): Answers {
 		const kinds = this.#kinds();

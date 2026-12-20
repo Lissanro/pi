@@ -2,8 +2,9 @@
 // test app's tabs host (`test/plugins/test-app/`) shows a tab whose view is itself a layout of two panes. A tab dragged
 // to a group's edge splits that group, in its own layout only; a group of one pane shows its one tab, which drags it
 // and takes a tab dropped on its band; a tab dragged out over the outer layout changes neither; a drag from outside a
-// layout is taken where the host accepts outside drops; an overflowing tab bar's "+n" menu lists the hidden tabs and
-// shows one picked, the pick one push in its click. The band: only the band of the group holding the focused pane reads
+// layout is taken where the host accepts outside drops; an overflowing tab bar's ⋯ menu lists every tab and
+// shows one picked, the pick one push in its click; a plugin's band (`PaneTabBar` replaced) drags its tabs as the
+// built-in's do. The band: only the band of the group holding the focused pane reads
 // its tab in use at full strength (and frames it), and a press on the tab in use of another group focuses
 // it (a push), a press in its body too, in place (a replace, or back to the entry below where that one shows it; one in
 // the focused pane's moves nothing). A drag changes the arrangement only: dragging the focused tab or another one to a
@@ -51,10 +52,11 @@ async function nested(
 		page: OpenedPage,
 		made: { readonly pi: WorkspaceId; readonly A: WorkspaceId; readonly D: WorkspaceId },
 	) => Promise<void>,
+	plugins: readonly string[] = [],
 ) {
 	const page = await openPage(
 		{
-			plugins: ["test/plugins/test-app", "test/plugins/test-frame"],
+			plugins: ["test/plugins/test-app", "test/plugins/test-frame", ...plugins],
 			leaveOut: ["chrome"],
 			as: { kind: "person", person: ids.person("anna"), name: "Anna" },
 			viewport: DESKTOP,
@@ -105,6 +107,35 @@ describe("nested pane layouts", { skip: BROWSER_SKIP }, () => {
 			await page.browser.wait(`document.querySelectorAll("[data-items] [data-pane-group]").length === 2`);
 			assert.deepEqual(await groups(page), [2, 1]);
 		});
+	});
+
+	it("split a group by a tab of a plugin's band dragged to its edge, and join a tab dropped on that band", async () => {
+		await nested(
+			async (page) => {
+				const body = await page.browser.box("[data-items] [data-pane-body]");
+				await page.browser.drag(
+					"[data-items] [data-pane-tab='p2']",
+					body.x + body.width - 4,
+					body.y + body.height / 2,
+				);
+				await page.browser.wait(`document.querySelectorAll("[data-items] [data-pane-group]").length === 2`);
+				const band = await page.browser.box("[data-items] [data-test-my-band]:has([data-pane-tab='p1'])");
+				await page.browser.drag(
+					"[data-items] [data-pane-tab='p2']",
+					band.x + band.width - 8,
+					band.y + band.height / 2,
+				);
+				await page.browser.wait(`document.querySelectorAll("[data-items] [data-pane-group]").length === 1`);
+				assert.equal(
+					await page.browser.evaluate(
+						`document.querySelectorAll("[data-items] [data-test-my-band] [data-pane-tab]").length`,
+					),
+					2,
+					"two tabs in the plugin's one band",
+				);
+			},
+			["test/plugins/layout-band-replaced"],
+		);
 	});
 
 	it("give a group of one pane its one tab: it drags the pane, a tab dropped on its band joins the group", async () => {
@@ -164,7 +195,7 @@ describe("nested pane layouts", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
-	it(`list an overflowing bar's hidden tabs under "+n", and show one picked there`, async () => {
+	it("lists every tab in strip order under ⋯ and reveals a pick outside the visible area", async () => {
 		await nested(async (page, { pi, A }) => {
 			// A tab per target (they show "Not available": none of them exists).
 			const keys = Array.from({ length: 12 }, (_, i) => `missing-workspace-${i}~p4-test-app.wide`);
@@ -174,17 +205,38 @@ describe("nested pane layouts", { skip: BROWSER_SKIP }, () => {
 				await page.browser.click("[data-tab-open]");
 				await page.browser.wait(`location.pathname === ${JSON.stringify(`/w/${pi}/${A}/-/${key}`)}`);
 			}
-			await page.browser.click("[data-tabs] > [data-pane-layout] [data-pane-more]");
-			await page.browser.wait(`document.querySelector("[data-pane-hidden]") !== null`);
+			await page.browser.click("[data-tabs] > [data-pane-layout] [data-pane-group-menu]");
+			await page.browser.wait(`document.querySelector("[data-pane-pick]") !== null`);
+			assert.deepEqual(
+				await page.browser.evaluate(
+					`[...document.querySelectorAll("[data-pane-pick]")].map(el => el.dataset.panePick)`,
+				),
+				await page.browser.evaluate(
+					`[...document.querySelector("[data-tabs] [data-pane-tabs]").querySelectorAll("[data-pane-tab]")].map(el => el.dataset.paneTab)`,
+				),
+			);
 			const hidden = await page.browser.evaluate<string>(
-				`document.querySelector("[data-pane-hidden]").dataset.paneHidden`,
+				`(() => {
+					const list = document.querySelector("[data-tabs] [role=tablist]");
+					const box = list.parentElement.getBoundingClientRect();
+					return [...list.querySelectorAll("[data-pane-tab]:not([data-active])")].find(tab => {
+						const rect = tab.getBoundingClientRect();
+						return rect.left >= box.right || rect.right <= box.left;
+					}).dataset.paneTab;
+				})()`,
 			);
 			const before = (await historyMoves(page)).length;
-			await page.browser.click(`[data-pane-hidden="${hidden}"]`);
+			await page.browser.click(`[data-pane-pick="${hidden}"]`);
 			await page.browser.wait(
 				`location.pathname === ${JSON.stringify(`/w/${pi}/${A}/-/${hidden}~p4-test-app.wide`)}`,
 			);
-			await page.browser.wait(`document.querySelector('[data-pane-tab="${hidden}"][data-active]') !== null`);
+			await page.browser.wait(`(() => {
+				const tab = document.querySelector('[data-pane-tab="${hidden}"][data-active]');
+				if (!tab) return false;
+				const box = tab.closest("[role=tablist]").parentElement.getBoundingClientRect();
+				const rect = tab.getBoundingClientRect();
+				return rect.left >= box.left - 1 && rect.right <= box.right + 1;
+			})()`);
 			assert.deepEqual((await historyMoves(page)).slice(before), ["pushState"]);
 		});
 	});
@@ -213,6 +265,15 @@ describe("a group's band", { skip: BROWSER_SKIP }, () => {
 			assert.equal(p2![0], true, "p2's band: the focus's");
 			assert.notEqual(p1![1], p2![1], "the tab in use reads otherwise in the group without the focus");
 			assert.deepEqual([p1![2], p2![2]], ["none", "none"], "no group is framed or marked");
+			// WebKit at fractional zoom can report one extra pixel of scroll width for a tab that fits exactly.
+			const mask = await page.browser.evaluate(`(() => {
+				const scroller = document.querySelector("[data-items] [data-pane-solo='p1'] [role=tablist]").parentElement;
+				Object.defineProperty(scroller, "scrollWidth", { configurable: true, value: scroller.clientWidth + 1 });
+				scroller.dispatchEvent(new Event("scroll"));
+				delete scroller.scrollWidth;
+				return getComputedStyle(scroller).maskImage;
+			})()`);
+			assert.equal(mask, "none", "the unfocused pane's only tab keeps its end divider");
 			await page.browser.click("[data-items] [data-pane-tab='p1'] [role='tab']");
 			await page.browser.wait(`document.querySelector("[data-items]").dataset.focused === "p1"`);
 		});

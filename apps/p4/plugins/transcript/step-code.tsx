@@ -1,10 +1,9 @@
 // A labelled block of code in a step of the steps view or a call's card (a call's input, output, error or arguments).
-// A long line wraps from 48rem of the viewport and scrolls sideways inside the block below it, so code reads on a phone
-// too (`step-code.module.css`). Code of more than 12 lines draws its first 12 and "Show more" opens the rest in place:
+// A long line wraps at every width (`step-code.module.css`): nothing scrolls sideways, on a phone neither. Code of more than 12 lines draws its first 12 and "Show more" opens the rest in place:
 // nothing scrolls down inside the pane that scrolls the steps (a wheel caught in a block).
 
 import { Button, CodeSnippet, CopyButton } from "@earendil-works/elanor-react";
-import { CodeText, useMessages } from "@earendil-works/p4/v1/web";
+import { CodeText, ExpandLessIcon, ExpandMoreIcon, useMessages } from "@earendil-works/p4/v1/web";
 import { type ReactNode, useMemo, useState } from "react";
 import type { StepCode } from "./contract.web.ts";
 import { messages } from "./messages.ts";
@@ -44,7 +43,7 @@ function CutCode({ code }: { readonly code: StepCode }) {
 	return (
 		<>
 			<div className={styles.box} data-step-code={open ? "open" : cut ? "cut" : "whole"}>
-				<CodeSnippet className={styles.snippet} data-language={code.language} fade>
+				<CodeSnippet className={styles.snippet} data-language={code.language}>
 					<CodeText code={shown} language={code.language} />
 				</CodeSnippet>
 			</div>
@@ -53,6 +52,7 @@ function CutCode({ code }: { readonly code: StepCode }) {
 					className={styles.toggle}
 					hierarchy="tertiary"
 					density="compact"
+					iconEnd={open ? <ExpandLessIcon /> : <ExpandMoreIcon />}
 					aria-expanded={open}
 					onClick={() => setOpen(!open)}
 				>

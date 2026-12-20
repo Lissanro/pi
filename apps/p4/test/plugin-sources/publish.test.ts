@@ -4,7 +4,8 @@
 // stale or doubled change is refused with nothing written; an update keeps the old copy until the next start, whose
 // sweep removes it; the start links from the records (a link lost meanwhile comes back, a folder gone is missing); a
 // `pi.json` entry is listed from the file; a startup commit the server's close cancels ends quietly. Git through
-// `file://` bare repositories (git's `insteadOf`); no network.
+// `file://` bare repositories (git's `insteadOf`); no network. A failure is remembered only for a source that needs
+// work: one running what its list asks stays ready after a failed staging.
 // Each case its own server: every case changes the sources, which the others would see.
 
 import assert from "node:assert/strict";
@@ -134,23 +135,23 @@ describe("a folder source", () => {
 		await write(first, plugin("ana.mine"));
 		await write(second, plugin("ana.mine"));
 		const { server, sources } = await serve();
-		await sources.submit(
-			[{ kind: "add", staged: staged(await sources.stage(`dir:${first}`, undefined, context)), turnOn: [] }],
-			context,
-		);
+		// Both previewed while neither runs (a preview refuses a name a running plugin holds already).
+		const one = staged(await sources.stage(`dir:${first}`, undefined, context));
+		const other = staged(await sources.stage(`dir:${second}`, undefined, context));
+		await sources.submit([{ kind: "add", staged: one, turnOn: [] }], context);
 		const runtime = (await server.host.registry(ServerRuntime, context)).value;
 		const link = symlinkName(`dir:${first}` as PluginSourceKey);
 		await followed(runtime.plugins.discovery, (rows) => rows.plugins.some(({ plugin }) => plugin === link));
-		const clash = await sources.submit(
-			[{ kind: "add", staged: staged(await sources.stage(`dir:${second}`, undefined, context)), turnOn: [] }],
-			context,
-		);
+		const clash = await sources.submit([{ kind: "add", staged: other, turnOn: [] }], context);
 		assert.deepEqual(clash.rollout, { kind: "none" });
 		assert.match(
 			clash.changes[0]?.outcome.kind === "refused" ? clash.changes[0].outcome.why : "",
 			/"ana.mine" is also claimed by/,
 		);
 		assert.deepEqual(await readdir(join(server.dataDir, "plugin-sources")), [link]);
+		// Previewed now, the same clash is refused before any confirm.
+		const late = await sources.stage(`dir:${second}`, undefined, context);
+		assert.match(late.kind === "refused" ? late.why : late.kind, /"ana.mine" is also claimed by/);
 	});
 });
 
@@ -337,6 +338,40 @@ describe("failure memory", () => {
 		assert.equal(before?.kind, "failed");
 		assert.equal((await sources.stage(`${repository.source}@other`, undefined, context)).kind, "refused");
 		assert.deepEqual((await listing(sources)).sources[0]?.state, before, "the listed request's failure stays");
+	});
+
+	// Opus, ERNDL-1737 5a/5b review (M1): a failed update marked a running source "couldn't install", for good.
+	it("a failed staging of a source that runs what its list asks leaves it ready: no work, no failure to remember", async () => {
+		const repository = await gitRepository("probe", plugin("acme.probe"), temp);
+		const { sources } = await serve();
+		const first = staged(await sources.stage(`${repository.source}@main`, undefined, context));
+		await sources.submit([{ kind: "add", staged: first, turnOn: [] }], context);
+		const before = (await listing(sources, (list) => list.sources[0]?.case === "current")).sources[0];
+		// An update's staging of a commit the remote can't give (force-pushed away).
+		const to = first.artifact.kind === "git" ? { ...first.artifact, commit: "0".repeat(40) } : first.artifact;
+		assert.equal((await sources.stage(before?.request ?? "", to, context)).kind, "failed");
+		assert.deepEqual((await listing(sources)).sources[0]?.state, { kind: "ready" });
+	});
+
+	// Final review (Astra 7): an update whose dependencies failed to install marked the running source failed.
+	it("a failed dependency install of an update leaves the source that runs what its list asks ready", async () => {
+		const repository = await gitRepository("deps", plugin("acme.deps"), temp);
+		const { sources } = await serve();
+		const first = staged(await sources.stage(repository.source, undefined, context));
+		await sources.submit([{ kind: "add", staged: first, turnOn: [] }], context);
+		const before = (await listing(sources, (list) => list.sources[0]?.case === "current")).sources[0];
+		await repository.commit({
+			...plugin("acme.deps", "2.0.0"),
+			"package.json": JSON.stringify({ name: "deps", version: "2.0.0", dependencies: { gone: "file:gone.tgz" } }),
+		});
+		const next = staged(await sources.stage(before?.request ?? "", undefined, context));
+		const result = await sources.submit([{ kind: "update", staged: next }], context);
+		assert.deepEqual(
+			result.changes.map(({ outcome }) => outcome.kind),
+			["failed"],
+		);
+		const after = (await listing(sources)).sources[0];
+		assert.deepEqual([after?.case, after?.state], ["current", { kind: "ready" }]);
 	});
 });
 

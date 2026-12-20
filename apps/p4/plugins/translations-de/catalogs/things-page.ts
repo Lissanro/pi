@@ -4,12 +4,51 @@ import { formatTime, type MessagesOf, type Translation } from "@earendil-works/p
 import type { messages as page } from "@earendil-works/p4/v1/things";
 
 const UNTIL: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
+const SHORT_TIME: Intl.DateTimeFormatOptions = { timeStyle: "short" };
 
 export const catalog = {
 	namespace: "pi.things.page",
 	locale: "de",
 	messages: {
 		general: "Allgemein",
+		requestReviewRole: "Rolle vergeben…",
+		requestRoleTitle: (role: string) => `Rolle „${role}“ für einen Agenten`,
+		requestRoleBeneficiary: (asker: string) => `Rolle für: ${asker}`,
+		requestRoleBeneficiaryHidden: "Rolle für: Agent (Sitzungsname nicht verfügbar)",
+		requestGiveRole: "Rolle vergeben",
+		requestRoleElectorate: "Wer darf antworten: Admins des angefragten Arbeitsbereichs (sonst der Pi-Inhaber).",
+		requestRoleApproved: (role: string, place: string, name: string, at: number) => {
+			const grant = place ? `${role} in ${place}` : role;
+			return `${name ? `${name} hat ${grant} bestätigt` : `Bestätigt: ${grant}`} · ${formatTime(at, SHORT_TIME)}`;
+		},
+		requestReviewMake: "Erstellen…",
+		requestMakeTitle: (name: string) => (name ? `${name} erstellen` : "Etwas erstellen"),
+		requestWhere: "Wo",
+		requestKind: "Art",
+		requestAnswered: "Du hast bereits geantwortet",
+		requestSettled: "Abgeschlossen",
+		requestReadOnly: "Eine Antwort ist nicht möglich",
+		requestOtherType: "Diese Art von Anfrage kannst du noch nicht im Posteingang beantworten.",
+		questionCard: "Frage",
+		requestLoading: "Wird geladen…",
+		requestAgent: "Agent",
+		requestTitle: "Anfrage",
+		requestAsked: "Agent hat eine Anfrage gestellt",
+		requestOpen: "Wartet auf eine Antwort",
+		requestResolved: "Beantwortet",
+		requestDeclined: "Abgelehnt",
+		requestExpired: "Abgelaufen",
+		requestClosed: "Abgeschlossen",
+		requestAllow: "Erlauben",
+		requestYes: "Ja",
+		requestNo: "Nein",
+		requestAnswerFailed: "Deine Antwort konnte nicht gesendet werden. Prüfe die Anfrage und versuche es erneut.",
+		requestInvalidAnswer: "Gib eine Antwort mit 1 bis 4.000 Zeichen ein oder wähle eine der vorgegebenen Antworten.",
+		questionAnswer: "Deine Antwort",
+		questionSubmit: "Absenden",
+		questionSubmitting: "Wird abgesendet…",
+		requestDecline: "Ablehnen",
+		requestSendFailed: "Deine Rückmeldung konnte nicht gesendet werden. Prüfe die Anfrage und versuche es erneut.",
 		name: "Name",
 		rename: "Umbenennen",
 		opensWith: "Öffnen mit",
@@ -52,7 +91,24 @@ export const catalog = {
 			by === "organization"
 				? "Die Richtlinie deiner Organisation kann nicht angewendet werden"
 				: "Die Geräterichtlinie kann nicht angewendet werden",
-		blockedNotAppliedHere: "Hier nicht angewendet",
+		blockedNotAppliedHere: (by: string) =>
+			by === "pi"
+				? "Hier nicht angewendet: in pi.json festgelegt"
+				: by === "organization"
+					? "Hier nicht angewendet: durch die Richtlinie deiner Organisation festgelegt"
+					: "Hier nicht angewendet: durch die Geräterichtlinie festgelegt",
+		lockedBy: (by: string) =>
+			by === "pi"
+				? "In pi.json festgelegt"
+				: by === "organization"
+					? "Durch die Richtlinie deiner Organisation festgelegt"
+					: "Durch die Geräterichtlinie festgelegt",
+		defaultsFrom: (by: string, fields: string) =>
+			by === "pi"
+				? `Standard aus pi.json: ${fields}`
+				: by === "organization"
+					? `Standard aus der Richtlinie deiner Organisation: ${fields}`
+					: `Standard aus der Geräterichtlinie: ${fields}`,
 		notAvailable: "Nicht verfügbar",
 		appCannotShow: (app: string, place: string) => `${app} kann ${place} nicht anzeigen.`,
 		openDefault: "Mit Standardansicht öffnen",
@@ -69,6 +125,7 @@ export const catalog = {
 		overrideOffer: (title: string) => `${title} · Hier überschreiben`,
 		make: "Erstellen",
 		nameMissing: "Gib einen Namen ein.",
+		nameTooLong: (max: number) => `Verwende für den Namen höchstens ${max} Zeichen.`,
 		allKinds: "Alle Typen",
 		notOffered: "Du darfst dies hier nicht erstellen.",
 		privateChoice: "Privat",
@@ -93,29 +150,43 @@ export const catalog = {
 		roleAdmin: "Admin",
 		and: " und ",
 		party: "Wer",
-		inviteTitle: (name: string) => `Zu ${name} einladen`,
-		inviteNoteLabel: "Notiz",
+		inviteTitle: "Einladen zu",
+		inviteNoteLabel: "Name",
 		inviteNotePlaceholder: "Leo",
-		inviteNoteLine: "Die Eingeladenen sehen sie als Namensvorschlag, die Admins hier als Namen des Links.",
+		inviteNoteLine:
+			"Der Name des Links für die Admins hier. Ein Link für eine Person schlägt ihn den Eingeladenen auch als ihren Namen vor.",
+		inviteOptions: "Optionen",
+		inviteOptionsLine: (uses: string, valid: string) => `${uses} · gültig für ${valid}`,
+		inviteOptionsGroup: (line: string, group: string) => `${line} · in ${group}`,
+		usesLine: (count: number) => (count === 1 ? "Einmalig" : `${count} Verwendungen`),
+		usesUnlimitedLine: "Unbegrenzt oft",
+		usesUnsetLine: "Anzahl der Verwendungen fehlt",
 		usesOne: "Einmalig",
 		expiresIn: "Gültig für",
 		days: (count: number) => (count === 1 ? "1 Tag" : `${count} Tage`),
 		inviteGroup: "Auch in eine Gruppe",
 		groupNone: "Keine",
 		createLink: "Link erstellen",
-		inviteLinkOnce: "Kopiere ihn jetzt: Der Link wird nur einmal angezeigt.",
+		inviteLinkAgain: "Seine Zeile unter „Per Link teilen“ zeigt ihn wieder.",
+		inviteLinkLocal:
+			"Dieser Link funktioniert nur auf diesem Gerät: Dieses Pi hat keine Adresse, die andere erreichen.",
 		inviteLink: "Der Einladungslink",
 		inviteLinkFor: (note: string) => `Der Einladungslink (${note})`,
 		copy: "Kopieren",
+		qrCodeLabel: "Der Einladungslink als QR-Code",
 		share: "Teilen",
 		copyLink: "Link kopieren",
 		shareCommand: "Teilen…",
 		copyInviteLink: "Einladungslink kopieren…",
 		inviteAs: "Einen Link kopieren, der einlädt als",
-		inviteDefaults: "eine Person, 7 Tage gültig",
+		inviteDefaults: "unbegrenzt oft, 1 Tag gültig",
+		inviteDefaultsAdmin: "eine Person, 1 Tag gültig",
 		shareOf: (name: string) => `${name} teilen`,
 		peopleWithAccess: "Personen mit Zugriff",
-		sharingOptions: "Freigabeoptionen",
+		shareByLink: "Per Link teilen",
+		shareByLinkNote: "Für Leute, die noch nicht in diesem Pi sind: Wer den Link hat, kommt mit seiner Rolle dazu.",
+		inviteByLink: (name: string) => (name === "" ? "Jemand Neues per Link einladen" : `„${name}“ per Link einladen`),
+		newGroupNamed: (name: string) => (name === "" ? "Neue Gruppe" : `Neue Gruppe „${name}“`),
 		addPeople: "Zugriff hinzufügen",
 		addPeopleBack: "Zurück zur Freigabe",
 		grantAccess: "Zugriff gewähren",
@@ -174,9 +245,12 @@ export const catalog = {
 		linkMadeBy: "Erstellt von",
 		linkJoins: "Führt in Gruppe",
 		linkCame: "Darüber beigetreten",
-		linkShownOnce: "Der Link selbst wurde einmal angezeigt, als er erstellt wurde.",
+		linkShow: "Link anzeigen",
+		linkNotKept:
+			"Dieser Link wurde erstellt, bevor Links zum erneuten Anzeigen aufbewahrt wurden. Erstelle einen neuen, um ihn wieder zu teilen.",
 		revoke: "Widerrufen",
 		revokeOpen: "Widerrufen…",
+		revokeLink: (name: string) => `„${name}“ widerrufen…`,
 		revokeTitle: (name: string) => `„${name}“ widerrufen?`,
 		revokeText: "Niemand kann ihn mehr verwenden.",
 		revokePeople: (count: number) =>
@@ -285,20 +359,14 @@ export const catalog = {
 		openGroup: "Gruppe öffnen",
 		noShareHere: "Dort kannst du keine Rollen ändern.",
 		inviteRole: "Ihre Rolle",
-		inviteTarget: "Nach",
-		inviteThisPlace: "Dieser Ort",
-		inviteTargetLoading: "Wird geladen…",
 		inviteTargetGone: "Nicht mehr verfügbar",
-		inviteTargetAgain: "Das ausgewählte Ding ist nicht mehr verfügbar. Wähle erneut, wohin du einladen möchtest.",
 		inviteUses: "Verwendungen",
 		usesNumber: "Eine Anzahl",
 		usesUnlimited: "Unbegrenzt",
 		usesCount: "Anzahl der Verwendungen",
 		hour: "1 Stunde",
 		inviteAdminMany: "Alle, die diesen Link öffnen, werden hier Admin.",
-		previewTitle: "Was sie sehen werden",
-		previewNothing: "Mit dieser Rolle haben sie hier keinen Zugriff auf Dinge.",
-		previewLine: (thing: string, ticks: string) => `${thing}: ${ticks}`,
+		inviteAdminManyThing: "Alle, die diesen Link öffnen, werden Admin dieses Dings.",
 		previewAgentMachines: (names: string) => `Der Agent dieser Sitzung arbeitet auf: ${names}`,
 		livesHere: "Liegt hier",
 		kindIn: (kind: string, place: string) => `${kind} · in ${place}`,

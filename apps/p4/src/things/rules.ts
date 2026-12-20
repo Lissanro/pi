@@ -45,6 +45,11 @@ export type KindsLookup = {
 	overrides(kind: KindName): boolean;
 	/** The interface it implements as registered now (`""`: none, or a kind no plugin registers; target §7). */
 	interfaceOf(kind: KindName): KindName;
+	/**
+	 * The seeded thing a lock binds on the kind, requested or in force (`undefined`: no lock, or its seed not bound
+	 * yet): it comes down from Pi through every hide and quiet place.
+	 */
+	lockedSeed(kind: KindName): ThingId | undefined;
 };
 
 /**
@@ -68,12 +73,13 @@ export const GONE: WorkspaceAccess = { things: new Map(), own: undefined };
  * What a workspace has available (target §8, "Things come down"): from above, what is shown here (the switch for it,
  * else the default); then the things living here. One of an `override` kind hidden here makes the place quiet for
  * that kind: every one of it from above is hidden here as in a quiet place, but one shown here by its own switch
- * (none falling back to one further up). A map from above is shared, so it is copied, never changed.
+ * (none falling back to one further up). A locked kind's seeded thing comes down everywhere: no switch and no quiet
+ * place hides it, and hiding it makes no kind quiet. A map from above is shared, so it is copied, never changed.
  */
 export function accessHere(
 	above: WorkspaceAccess,
 	own: WorkspaceEntries,
-	kinds: Pick<KindsLookup, "overrides">,
+	kinds: Pick<KindsLookup, "overrides" | "lockedSeed">,
 ): WorkspaceAccess {
 	if (above === GONE) return GONE;
 	if (own.showsThings && own.things.size === 0 && own.switches.size === 0) {
@@ -83,7 +89,8 @@ export function accessHere(
 	const here = new Map<ThingId, ThingHere>();
 	for (const [thing, given] of above.things) {
 		const shownByDefault = own.showsThings && !quiet?.has(given.kind);
-		if (own.switches.get(thingItemKey(thing)) ?? shownByDefault) here.set(thing, given);
+		if (kinds.lockedSeed(given.kind) === thing || (own.switches.get(thingItemKey(thing)) ?? shownByDefault))
+			here.set(thing, given);
 	}
 	for (const [thing, kind] of own.things) here.set(thing, { kind, at: own.workspace });
 	return { things: here, own: own.workspace };
@@ -96,12 +103,14 @@ export function accessHere(
 function quietKinds(
 	above: WorkspaceAccess,
 	own: WorkspaceEntries,
-	kinds: Pick<KindsLookup, "overrides">,
+	kinds: Pick<KindsLookup, "overrides" | "lockedSeed">,
 ): ReadonlySet<KindName> | undefined {
 	if (!hidesAny(own.switches)) return undefined;
 	const quiet = new Set<KindName>();
 	for (const [thing, given] of above.things) {
-		if (own.switches.get(thingItemKey(thing)) === false && kinds.overrides(given.kind)) quiet.add(given.kind);
+		if (own.switches.get(thingItemKey(thing)) !== false || !kinds.overrides(given.kind)) continue;
+		// A locked kind's seed hidden by an old switch still comes down: it quiets nothing.
+		if (kinds.lockedSeed(given.kind) !== thing) quiet.add(given.kind);
 	}
 	return quiet;
 }
@@ -118,6 +127,22 @@ function hidesAny(switches: ReadonlyMap<ItemKey, boolean>): boolean {
  */
 export function ticksOfRole(table: RungTable, role: RoleAnswer, audience: Audience): string[] {
 	return role.role === "none" ? [] : [...ticksAt(table, role.role, audience, role.extras)].sort();
+}
+
+/**
+ * The ticks a party of `audience` gets on a thing of a kind with rung table `table` opened through a place below the
+ * place it lives in, sorted: those its role on the thing (`role`, rule (c): capped at Participant from there) gives,
+ * and the `here` ticks its role at that place (`through`, uncapped) gives. None when `role` is `none` (a None on the
+ * thing, or no presence at that place): nothing comes through a place for a party taken out.
+ */
+export function ticksThrough(table: RungTable, role: RoleAnswer, through: RoleAnswer, audience: Audience): string[] {
+	const ticks = ticksOfRole(table, role, audience);
+	if (role.role === "none" || through.role === "none") return ticks;
+	const here = table.here[audience][through.role];
+	if (here.size === 0) return ticks;
+	const all = new Set(ticks);
+	for (const tick of here) all.add(tick);
+	return all.size === ticks.length ? ticks : [...all].sort();
 }
 
 /**

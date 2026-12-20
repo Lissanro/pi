@@ -1,15 +1,16 @@
 // A session's area on a phone (`session-strip.tsx`, `area-moves.ts`; target §20 "The session frame", §21 "Back, reload,
 // links") on page stand-ins (`coding-stand-ins.tsx`), from the side entries and cards of `test/plugins/coding-side`,
 // a card (the chrome's test kind) in Deploy fix and its conversation (`test/conversation-stand-in.ts`), with the exact
-// history moves of each step: the strip with Chat alone holds the "+" chip, and its menu offers the entries not open;
+// history moves of each step: the + sheet offers entries not open, disappearing with its last pick;
 // a pick shows its entry under the strip (Chat, then the entry with ×), the transcript hidden, a step, and Back returns
-// to Chat; from one view to another is a replace, so
-// Back from any view lands on Chat, and the transcript stayed mounted under the views; an entry's `go` replaces on a
-// phone; the agent's open (no focus) adds its chip with a dot and switches nothing (no step), a tap shows it (a step)
-// and the dot goes; × on the shown chip closes it in place and Chat shows; Things · N ends the strip while the session
-// has a thing. A thing whose view keeps mounted (`keepMounted`) stays mounted, hidden, while Chat shows, and shows
-// the same mount, its state kept, when its chip is tapped again. The row of many chips (their widths, scrolled into view) and the transcript hidden by the stylesheet in
-// a browser: `session-strip.test.ts` (ERNDL-1768).
+// to Chat; between views is a replace, so Back from any view lands on Chat, the transcript still mounted. An entry's
+// `go` replaces on a phone. An agent's open adds a tab with a dot and switches nothing; a tap shows it and clears
+// the dot. Closing the shown tab restores the previous view in place and lets the thing be recalled. A thing's view
+// with `keepMounted` stays mounted, hidden, while Chat shows. A plugin's `SessionStripView` with `replaces` drawing no
+// strip, but a title bar item and a drawer over the area's tabs (`test/plugins/coding-tabs-replaced`): the drawer lists
+// the views, the things not open and the entries; a pick of an entry or a thing shows it, taking the drawer's entry,
+// and Back returns to Chat; a view closes from it. The scrolling row, the transcript's visibility and the drawer's swipe
+// in a browser: `session-strip.test.ts` (ERNDL-1768).
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -26,6 +27,7 @@ import { CardKind, label } from "../../../test/plugins/chrome-kinds/contract.ts"
 import { chromeKindsPlugin } from "../../../test/plugins/chrome-kinds/plugin.ts";
 import chromeKinds from "../../../test/plugins/chrome-kinds/web.tsx";
 import codingSide from "../../../test/plugins/coding-side/web.tsx";
+import codingTabsReplaced from "../../../test/plugins/coding-tabs-replaced/web.tsx";
 import { CodingApp } from "../contract.ts";
 
 const NOTES = "p4-test-coding-side.notes";
@@ -103,12 +105,8 @@ async function opened(card: boolean): Promise<PageStandIns> {
 				{ name: "chrome-kinds", facet: chromeKinds },
 			],
 			serve: [standIn(CardKind, () => ({ size: constant("big") })), sessionModels()],
-			...(card
-				? {
-						thingsInDeployFix: [{ thing: plan, kind: CardKind.name, name: "Plan", ticks: ["use"] }],
-						conversations: [conversations!],
-					}
-				: {}),
+			thingsInDeployFix: card ? [{ thing: plan, kind: CardKind.name, name: "Plan", ticks: ["use"] }] : [],
+			conversations: conversations === undefined ? undefined : [conversations],
 		},
 		context,
 	);
@@ -117,16 +115,55 @@ async function opened(card: boolean): Promise<PageStandIns> {
 }
 
 describe("a session's area on a phone, on stand-ins", () => {
-	it("shows an entry under the strip from the + chip's menu, a step, and Back returns to Chat", async () => {
+	it("switches and closes views from the same ⋯ sheet, keeping Chat and leaving no sheet in history", async () => {
 		page = await opened(false);
-		assert.deepEqual(chips(), [CHAT], "Chat alone, with the + chip");
+		const trigger = "[data-coding-strip] [data-pane-group-menu]";
+		const menu = "[data-pane-menu]";
+		const start = page.history.index;
+		assert.ok(document.querySelector(trigger) === null, "Chat alone has no tab actions");
+		await addView(page, NOTES);
+		await landed(address(["~side", NOTES]));
+		await page.user.click(await present(trigger));
+		await present(menu);
+		page.back();
+		await gone(menu);
+		assert.equal(page.history.index, start + 1);
+		await addView(page, OTHER);
+		await landed(address(["~side", OTHER]));
+		await page.user.click(await present(trigger));
+		await page.user.click(await present(`[data-pane-pick='side:${NOTES}']`));
+		await gone(menu);
+		await landed(address(["~side", NOTES]));
+		assert.equal(page.history.index, start + 1, "switching tabs replaces the current view");
+		await page.user.click(await present(trigger));
+		await present(menu);
+		await page.user.click(page.screen.getByRole("button", { name: "Close others" }));
+		await gone(menu);
+		assert.deepEqual(chips(), [CHAT, `side:${NOTES}`]);
+		await page.user.click(await present(trigger));
+		await present(menu);
+		await page.user.click(page.screen.getByRole("button", { name: "Close" }));
+		await gone(menu);
+		await landed(address());
+		await gone(trigger);
+		assert.deepEqual(chips(), [CHAT]);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("shows an entry under the strip from the + sheet, a step, and Back returns to Chat", async () => {
+		page = await opened(false);
+		assert.deepEqual(chips(), [CHAT], "Chat alone, with the +");
 		let seen = page.log.moves.length;
 		await addView(page, NOTES);
 		await landed(address(["~side", NOTES]));
 		await present("[data-side-entry='notes']");
 		assert.deepEqual(
 			page.log.moves.slice(seen),
-			[{ kind: "push", to: address(["~side", NOTES]) }],
+			[
+				{ kind: "push", to: address() },
+				{ kind: "traverse", to: address() },
+				{ kind: "push", to: address(["~side", NOTES]) },
+			],
 			"the pick shows the entry",
 		);
 		await page.user.click(await present("[data-coding-strip] [data-coding-add]"));
@@ -175,7 +212,11 @@ describe("a session's area on a phone, on stand-ins", () => {
 		await landed(address(["~side", NOTES]));
 		assert.deepEqual(
 			page.log.moves.slice(seen),
-			[{ kind: "replace", to: address(["~side", NOTES]) }],
+			[
+				{ kind: "push", to: address(["~thing", plan]) },
+				{ kind: "traverse", to: address(["~thing", plan]) },
+				{ kind: "replace", to: address(["~side", NOTES]) },
+			],
 			"a view to another: a replace",
 		);
 		seen = page.log.moves.length;
@@ -184,7 +225,7 @@ describe("a session's area on a phone, on stand-ins", () => {
 		assert.deepEqual(
 			page.log.moves.slice(seen),
 			[{ kind: "replace", to: address(["~thing", plan]) }],
-			"a chip from a view to another: a replace",
+			"a tab from a view to another: a replace",
 		);
 		page.back();
 		await landed(address());
@@ -198,7 +239,45 @@ describe("a session's area on a phone, on stand-ins", () => {
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("adds the agent's open as a chip with a dot, switching nothing; a tap shows it and the dot goes; × on it shows Chat in place", async () => {
+	it("moves keyboard focus between tabs without changing the address until activation", async () => {
+		page = await opened(false);
+		await addView(page, NOTES);
+		await landed(address(["~side", NOTES]));
+		const notes = await present(`[data-coding-chip='side:${NOTES}'] [role=tab]`);
+		const chat = await present(`[data-coding-chip='${CHAT}'] [role=tab]`);
+		notes.focus();
+		const before = page.log.moves.length;
+		await page.user.keyboard("{ArrowLeft}");
+		assert.ok(document.activeElement === chat, "Chat focused");
+		assert.equal(notes.getAttribute("aria-selected"), "true");
+		assert.equal(page.log.moves.length, before, "focus made no history");
+		await page.user.keyboard("{Enter}");
+		await landed(address());
+		assert.equal(chat.getAttribute("aria-selected"), "true");
+	});
+
+	it("offers only the active view's close and hides + once both entries are open", async () => {
+		page = await opened(false);
+		await addView(page, NOTES);
+		await landed(address(["~side", NOTES]));
+		await addView(page, OTHER);
+		await landed(address(["~side", OTHER]));
+		await gone("[data-coding-add]");
+		await gone("[data-coding-add-menu]");
+		assert.deepEqual(chips(), [CHAT, `side:${NOTES}`, `side:${OTHER}`]);
+		assert.equal(document.querySelectorAll("[data-coding-chip-close]").length, 1);
+		await page.user.click(await present(`[data-coding-chip-close='side:${OTHER}']`));
+		await landed(address(["~side", NOTES]));
+		await present(`[data-coding-chip-close='side:${NOTES}']`);
+		await present("[data-coding-add]");
+		assert.deepEqual(chips(), [CHAT, `side:${NOTES}`]);
+		page.back();
+		await landed(address());
+		await gone("[data-coding-chip-close]");
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("adds the agent's open as a tab with a dot, switching nothing; a tap shows it and the dot goes; × on it shows Chat in place", async () => {
 		page = await opened(true);
 		const before = { moves: page.log.moves.length, index: page.history.index };
 		await page.user.click(await present(`[data-thing-show='${plan}']`));
@@ -209,7 +288,7 @@ describe("a session's area on a phone, on stand-ins", () => {
 		await waitFor(() =>
 			assert.ok(
 				document.querySelector(`[data-coding-chip='${PLAN}']`)?.textContent?.startsWith("Plan"),
-				"Plan's chip",
+				"Plan's tab",
 			),
 		);
 		let seen = page.log.moves.length;
@@ -230,9 +309,12 @@ describe("a session's area on a phone, on stand-ins", () => {
 			"× closes it in place",
 		);
 		await gone(`[data-coding-chip='${PLAN}']`);
-		// The strip stays for Things · N, its last chip, while the session has a thing.
+		// The closed thing can be recalled again.
 		assert.deepEqual(chips(), [CHAT]);
-		await present("[data-coding-strip] [data-coding-things]");
+		await page.user.click(await present("[data-coding-strip] [data-coding-add]"));
+		await present(`[data-coding-add-item='${NOTES}']`);
+		const closed = await present(`[data-coding-add-thing='${plan}']`);
+		assert.equal(closed.textContent, "Plan");
 		assert.deepEqual(page.errors, []);
 	});
 });
@@ -285,6 +367,65 @@ describe("a view kept mounted on a phone, on stand-ins", () => {
 		assert.ok(document.querySelector("[data-kept-card]") === field, "the same mount, shown");
 		assert.equal(field.value, "kept", "its state kept");
 		assert.equal(chatHidden(), true, "the transcript hidden");
+		assert.deepEqual(page.errors, []);
+	});
+});
+
+describe("a redesigned strip on a phone", () => {
+	/** Deploy fix on a phone with Plan in it, the strip replaced; its drawer opened from the title bar's item. */
+	async function drawer(): Promise<PageStandIns> {
+		page = await codingStandIns(
+			{
+				address: address(),
+				viewport: PHONE,
+				facets: [
+					{ name: "coding-side", facet: codingSide },
+					{ name: "chrome-kinds", facet: chromeKinds },
+					{ name: "coding-tabs-replaced", facet: codingTabsReplaced },
+				],
+				serve: [standIn(CardKind, () => ({ size: constant("big") })), sessionModels()],
+				thingsInDeployFix: [{ thing: plan, kind: CardKind.name, name: "Plan", ticks: ["use"] }],
+			},
+			context,
+		);
+		await page.user.click(await present("[data-title-bar-slot] [data-test-tabs='1']"));
+		await present("[data-test-tabs-drawer='open']");
+		return page;
+	}
+
+	it("lists the views, the things not open and the entries; a pick shows it, Back returns to Chat", async () => {
+		page = await drawer();
+		assert.ok(document.querySelector("[data-coding-strip]") === null, "no strip");
+		assert.deepEqual(
+			[...document.querySelectorAll<HTMLElement>("[data-test-view]")].map((view) => view.dataset.testView),
+			[CHAT],
+		);
+		await present(`[data-test-thing='${plan}']`);
+		await present(`[data-test-entry='${NOTES}']`);
+		const before = page.history.index;
+		await page.user.click(await present(`[data-test-entry='${NOTES}']`));
+		await landed(address(["~side", NOTES]));
+		await present("[data-side-entry='notes']");
+		assert.equal(page.history.index, before, "the drawer's entry taken");
+		await present("[data-test-tabs-drawer='closed']");
+		page.back();
+		await landed(address());
+		await gone("[data-side-entry]");
+		await page.user.click(await present("[data-title-bar-slot] [data-test-tabs='2']"));
+		await page.user.click(await present(`[data-test-thing='${plan}']`));
+		await landed(address(["~thing", plan]));
+		assert.ok(document.querySelector(`[data-test-thing='${plan}']`) === null, "Plan open: no longer offered");
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("closes a view from the drawer", async () => {
+		page = await drawer();
+		await page.user.click(await present(`[data-test-entry='${NOTES}']`));
+		await landed(address(["~side", NOTES]));
+		await page.user.click(await present("[data-title-bar-slot] [data-test-tabs='2']"));
+		await page.user.click(await present(`[data-test-close='side:${NOTES}']`));
+		await landed(address());
+		await gone(`[data-test-view='side:${NOTES}']`);
 		assert.deepEqual(page.errors, []);
 	});
 });

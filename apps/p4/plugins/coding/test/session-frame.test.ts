@@ -20,7 +20,7 @@ import {
 	Workspace,
 } from "@earendil-works/p4/v1";
 import { setRowFacts, Things } from "@earendil-works/p4/v1/server";
-import { ReadAt, type SessionSummary, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { ReadAt, ROOT_MAIN, type SessionSummary, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE, within } from "@earendil-works/p4/v1/testing";
 import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
 import { attributeValues, pathTo, recordAttribute } from "../../../test/page-tools.ts";
@@ -106,6 +106,7 @@ describe("the session frame", { skip: BROWSER_SKIP }, () => {
 						run: attention === "working" ? "busy" : "idle",
 						busy: 0,
 						answeredAt: ids.epochMs(0),
+						main: ROOT_MAIN,
 					};
 					await setRowFacts(
 						await ctx.get(Things, {}),
@@ -150,14 +151,14 @@ describe("the session frame", { skip: BROWSER_SKIP }, () => {
 						row: w.deployFix,
 						touchedAt: ids.epochMs(1000),
 						attention: "none",
-						summary: { run: "idle", busy: 0, answeredAt: 1000 },
+						summary: { run: "idle", busy: 0, answeredAt: 1000, main: ROOT_MAIN },
 					},
 					ctx,
 				);
 			}, context);
 			await w.page.open(w.at([w.pi, w.p3, w.deployFix]));
 			await browser.wait(
-				`document.querySelector("[data-coding-row='${w.deployFix}'] [data-session-mark='unread']") !== null`,
+				`document.querySelector("[data-coding-item='${w.deployFix}'] [data-session-mark='unread']") !== null`,
 			);
 			const shown = async (at: number) => {
 				await browser.evaluate(`document.querySelector("[data-test-shown]").dataset.at = "${at}"`);
@@ -299,7 +300,7 @@ describe("the session frame", { skip: BROWSER_SKIP }, () => {
 			};
 		};
 		const markOn = (session: SessionId) =>
-			`document.querySelector("[data-coding-row='${session}'] [data-session-mark]")?.dataset.sessionMark ?? "idle"`;
+			`document.querySelector("[data-coding-item='${session}'] [data-session-mark]")?.dataset.sessionMark ?? "idle"`;
 		try {
 			const { browser } = w.page;
 			// Anna has read Loose ends before (its mark stored), and has Deploy fix open.

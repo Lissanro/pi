@@ -16,11 +16,11 @@
 // - applying again changes nothing; an id another person's sign-in holds on the restored Pi stays theirs;
 // - the carry-over applies first (stage `browser`); a record that is no list of sign-ins fails its schema (the backup
 //   plugin drops it);
-// - the browser's reconnect right after the restart (`/_p4/signed-in`, with its token from before the restore) signs in
-//   as the restored owner, however it races the carry-over's apply; while the record waits in the carry-over file, a
-//   request with an unknown token waits for it to apply instead of being refused, past any bound in time and through a
-//   look at the file that failed (reported, tried again); a miss read before the apply's commit is read again also when
-//   the record is gone from the file by the request's look;
+// - the browser's reconnect right after the restart (`/_pi-roam/signed-in`, with its token from before the restore)
+//   signs in as the restored owner, however it races the carry-over's apply; while the record waits in the carry-over
+//   file, a request with an unknown token waits for it to apply instead of being refused, past any bound in time and
+//   through a look at the file that failed (reported, tried again); a miss read before the apply's commit is read again
+//   also when the record is gone from the file by the request's look;
 // - a pass run again after its apply committed (the file's checkpoint failed) writes nothing (the record's id marks
 //   its import): a carried sign-in revoked in between stays revoked.
 //
@@ -92,17 +92,17 @@ async function signedIn(name = "Ada") {
 	return { person: signedInPerson, ...issued };
 }
 
-/** The status `/_p4/signed-in` (a route that needs a principal) answers `request`. */
+/** The status `/_pi-roam/signed-in` (a route that needs a principal) answers `request`. */
 const status = async (sent: Request) => (await w.fetch(sent)).status;
 
 describe("a sign-in's token", () => {
 	it("authenticates as a bearer token and as a link's subprotocol, never by a cookie, and sets none", async () => {
 		const { token, signIn, person } = await signedIn();
-		assert.equal(await status(request("/_p4/signed-in", { token })), 200);
-		assert.equal(await status(request("/_p4/signed-in", { token, carried: "subprotocol" })), 200);
-		assert.equal(await status(request("/_p4/signed-in")), 401);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token })), 200);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token, carried: "subprotocol" })), 200);
+		assert.equal(await status(request("/_pi-roam/signed-in")), 401);
 		// Another port's cookie (a browser sends 127.0.0.1's cookies to every port): anonymous here.
-		const withCookie = request("/_p4/signed-in");
+		const withCookie = request("/_pi-roam/signed-in");
 		withCookie.headers.set("cookie", `p4-sign-in=${token}`);
 		assert.equal(await status(withCookie), 401);
 		assert.deepEqual(await signIns.verify(token, context), {
@@ -120,18 +120,19 @@ describe("a sign-in's token", () => {
 		const kim = await signedIn("Kim");
 		assert.equal(await signIns.revoke({ person: kim.person, signIn: ada.signIn }, context), false);
 		assert.equal(await signIns.revoke({ person: ada.person, signIn: ada.signIn }, context), true);
-		assert.equal(await status(request("/_p4/signed-in", { token: ada.token })), 401);
-		assert.equal(await status(request("/_p4/signed-in", { token: kim.token })), 200);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token: ada.token })), 401);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token: kim.token })), 200);
 		assert.deepEqual(closedNow(), [ada.signIn]);
 	});
 
 	it("ends with its step for removed persons: every sign-in of its persons", async () => {
 		const ada = await signedIn("Ada");
 		const kim = await signedIn("Kim");
-		const [end] = (await w.host.registry(PersonsRemoved, context)).value.values();
-		await end!.value([ada.person], context);
-		assert.equal(await status(request("/_p4/signed-in", { token: ada.token })), 401);
-		assert.equal(await status(request("/_p4/signed-in", { token: kim.token })), 200);
+		// The plugin's every step (its device links' too), as the things store's job runs them.
+		for (const { value: end } of (await w.host.registry(PersonsRemoved, context)).value.values())
+			await end([ada.person], context);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token: ada.token })), 401);
+		assert.equal(await status(request("/_pi-roam/signed-in", { token: kim.token })), 200);
 		assert.deepEqual(closedNow(), [ada.signIn]);
 	});
 
@@ -142,7 +143,11 @@ describe("a sign-in's token", () => {
 		/** A link's request as the server sees it: authenticated by the plugin first, then checked at the open. */
 		const opened = async () => {
 			const sent = request("/chord", { token: ada.token, carried: "subprotocol" });
-			const asHttp = { headers: sent.headers, query: new URLSearchParams() } as Parameters<typeof hook>[0];
+			const asHttp = {
+				headers: sent.headers,
+				query: new URLSearchParams(),
+				provenance: { kind: "local" },
+			} as Parameters<typeof hook>[0];
 			for (const { authenticate } of authenticators) await authenticate(asHttp, context);
 			return asHttp;
 		};
@@ -164,7 +169,12 @@ describe("a sign-in's token", () => {
 		const hook = (await w.host.registry(LinkOpened, context)).value;
 		const sent = request("/chord", { token: "not-ours", carried: "subprotocol" });
 		let closed = 0;
-		hook({ headers: sent.headers, query: new URLSearchParams() } as Parameters<typeof hook>[0], () => closed++);
+		hook(
+			{ headers: sent.headers, query: new URLSearchParams(), provenance: { kind: "local" } } as Parameters<
+				typeof hook
+			>[0],
+			() => closed++,
+		);
 		assert.equal(closed, 0);
 	});
 
@@ -210,7 +220,7 @@ describe("a sign-in's token", () => {
 			const { token, signIn } = await signedIn();
 			const later = Date.now() + 401 * 24 * 60 * 60_000;
 			t.mock.method(Date, "now", () => later);
-			assert.equal(await status(request("/_p4/signed-in", { token })), 401);
+			assert.equal(await status(request("/_pi-roam/signed-in", { token })), 401);
 			await eventually(
 				async () => (await signIns.rows.all.page({}, 10, context)).items.map((row) => row.signIn),
 				(left) => !left.includes(signIn),
@@ -300,7 +310,7 @@ describe("a sign-in's token", () => {
 		it("closes a revoked sign-in's link at its open also when a reload of the plugin came between its authentication and its open (Opus)", async () => {
 			const ada = await signedIn();
 			const sent = request("/chord", { token: ada.token, carried: "subprotocol" });
-			const asHttp = { headers: sent.headers, query: new URLSearchParams() } as never;
+			const asHttp = { headers: sent.headers, query: new URLSearchParams(), provenance: { kind: "local" } } as never;
 			// Authenticated by the plugin as it runs now, then the plugin reloads and the sign-in is revoked.
 			for (const { authenticate } of (await w.host.registry(Authenticators, context)).value) {
 				await authenticate(asHttp, context);
@@ -344,14 +354,14 @@ describe("a person's sign-ins", () => {
 describe("a URL token", () => {
 	it("authenticates once, only for its path, and not after 60 s", async (t: TestContext) => {
 		const ada = await signedIn();
-		const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in" }, context);
-		assert.ok(url.startsWith(`/_p4/signed-in?${URL_TOKEN_PARAM}=`));
+		const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_pi-roam/signed-in" }, context);
+		assert.ok(url.startsWith(`/_pi-roam/signed-in?${URL_TOKEN_PARAM}=`));
 		assert.equal(await status(request(url)), 200);
 		assert.equal(await status(request(url)), 401, "used up");
 		const other = await signIns.urlToken({ signIn: ada.signIn, path: "/elsewhere" }, context);
 		const token = other.url.slice(other.url.indexOf("=") + 1);
-		assert.equal(await status(request(`/_p4/signed-in?${URL_TOKEN_PARAM}=${token}`)), 401, "another path's");
-		const late = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in" }, context);
+		assert.equal(await status(request(`/_pi-roam/signed-in?${URL_TOKEN_PARAM}=${token}`)), 401, "another path's");
+		const late = await signIns.urlToken({ signIn: ada.signIn, path: "/_pi-roam/signed-in" }, context);
 		const after = Date.now() + URL_TOKEN_MS.once;
 		t.mock.method(Date, "now", () => after);
 		assert.equal(await status(request(late.url)), 401, "expired");
@@ -359,7 +369,7 @@ describe("a URL token", () => {
 
 	it("ends with its sign-in", async () => {
 		const ada = await signedIn();
-		const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in" }, context);
+		const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_pi-roam/signed-in" }, context);
 		await signIns.revoke({ person: ada.person, signIn: ada.signIn }, context);
 		assert.equal(await status(request(url)), 401);
 	});
@@ -370,7 +380,7 @@ describe("a URL token", () => {
 	] as const) {
 		it(`asked to last ${span}, authenticates every request for its path within it, and not after`, async (t: TestContext) => {
 			const ada = await signedIn();
-			const path = "/_p4/signed-in";
+			const path = "/_pi-roam/signed-in";
 			const issuedAt = Date.now();
 			t.mock.method(Date, "now", () => issuedAt);
 			const { url } = await signIns.urlToken({ signIn: ada.signIn, path, lasts }, context);
@@ -392,7 +402,7 @@ describe("a URL token", () => {
 
 		it(`asked to last ${span}, ends with its sign-in`, async () => {
 			const ada = await signedIn();
-			const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_p4/signed-in", lasts }, context);
+			const { url } = await signIns.urlToken({ signIn: ada.signIn, path: "/_pi-roam/signed-in", lasts }, context);
 			assert.equal(await status(request(url)), 200);
 			await signIns.revoke({ person: ada.person, signIn: ada.signIn }, context);
 			assert.equal(await status(request(url)), 401);
@@ -438,7 +448,7 @@ async function carry(t: TestServer, record: unknown): Promise<void> {
 
 /** The status of the browser's check of `token` on `t` before it reconnects (401: it forgets the token). */
 async function reconnectStatus(t: TestServer, token: string): Promise<number> {
-	const response = await fetch(`http://127.0.0.1:${t.port}/_p4/signed-in`, {
+	const response = await fetch(`http://127.0.0.1:${t.port}/_pi-roam/signed-in`, {
 		headers: { Authorization: `Bearer ${token}` },
 	});
 	await response.body?.cancel();

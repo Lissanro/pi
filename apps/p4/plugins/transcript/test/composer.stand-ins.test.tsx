@@ -4,14 +4,16 @@
 // written since, also when answered out of order, and across an edit between them (an emoji keeping its place, an edit
 // of a refused send making it the person's text); a send the feed's schema refuses comes back with its reason; the
 // draft kept across a page load; `@` suggests the session's people and a pick is sent as @name; an answer's Quote
-// quotes a short answer into the text, a long one as a chip; Stop takes Send's place while the agent works and the
-// field is empty, and Escape stops only then (a space written is not empty); the reader's own queued messages taken
-// back (Cancel, Edit putting it back in the composer), none for another's; a guest with Read alone has no composer, a
-// writer has, and not before the session's agent thing is held; `/compact [instructions]` compacts for a reader with
-// Configure (the `/` list offering it), nothing sent, its feed kept held while it is out (leaving the session and the
-// linger cut nothing, nothing comes back), and without Configure is a message as typed, the list silent. Enter,
-// Alt+Enter, an input method, the caret after a real press, the focus, the model picker and a real run (an abort
-// stopping it, the queue running on) stay in the browser: `composer.test.ts` (ERNDL-1768).
+// quotes a short answer into the text, a long one as a chip; a placing view's fill replaces the draft, also one asked
+// before the field shows; Stop takes Send's place while the agent works and the field is empty, and Escape stops only
+// then (a space written is not empty); the reader's own queued messages taken back (Cancel, Edit putting it back in the
+// composer), none for another's; a guest with Read alone has no composer, a writer has, and not before the session's
+// agent thing is held; `/compact [instructions]` compacts for a reader with Configure (the `/` list offering it),
+// nothing sent, its feed kept held while it is out (leaving the session and the linger cut nothing, nothing comes
+// back), and without Configure is a message as typed, the list silent; a compaction's Cancel gives the focus back to
+// the field unless the reader moved it meanwhile, and a refused one says why above the field, the focus staying on
+// Cancel. Enter, Alt+Enter, an input method, the caret after a real press, the focus, the model picker and a real run
+// (an abort stopping it, the queue running on) stay in the browser: `composer.test.ts` (ERNDL-1768).
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -21,8 +23,10 @@ import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
 import { insertText, type StandInAnswers } from "@earendil-works/p4/v1/testing/page";
 import { useHeld, useMe } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { useRef } from "react";
 import type { ConversationStandIn, ConversationTick } from "../../../test/conversation-stand-in.ts";
 import { heldProbe } from "../../../test/held-probe.ts";
+import { SessionComposer, type SessionComposerHandle } from "../contract.web.ts";
 import { ANNA, party, READER, type TranscriptWorld, transcriptWorld } from "./transcript-stand-ins.tsx";
 
 const deploy = ids.workspace("deploy-fix");
@@ -32,6 +36,7 @@ let w: TranscriptWorld | undefined;
 afterEach(async () => {
 	// A compaction a failed case left open goes first: the page's close waits on its call.
 	compaction?.resolve();
+	cancelling?.resolve();
 	await w?.close(context);
 	w = undefined;
 });
@@ -50,6 +55,10 @@ const ANSWERS: StandInAnswers = ({ method, args }) => {
 		case "compact":
 			// Answered at once, unless a case holds compactions open.
 			return compaction?.promise.then(() => null) ?? null;
+		case "cancelCompaction":
+			// Answered at once, unless a case holds the cancel or refuses it.
+			if (cancelRefused !== undefined) throw new Error(cancelRefused);
+			return cancelling?.promise.then(() => null) ?? null;
 		default:
 			return null;
 	}
@@ -61,9 +70,17 @@ const held = new Map<number, PromiseWithResolvers<void>>();
 /** The gate a case holds compactions open with, until it resolves it. */
 let compaction: PromiseWithResolvers<void> | undefined;
 
+/** The gate a case holds a compaction's cancel with, until it resolves it. */
+let cancelling: PromiseWithResolvers<void> | undefined;
+
+/** The words a case refuses a compaction's cancel with. */
+let cancelRefused: string | undefined;
+
 afterEach(() => {
 	held.clear();
 	compaction = undefined;
+	cancelling = undefined;
+	cancelRefused = undefined;
 });
 
 /**
@@ -398,6 +415,40 @@ describe("the composer on page stand-ins", () => {
 		assert.deepEqual(w!.page.errors, []);
 	});
 
+	it("a placing view's fill replaces the whole draft with its text; an empty text empties it", async () => {
+		// Its own composer on the page (no session view): the handle is the placing view's.
+		w = await transcriptWorld(
+			{
+				sessions: [{ session: deploy, name: "Deploy fix", people: [party(ANNA, "Anna")] }],
+				query: "",
+				answers: ANSWERS,
+			},
+			context,
+		);
+		w.show(<Filler />);
+		await type("half a thought");
+		await w.page.user.click(await present("[data-fill='prompt']"));
+		await waitFor(() => assert.equal(field(), "What tools do you have?"));
+		await w.page.user.click(await present("[data-fill='empty']"));
+		await waitFor(() => assert.equal(field(), ""));
+		assert.deepEqual(w.page.errors, []);
+	});
+
+	it("a fill asked as the handle comes, before the field shows, is made once it shows", async () => {
+		w = await transcriptWorld(
+			{
+				sessions: [{ session: deploy, name: "Deploy fix", people: [party(ANNA, "Anna")] }],
+				query: "",
+				answers: ANSWERS,
+			},
+			context,
+		);
+		w.show(<FillOnArrival />);
+		await present("[data-message]");
+		await waitFor(() => assert.equal(field(), "What tools do you have?"));
+		assert.deepEqual(w.page.errors, []);
+	});
+
 	// The desktop's run stays in the browser.
 	it("a refused send comes back with its reason above the field and its text in it (phone)", async () => {
 		await opened("", { phone: true });
@@ -530,6 +581,53 @@ describe("the composer on page stand-ins", () => {
 		assert.deepEqual(w!.page.errors, []);
 	});
 
+	it("a compaction's Cancel gives the focus back to the field, unless the reader moved it meanwhile", async () => {
+		await opened("");
+		const message = await present("[data-composer] [data-message]");
+		await probe().compaction({ step: "start" }, context);
+		const cancel = await present("[data-transcript-cancel-compaction]");
+		await w!.page.user.click(cancel);
+		await waitFor(() => assert.equal(calls("cancelCompaction").length, 1));
+		await waitFor(() => assert.ok(message.contains(document.activeElement), "the field has the focus"));
+		// The cancel held while the reader moves the focus to another control: it stays there.
+		cancelling = Promise.withResolvers<void>();
+		await w!.page.user.click(cancel);
+		await waitFor(() => assert.equal(calls("cancelCompaction").length, 2));
+		const elsewhere = [...document.querySelectorAll<HTMLElement>("[data-composer] button:not([disabled])")].find(
+			(button) => !message.contains(button),
+		);
+		assert.ok(elsewhere !== undefined, "another control");
+		elsewhere.focus();
+		// Compared with `ok`: a failed `equal` of two DOM nodes has node:assert inspect both, the whole document with them.
+		assert.ok(document.activeElement === elsewhere, "the other control has the focus");
+		cancelling.resolve();
+		// The held cancel settled on the page: a write made after its answer reaches the page on the same link after it,
+		// so once the compaction's end shows, the answer was taken.
+		await probe().compaction({ step: "end" }, context);
+		await waitFor(() =>
+			assert.ok(
+				document.querySelector("[data-transcript-marker=compacted]")?.textContent?.includes("Context compacted"),
+				"Context compacted",
+			),
+		);
+		assert.ok(document.activeElement === elsewhere, "the focus stays where the reader moved it");
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	it("a refused Cancel of a compaction says why above the field, the focus staying on Cancel", async () => {
+		await opened("");
+		await present("[data-composer] [data-message]");
+		await probe().compaction({ step: "start" }, context);
+		const cancel = await present("[data-transcript-cancel-compaction]");
+		cancelRefused = "The compaction is gone.";
+		await w!.page.user.click(cancel);
+		const notice = await present('[data-composer] [data-notice="negative"]');
+		assert.ok(notice.textContent?.includes("The compaction is gone."), `the refusal said: ${notice.textContent}`);
+		assert.ok(document.activeElement === cancel, "the focus stays on Cancel");
+		assert.deepEqual(calls("cancelCompaction"), [{ task: 7 }]);
+		assert.deepEqual(w!.page.errors, []);
+	});
+
 	/**
 	 * Sends `first` and TWO through the controlled composer, writes THREE, refuses `first`, puts the caret where `caret`
 	 * says and writes `typed` there, refuses TWO: the field's text then.
@@ -620,6 +718,33 @@ function HeldMark() {
 	if (feed.kind !== "ready" || choice.kind !== "ready" || me?.kind !== "person") return null;
 	const { model, name, archived } = choice.held.data;
 	return <p data-held-mark="">{`${model?.model ?? "none"} ${name ?? "main"} ${archived}`}</p>;
+}
+
+/** Deploy fix's main conversation's composer as a placing view holds it, with a press that fills it and one that empties it. */
+function Filler() {
+	const composer = useRef<SessionComposerHandle>(null);
+	return (
+		<>
+			<SessionComposer conversation={ROOT_CONVERSATION} ref={composer} session={sessionOf(deploy)} />
+			<button data-fill="prompt" onClick={() => composer.current?.fill("What tools do you have?")} type="button">
+				Fill
+			</button>
+			<button data-fill="empty" onClick={() => composer.current?.fill("")} type="button">
+				Empty
+			</button>
+		</>
+	);
+}
+
+/** Deploy fix's main conversation's composer, filled the moment its handle comes (before its field shows). */
+function FillOnArrival() {
+	return (
+		<SessionComposer
+			conversation={ROOT_CONVERSATION}
+			ref={(handle) => handle?.fill("What tools do you have?")}
+			session={sessionOf(deploy)}
+		/>
+	);
 }
 
 /** What the composer reads of its conversation's choice. */

@@ -51,14 +51,14 @@ function SessionFile({ session, spot }: { readonly session: SessionId; readonly 
 										<Button
 											data-files-show-folder=""
 											hierarchy="secondary"
-											onClick={() => side.open(FilesPane, spot)}
+											onClick={() => side.open(FilesPane, { spot })}
 										>
 											{t("openFolder")}
 										</Button>
 									)}
 								</div>
 							) : (
-								<FileView entry={entry} files={held.plain} machine={spot.machine} place="pane" />
+								<FileView entry={entry} files={held.plain} machine={spot.machine} />
 							)
 						}
 					</Spot>

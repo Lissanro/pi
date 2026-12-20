@@ -6,7 +6,8 @@
 // thing's and the place's ticks from the rung, a private make's one commit, own agents and a setup agent, the machine's
 // Use under the rule for a thing from above; This device's home as the default start, and a person's recent folders
 // (ERNDL-1598); a session's name from its first message (ERNDL-1593); the session's `read` and `edit` for its agents
-// (ERNDL-1612); the session mention type: read as the agents where they have a role, ids on every block, its `@` source.
+// (ERNDL-1612); the session mention type: read as the agents where they have a role, ids on every block, its `@` source;
+// the agents archiving their own session: once their marked run answered, needing Move in the session.
 // Run by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/sessions/test/mutations.ts
 
@@ -99,8 +100,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a session is pending while a wake is set (not only while at work)",
 		file: `${S}/store.ts`,
-		find: "pending: busy > 0 || wakeAt > 0 ? 1 : 0,",
-		replace: "pending: busy > 0 ? 1 : 0,",
+		find: "pending: busy > 0 || wakeAt > 0 || active === 1 ? 1 : 0,",
+		replace: "pending: busy > 0 || active === 1 ? 1 : 0,",
+		tests: STORE,
+	},
+	{
+		rule: "a session is pending while Durable has a task that can run (a compaction outside a run)",
+		file: `${S}/store.ts`,
+		find: "pending: busy > 0 || wakeAt > 0 || active === 1 ? 1 : 0,",
+		replace: "pending: busy > 0 || wakeAt > 0 ? 1 : 0,",
 		tests: STORE,
 	},
 	{
@@ -240,8 +248,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a preset is taken only on a machine the maker may use",
 		file: `${S}/start-location.ts`,
-		find: "if (answer !== undefined && machineAvailable(caller, answer))\n\t\t\treturn at(preset,",
-		replace: "if (answer !== undefined)\n\t\t\treturn at(preset,",
+		find: "if (await usable(machine)) {",
+		replace: "if (true) {",
 		tests: SESSION,
 	},
 	{
@@ -451,7 +459,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1343: the folder option needs the machine usable to the mover there",
 		file: `${S}/follow-folder.ts`,
-		find: "!machine.usable || ",
+		find: 'machine.access !== "use" || ',
 		replace: "",
 		tests: [`${S}/test/follow-folder.test.ts`],
 		fails: "no folder offered on a machine the mover may not use there",
@@ -512,11 +520,27 @@ const MUTATIONS: readonly Mutation[] = [
 		rule: "ERNDL-1485: a send's author is its admitted person; a request id each sender's own",
 		file: `${S}/agent-conversation.ts`,
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
-		find: "requestId: `sessions:${author.person}:${requestId}`",
+		find: "const request = `sessions:${author.person}:${requestId}`;",
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in place, a template literal there.
-		replace: "requestId: `sessions:${requestId}`",
+		replace: "const request = `sessions:${requestId}`;",
 		tests: [`${S}/test/agent-conversation.test.ts`],
 		fails: "one input per sender",
+	},
+	{
+		rule: "chat mode: a send to the people is a chat entry, never an input",
+		file: `${S}/agent-conversation.ts`,
+		find: 'if (to === "people" && !mentionsOwnAgent(mentions, session)) {',
+		replace: "if (false) {",
+		tests: [`${S}/test/agent-conversation.test.ts`],
+		fails: "a chat entry, no input",
+	},
+	{
+		rule: "chat mode: the chat a send passed on to the agent is heard",
+		file: `${S}/agent-conversation.ts`,
+		find: "if (chat !== undefined) await markHeard(opened, chat.upTo, ctx);",
+		replace: "",
+		tests: [`${S}/test/agent-conversation.test.ts`],
+		fails: "the chat passed on once",
 	},
 	{
 		rule: "ERNDL-1485: the session's own worker and the server send nothing through the feed",
@@ -575,10 +599,10 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "own agents: no Override here of Defaults",
 	},
 	{
-		rule: "ERNDL-1503: a machine's Use at Participant: a project's Editor uses This device in Pi",
+		rule: "ERNDL-1503: a machine's Use read at the place: a project's Editor uses This device in Pi",
 		file: "plugins/environments/contract.ts",
-		find: 'gives: ["read"], atLeast: participant },',
-		replace: 'gives: ["read"], atLeast: "editor" },',
+		find: 'gives: ["read"], atLeast: editor, here: true },',
+		replace: 'gives: ["read"], atLeast: editor },',
 		tests: SESSION,
 		fails: "Kim uses This device through P",
 	},
@@ -650,20 +674,28 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${S}/test/web.test.ts`],
 	},
 	{
-		rule: "a session naming no usable folder starts in This device's home",
+		rule: "a session naming no usable choice starts in a scratch folder on This device",
 		file: `${S}/start-location.ts`,
-		find: "if (home !== null) return at({ machine: device, folder: home }, requirementsOn(parent, device, caller));",
-		replace: "",
+		find: "\t\tif (started !== undefined) return started;\n\t}\n\treturn NOWHERE;",
+		replace: "\t}\n\treturn NOWHERE;",
 		tests: SESSION,
-		fails: "a null location starts at home",
+		fails: "a null location starts in a scratch folder",
 	},
 	{
-		rule: "a home that can't be reached refuses the make",
+		rule: "a scratch folder that can't be made (its machine unreached) refuses the make",
 		file: `${S}/start-location.ts`,
-		find: "const home = await machineHome(parent, device, ctx);",
-		replace: "const home = await machineHome(parent, device, ctx).catch(() => null);",
+		find: "const folder = await machineScratch(parent, machine, session, ctx);",
+		replace: "const folder = await machineScratch(parent, machine, session, ctx).catch(() => null);",
 		tests: SESSION,
 		fails: "the make refused",
+	},
+	{
+		rule: "a make in a scratch folder is no recent folder",
+		file: `${S}/agent-thing.ts`,
+		find: 'if (by.kind === "person" && location.kind === "at")',
+		replace: 'if (by.kind === "person" && location.kind !== "nowhere")',
+		tests: RECENT,
+		fails: "no scratch folder among them",
 	},
 	{
 		rule: "a person's make is their recent folder there, once its commit stands",
@@ -753,8 +785,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the session defaults' stored definition is not edited in place",
 		file: `${S}/contract.ts`,
-		find: "\tshared: bool(),\n\topensWith: ViewOrNull,",
-		replace: "\tshared: opt(bool()),\n\topensWith: ViewOrNull,",
+		find: "\tlocation: LocationOrNull,\n\tshared: bool(),\n\topensWith: ViewOrNull,",
+		replace: "\tlocation: LocationOrNull,\n\tshared: opt(bool()),\n\topensWith: ViewOrNull,",
 		tests: STORE,
 		fails: "a history edited in place",
 	},
@@ -945,7 +977,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1598: the folder picker's words read the machine's home from Files",
 		file: `${S}/location-words.tsx`,
-		find: 'return known === undefined ? ASKING : { kind: "known", home: known };',
+		find: 'return known === undefined || scratch === undefined ? ASKING : { kind: "known", home: known, scratch };',
 		replace: "return ASKING;",
 		tests: ["plugins/sessions/test/location-picker.test.ts"],
 		fails: "Home with the home's full path",
@@ -1014,7 +1046,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the agents' Defaults make places its location before it makes",
 		file: `${S}/tools.ts`,
-		find: "const placed = await withPlacedLocation(given, (location) => placedByAgents(harness.value, location, context));",
+		find: "const placed = await withPlacedChoice(given, (location) => placedByAgents(harness.value, location, context));",
 		replace: "const placed = given;",
 		tests: [`${S}/test/tools.test.ts`],
 		fails: "can't work on machine",
@@ -1080,6 +1112,53 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "found.sort((a, b) => b.score - a.score || b.row.touchedAt - a.row.touchedAt);",
 		replace: "found.sort((a, b) => b.score - a.score);",
 		tests: [`${S}/test/session-mention-web.test.ts`],
+	},
+	{
+		rule: "the agents' own archive needs Move in their session, checked by the server",
+		file: `${S}/own-agent.ts`,
+		find: 'if (gives.value[session]?.ticks.includes("move") !== true)',
+		replace: "if (false)",
+		tests: OWN,
+		fails: "refused without Move in the session",
+	},
+	{
+		rule: "the agents' own archive is refused at the call without Move in their session",
+		file: `${S}/archive-own.ts`,
+		find: 'if (withTicks(here, "move") === undefined)',
+		replace: "if (false)",
+		tests: [`${S}/test/archive-own.test.ts`],
+		fails: "refused at the call without Move",
+	},
+	{
+		rule: "the agents' own archive: the tool marks the calling run, archived once it answered",
+		file: `${S}/archive-own.ts`,
+		find: "(await tx.doc(ArchiveMarkDoc, api.conversationId)).run = run.first;\n",
+		replace: "",
+		tests: [`${S}/test/archive-own.test.ts`],
+		fails: "archived once the run answered",
+	},
+	{
+		rule: "the agents' own archive follows only the run they marked",
+		file: `${S}/archive-own.ts`,
+		find: "return mark?.run === run.first ? { tasks: [hookTask(ArchiveOwn, null)] } : undefined;",
+		replace: "return mark?.run !== null ? { tasks: [hookTask(ArchiveOwn, null)] } : undefined;",
+		tests: [`${S}/test/archive-own.test.ts`],
+		fails: "neither the stopped run nor the next one archives",
+	},
+	{
+		rule: "session defaults: a write whose call was cancelled by its commit doesn't commit",
+		file: `${S}/defaults.ts`,
+		find: "tx.check(() => ctx.abortSignal?.throwIfAborted());",
+		replace: "",
+		tests: [`${S}/test/defaults-policy.test.ts`],
+		fails: "a cancelled write never lands",
+	},
+	{
+		rule: "the security review: Move to project… only with Share in the session",
+		file: `${S}/place-acts.ts`,
+		find: "const moveTo = move && held?.can.share !== undefined;",
+		replace: "const moveTo = move;",
+		tests: [`${S}/test/session-commands.test.tsx`],
 	},
 ];
 

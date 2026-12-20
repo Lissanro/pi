@@ -5,11 +5,12 @@
 // holds its kind, name, what it opens with, whether it is Private, and its maker beside its place in the tree. Roles
 // decide (target §11): a party with a rung at a workspace is present there and below, and the contract's ticks name the
 // lowest rung that has them, the same table for every workspace kind (a workspace kind declares no ticks and no rungs):
-// Move (moving and removing things, archiving, moving and removing workspaces below) and Rename at Editor, Hide at
-// Editor for people and Admin for agents, Share at Admin. A workspace on a path to where the caller is present, where
-// they aren't present themselves, is held inert: `info`, `children` toward their presence, nothing else (target §8,
-// "Inert ancestors"). Its row's facts (when last touched, what it asks of its viewers, its summary) are `activity`,
-// apart from `info` and followed only while read: a turn changes them, so only what draws them reads them.
+// Request at Participant for people, Move (moving and removing things, archiving, moving and removing workspaces below)
+// and Rename at Editor, Hide at Editor for people and Admin for agents, Share at Admin. A workspace on a path to where
+// the caller is present, where they aren't present themselves, is held inert: `info`, `children` toward their presence,
+// nothing else (target §8, "Inert ancestors"). Its row's facts (when last touched, what it asks of its viewers, its
+// summary) are `activity`, apart from `info` and followed only while read: a turn changes them, so only what draws them
+// reads them.
 // Two ticks are internal, granted by the admission, never by rung (decision 173): `present`, which gives `makes` and
 // `activity`, to everyone present (an inert holder has neither), and `make`, which gives `makeThing` and
 // `makeWorkspace`, while `makes` offers anything (each kind's `make` decides). The things layer declares one workspace
@@ -53,7 +54,8 @@ import { MovedUses } from "./moves.ts";
 import type { InviteId } from "./people.ts";
 import { thingsPlugin } from "./plugin.ts";
 import { OfferedRoles } from "./plugin-roles.ts";
-import { ADMIN_REACH, admin, editor, Role, Rung } from "./rungs.ts";
+import { RaisedRequest, RequestFields } from "./request-contract.ts";
+import { ADMIN_REACH, admin, editor, participant, Role, Rung } from "./rungs.ts";
 import type { SummaryDeclaration } from "./summary.ts";
 
 /**
@@ -118,18 +120,19 @@ const MakeArgs = obj({ kind: KindName, name: Name, input: unknown() });
  * facts (`activity`, followed only while watched: a turn changes them, and no reader of `info` gets them), and every
  * change one of its ticks gives; held inert on a path to where they are present (`info`, `children` toward their
  * presence). `workspace` `""` holds Pi, whatever its id (`useWorkspace(PI_WORKSPACE)`). Method names differ from tick
- * names (decision 173): Move gives `removeThing`, `moveThing` (things), `archiveWorkspace`, `removeWorkspace` and
- * `moveWorkspace` (a workspace right below; what a move would take is `MovePreview`'s); Rename `setName` and
- * `setOpensWith` (the workspace itself), `renameThing` and `setView` (things here); Hide `hideThing` and
- * `setShowsThings`; Share the plugin roles offered here (`roles`) and the people calls (`setRole`, `unsetRole`,
- * `setPrivate`, `invite`, `revokeInvite`, `makeGroup`, `removeGroup`; whom to give a role is `PickerList`'s, what a
- * link would give `InvitePreview`'s); the internal tick `make` gives `makeThing` and `makeWorkspace`.
+ * names (decision 173): Request gives `raise` to people; Move gives `removeThing`, `moveThing` (things),
+ * `archiveWorkspace`, `removeWorkspace` and `moveWorkspace` (a workspace right below; what a move would take is
+ * `MovePreview`'s); Rename `setName` and `setOpensWith` (the workspace itself), `renameThing` and `setView` (things
+ * here); Hide `hideThing` and `setShowsThings`; Share the plugin roles offered here (`roles`) and the people calls
+ * (`setRole`, `unsetRole`, `setPrivate`, `invite`, `inviteLink`, `revokeInvite`, `makeGroup`, `removeGroup`; whom to give
+ * a role is `PickerList`'s); the internal tick `make` gives `makeThing` and `makeWorkspace`.
  */
 export const Workspace = thingsPlugin.remote("workspace", {
 	// 2: `makeWorkspace` takes no starter things. 3: `removeGroup`. 4: the row facts leave `info` for `activity`. 5: the
 	// plugin roles offered here (`roles`, given by `share`), which `setRole` checks `extras` against; `moveReport` and
 	// `invitePreview` leave for the objects `MovePreview` and `InvitePreview`, `InviteAgents`; a child row's `leaf`.
-	version: 5,
+	// 6: people with Request may raise a request. 7: a present child row's own access (`RowAccess`). 8: `inviteLink`.
+	version: 8,
 	// `""` is Pi, resolved on the server: a page starts a reader's tree at `useWorkspace(PI_WORKSPACE)` without naming
 	// Pi's id (a param can't be optional: Chord's params are required scalars).
 	params: { workspace: WorkspaceId },
@@ -144,6 +147,8 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		roles: OfferedRoles,
 	},
 	methods: {
+		/** Raises a request here as the signed-in person, whose Request tick is checked again at the write's turn. */
+		raise: method(obj(RequestFields), RaisedRequest),
 		/**
 		 * Makes a thing of thing kind `kind` living here, as the caller: only a kind `makes` offers at the make's commit;
 		 * `input` checked against the kind's schema on the server. The maker is Admin of it. Answers its id.
@@ -158,8 +163,8 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		removeThing: method(obj({ thing: ThingId })),
 		/**
 		 * Moves `thing` from workspace `from`, where it lives, to here in one commit. Checked in the commit: Move here and
-		 * at `from`, the caller let in on the thing at `from`, not hidden on the way, not fixed, one of an `override`
-		 * kind per workspace.
+		 * at `from`, Share's check on the thing at `from` (a move changes who gets it), not hidden on the way, not fixed,
+		 * one of an `override` kind per workspace.
 		 */
 		moveThing: method(obj({ thing: ThingId, from: WorkspaceId })),
 		/**
@@ -171,7 +176,7 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		removeWorkspace: method(obj({ workspace: WorkspaceId })),
 		/**
 		 * Moves `workspace`, a live workspace right below, with everything in it to right below `to` in one commit
-		 * (target §8): Move here and in `to`; `to` live, holding workspaces, not it nor below it. The uses of groups
+		 * (target §8): Move here and in `to` and Share in `workspace` (a move changes who gets it); `to` live, holding workspaces, not it nor below it. The uses of groups
 		 * managed by a workspace it leaves, at or below it, go with the move; answers how many.
 		 */
 		moveWorkspace: method(obj({ workspace: WorkspaceId, to: WorkspaceId }), MovedUses),
@@ -210,8 +215,10 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		/**
 		 * An invite link (target §10) to here or to `target`'s thing (Admin on it too), giving `role`, for `uses` (1 when
 		 * left out), valid `expires` ms (7 days when left out), joining `group` too; `note` the inviter's ("for Leo"),
-		 * offered to the newcomer, who names themself. Answers its path, the secret only in the fragment (kept hashed),
-		 * and its id. Checked in the write: the group's manager check passed by the caller, and a group a workspace
+		 * offered to the newcomer, who names themself. Answers its address at the Pi's best public address
+		 * (`PublicAddresses`: a relay's join address, the token in its path; a host name's invite page, the token in the
+		 * fragment; with none, the base's invite path relative, the token in the fragment), the secret kept hashed, and
+		 * its id. Checked in the write: the group's manager check passed by the caller, and a group a workspace
 		 * manages used only at or below it.
 		 */
 		invite: method(
@@ -225,6 +232,11 @@ export const Workspace = thingsPlugin.remote("workspace", {
 			}),
 			obj({ url: str(), invite: str<InviteId>() }),
 		),
+		/**
+		 * Open invite link `invite`, made here, as its address again (as `invite` answered it); `null` for a link gone,
+		 * expired, or made before links were kept to show again.
+		 */
+		inviteLink: method(obj({ invite: str<InviteId>() }), union([obj({ url: str() }), nul()])),
 		/**
 		 * Ends invite link `invite`, made here, at once (a newcomer mid-sign-in included); `removePeople` also unsets the
 		 * rows it wrote (the people stay persons).
@@ -242,6 +254,7 @@ export const Workspace = thingsPlugin.remote("workspace", {
 	},
 	ticks: {
 		present: { label: messages.message("tickPresent"), gives: ["makes", "activity"] },
+		request: { label: messages.message("tickRequest"), gives: ["raise"] },
 		make: { label: messages.message("tickMake"), gives: ["makeThing", "makeWorkspace"] },
 		move: {
 			label: messages.message("tickMove"),
@@ -251,7 +264,17 @@ export const Workspace = thingsPlugin.remote("workspace", {
 		hide: { label: messages.message("tickHide"), gives: ["hideThing", "setShowsThings"] },
 		share: {
 			label: messages.message("tickShare"),
-			gives: ["roles", "setRole", "unsetRole", "setPrivate", "invite", "revokeInvite", "makeGroup", "removeGroup"],
+			gives: [
+				"roles",
+				"setRole",
+				"unsetRole",
+				"setPrivate",
+				"invite",
+				"inviteLink",
+				"revokeInvite",
+				"makeGroup",
+				"removeGroup",
+			],
 		},
 	},
 });
@@ -320,18 +343,20 @@ export function defineWorkspace<const I extends Schema>(
 }
 
 /**
- * The `Workspace` contract as a kind of the things layer (`pi.things.workspace`): whom each tick is for (all: a setup
- * agent holds them as a person does) and the lowest rung that has it, read through the one rung table as any kind's
- * (target §8, ERNDL-1534). The internal ticks are granted by the admission, never by rung (left at Admin's here and
- * taken out of every answer). No thing is of it, and nobody makes one: workspaces are made by their workspace kinds.
+ * The `Workspace` contract as a kind of the things layer (`pi.things.workspace`): whom each tick is for (Request for
+ * people only) and the lowest rung that has it, read through the one rung table as any kind's (target §8, ERNDL-1534).
+ * The internal ticks are granted by the admission, never by rung (left at Admin's here and taken out of every answer).
+ * No thing is of it, and nobody makes one: workspaces are made by their workspace kinds.
  */
 const WORKSPACE_INFO: Omit<KindInfo, "table"> = {
 	name: WORKSPACE_KIND,
 	contract: Workspace,
-	for: Object.fromEntries(ticksOf(Workspace).map(({ name }) => [name, "all" as const])),
+	for: Object.fromEntries(ticksOf(Workspace).map(({ name }) => [name, name === "request" ? "people" : "all"])),
+	here: Object.fromEntries(ticksOf(Workspace).map(({ name }) => [name, false])),
 	atLeast: {
 		...Object.fromEntries(ticksOf(Workspace).map(({ name }) => [name, ADMIN_REACH])),
 		...reachesOf(WORKSPACE_KIND, {
+			request: participant,
 			move: editor,
 			rename: editor,
 			hide: { people: editor, agents: admin },

@@ -1,8 +1,9 @@
 // A plugin's view in the owner's Plugins app (target §21, "Plugins"), at its address (`plugins-route.ts`): its title,
 // icon and description, version, origin and state, why it is refused or what shadows it, its warnings and what it
-// needs, what fails of it on each host and its folder, then its README rendered, its Changelog below and its topics,
-// each opening its own address. The same page at both widths (on a phone the whole main area); "‹ Plugins" (a topic's:
-// "‹ <plugin>") is the way up, the browser's Back the way back.
+// needs, what fails of it on each host, the errors pages hit in its page code (the newest first), and its folder, then
+// its README rendered, its Changelog below and its topics, each opening its own address. The same page at both widths
+// (on a phone the whole main area); "‹ Plugins" (a topic's: "‹ <plugin>") is the way up, the browser's Back the way
+// back.
 // The row is found among the rows loaded (more loaded while it isn't among them); a folder whose row holds a name now
 // moves to the name's address in place. The texts are read on the server when the view shows and again whenever its row
 // changes: an answer counts only for the row (root and Chord name) and topic shown now and when it is the latest asked.
@@ -15,8 +16,10 @@ import {
 	appendedPath,
 	type Context,
 	formatBytes,
+	type PageError,
 	type PluginOrigin,
 	type PluginText,
+	type RecheckAnswer,
 	type RunningHost,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
@@ -42,6 +45,7 @@ import {
 import { pluginIcon, usePluginWords } from "@earendil-works/p4/v1/web/kit";
 import { type ReactNode, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { type ChromeWords, messages } from "./messages.ts";
+import { PluginSwitchFacts } from "./plugin-switch.tsx";
 import { useOwnerPlugins } from "./plugins-chip.tsx";
 import styles from "./plugins-page.module.css";
 import { holdsName, idOfRow, type PluginId, type PluginsRoute, pluginsPath, rowOf } from "./plugins-route.ts";
@@ -93,12 +97,16 @@ function FoundPlugin({
 	const loadMore = useEffectEvent(() => void more.run((ctx) => held.plain.more(ctx)));
 	// The prefix of rows the next ones were last asked after: once per prefix (a mount's replay asks nothing more).
 	const askedAfter = useRef<readonly PluginEntry[]>(undefined);
-	// Not among the rows loaded so far: the next ones, until it is or none are left (each new prefix looks again).
+	// Retry's presses after a failed ask: each one asks again after the same prefix.
+	const [tries, setTries] = useState(0);
+	// Not among the rows loaded so far: the next ones, until it is or none are left (each new prefix looks again, once
+	// the ask out answered: a prefix is marked only for an ask that runs).
+	// biome-ignore lint/correctness/useExhaustiveDependencies: `tries` counts Retry's presses, each one asks again.
 	useEffect(() => {
-		if (!missing || !plugins.moreAfter || askedAfter.current === plugins.rows) return;
+		if (!missing || !plugins.moreAfter || more.pending || askedAfter.current === plugins.rows) return;
 		askedAfter.current = plugins.rows;
 		loadMore();
-	}, [missing, plugins.moreAfter, plugins.rows]);
+	}, [missing, plugins.moreAfter, plugins.rows, more.pending, tries]);
 	// A folder whose row holds a name now (its manifest fixed, Check again) is that name's: its address in place.
 	const named = row === undefined || id.kind === "plugin" || !holdsName(row) ? undefined : row.manifest?.name;
 	useEffect(() => {
@@ -107,7 +115,18 @@ function FoundPlugin({
 		route.replace(topic === undefined ? { kind: "view", id: to } : { kind: "topic", id: to, topic });
 	}, [named, topic, route]);
 	if (row === undefined) {
-		if (plugins.moreAfter || more.pending) return <ErrorLine text={more.error} />;
+		// A failed ask only while rows are left: once the list ends (the row removed meanwhile), it is gone.
+		if (plugins.moreAfter && more.error !== undefined && !more.pending)
+			return (
+				<Failure
+					error={more.error}
+					retry={() => {
+						askedAfter.current = undefined;
+						setTries((n) => n + 1);
+					}}
+				/>
+			);
+		if (plugins.moreAfter || more.pending) return null;
 		return (
 			<div className={styles.page} data-chrome-plugin-gone="">
 				<Text>{t("pluginGone")}</Text>
@@ -175,6 +194,7 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 	const topics = docs === undefined ? [] : [...docs.topics, ...(extra?.topics ?? [])];
 	const topicsLeft = extra?.more ?? docs?.moreTopics ?? false;
 	const failed = useFailing(row);
+	const pageErrors = usePageErrors(row);
 	const id = idOfRow(row);
 	return (
 		<div className={styles.page} data-chrome-plugin-view={row.plugin} data-chrome-plugin-root={row.root}>
@@ -190,12 +210,14 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 					{description === "" ? null : <Text className={styles.status}>{description}</Text>}
 				</div>
 			</div>
+			<PluginSwitchFacts description={description} held={held} row={row} title={title} />
 			<RowList data={{ "data-chrome-plugin-facts": "" }}>
 				<ValueRow label={t("pluginState")} value={<StateWord state={row.state} />} />
 				{row.manifest === null ? null : <ValueRow label={t("pluginVersion")} value={row.manifest.version} />}
 				<ValueRow label={t("pluginOrigin")} value={originWords(row.origin, t)} />
 			</RowList>
 			<Standing row={row} />
+			{row.state.kind === "shadowed" ? null : <CheckAgain held={held} onApplied={read.retry} row={row} />}
 			{row.manifest === null || !holdsName(row) ? null : (
 				<PluginSource changelog={docs?.changelog} plugin={row.manifest.name} />
 			)}
@@ -206,6 +228,7 @@ function PluginBody({ held, row }: { readonly held: ViewHeld; readonly row: Plug
 					<Lines lines={lines} />
 				</Stack>
 			))}
+			<PageErrors errors={pageErrors} />
 			<RowHeading>{t("pluginFolder")}</RowHeading>
 			<Text className={styles.root}>
 				<InlineCode>{appendedPath(row.root, row.plugin)}</InlineCode>
@@ -281,6 +304,47 @@ function useFailing(row: PluginEntry): readonly FailingPlugin[] {
 
 const NONE_FAILING: readonly FailingPlugin[] = [];
 
+/** What the view reads of the owner's plugins for its body: the errors pages hit. */
+const PAGE_ERRORS = ["pageErrors"] as const;
+
+/** The errors pages hit in `row`'s plugin, the newest first (none while the owner's plugins load). */
+function usePageErrors(row: PluginEntry): readonly PageError[] {
+	const plugins = useOwnerPlugins(PAGE_ERRORS);
+	const rows = plugins.kind === "ready" ? plugins.held.data.pageErrors.rows : NO_PAGE_ERRORS;
+	// The page shows the newest first; a shadowed copy runs nothing, as above.
+	return useMemo(
+		() =>
+			row.state.kind === "shadowed" ? NO_PAGE_ERRORS : rows.filter((each) => each.plugin === row.plugin).reverse(),
+		[rows, row.plugin, row.state.kind],
+	);
+}
+
+const NO_PAGE_ERRORS: readonly PageError[] = [];
+
+/**
+ * The errors pages hit in a plugin's page code, the newest first: each its component and place, how often in how many
+ * pages, who sent it and when last, then its message and stack.
+ */
+function PageErrors({ errors }: { readonly errors: readonly PageError[] }) {
+	const { t } = useMessages(messages);
+	if (errors.length === 0) return null;
+	return (
+		<Stack data-chrome-plugin-page-errors="" gap="xSmall">
+			<RowHeading>{t("pageErrors")}</RowHeading>
+			{errors.map((error) => (
+				<Stack data-chrome-plugin-page-error={String(error.id)} gap="xSmall" key={error.id}>
+					<Text>{t("pageErrorAt", error.component ?? "", error.where ?? "")}</Text>
+					<Text className={styles.status}>
+						{t("pageErrorHits", error.count, error.pages)} ·{" "}
+						{t("pageErrorFrom", error.name, error.owner, error.last)}
+					</Text>
+					<Lines lines={[error.message, ...error.stack]} />
+				</Stack>
+			))}
+		</Stack>
+	);
+}
+
 /** A plugin's README, CHANGELOG and first page of topics, read at once. */
 async function readDocs(held: ViewHeld, row: PluginEntry, _topic: undefined, ctx: Context): Promise<Docs> {
 	const key = { plugin: row.plugin, root: row.root };
@@ -341,28 +405,38 @@ function useRead<T, P extends string | undefined>(
 ): Read<T> {
 	const action = useAction(held);
 	const [asks, setAsks] = useState(0);
-	const [got, setGot] = useState<{ readonly row: PluginEntry; readonly topic: P; readonly value: T }>();
+	// The latest ask's outcome, for the row and topic it was asked for: a superseded ask's (aborted on purpose) never.
+	const [got, setGot] = useState<{
+		readonly row: PluginEntry;
+		readonly topic: P;
+		readonly outcome:
+			| { readonly kind: "done"; readonly value: T }
+			| { readonly kind: "failed"; readonly error: string };
+	}>();
 	const ask = useEffectEvent(action.overlap);
 	const take = useEffectEvent((ctx: Context) => read(held, row, topic, ctx));
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `asks` counts Retry's presses, each one asks again.
 	useEffect(() => {
 		const aborted = new AbortController();
 		void ask((ctx) => take(withAbortSignal(aborted.signal, ctx))).then((result) => {
-			if (aborted.signal.aborted || result.kind !== "done") return;
-			setGot({ row, topic, value: result.value });
+			if (aborted.signal.aborted) return;
+			setGot({ row, topic, outcome: result });
 		});
 		return () => aborted.abort();
 	}, [row, topic, asks]);
-	const same = got !== undefined && got.row.root === row.root && got.row.plugin === row.plugin;
+	const outcome =
+		got !== undefined && got.row.root === row.root && got.row.plugin === row.plugin && got.topic === topic
+			? got.outcome
+			: undefined;
 	return {
-		value: same && got.topic === topic ? got.value : undefined,
-		error: action.error,
+		value: outcome?.kind === "done" ? outcome.value : undefined,
+		error: outcome?.kind === "failed" ? outcome.error : undefined,
 		retry: () => setAsks((n) => n + 1),
 	};
 }
 
-/** "‹ <label>": the view's way up, a link. */
-function Up({ href, label }: { readonly href: string; readonly label: string }) {
+/** "‹ <label>": a page's way up, a link (the Plugins app's list up to Home, a view up to the list). */
+export function Up({ href, label }: { readonly href: string; readonly label: string }) {
 	return (
 		<ButtonLink
 			className={styles.up}
@@ -407,6 +481,82 @@ function Standing({ row }: { readonly row: PluginEntry }) {
 		}
 		default:
 			return null;
+	}
+}
+
+/**
+ * Check again: a targeted apply of this folder (`recheck`), its texts read again once applied (a docs-only edit leaves
+ * the row as it was); a refusal said in words, with Apply where Apply delivers it.
+ */
+function CheckAgain({
+	held,
+	row,
+	onApplied,
+}: {
+	readonly held: ViewHeld;
+	readonly row: PluginEntry;
+	readonly onApplied: () => void;
+}) {
+	const { t } = useMessages(messages);
+	const action = useAction(held);
+	const apply = useAction(held);
+	// The last refusal, for the row it was asked for (another row's view never shows it).
+	const [refusal, setRefusal] = useState<{ readonly row: PluginEntry; readonly why: RefusedWhy }>();
+	const shown = refusal !== undefined && refusal.row.plugin === row.plugin && refusal.row.root === row.root;
+	return (
+		<div className={styles.apply} data-chrome-plugin-check="">
+			<Button
+				data-chrome-plugin-check-again=""
+				disabled={action.pending}
+				hierarchy="secondary"
+				onClick={() =>
+					void action
+						.run((ctx) => held.plain.recheck({ plugin: row.plugin, root: row.root }, ctx))
+						.then((result) => {
+							if (result.kind !== "done") return;
+							if (result.value.kind === "applied") {
+								setRefusal(undefined);
+								onApplied();
+							} else setRefusal({ row, why: result.value.why });
+						})
+				}
+			>
+				{action.pending ? t("checkingAgain") : t("checkAgain")}
+			</Button>
+			<ErrorLine text={action.error} />
+			{shown ? (
+				<>
+					<Text data-chrome-plugin-check-refused={refusal.why}>{refusedWords(refusal.why, t)}</Text>
+					{refusal.why === "moved" || refusal.why === "ambiguous" ? (
+						<Button
+							data-chrome-plugin-check-apply=""
+							disabled={apply.pending}
+							onClick={() => apply.run((ctx) => held.plain.apply({}, ctx))}
+						>
+							{apply.pending ? t("applying") : t("applyAll")}
+						</Button>
+					) : null}
+					<ErrorLine text={apply.error} />
+				</>
+			) : null}
+		</div>
+	);
+}
+
+/** Why Check again was refused (`RecheckAnswer`). */
+type RefusedWhy = Extract<RecheckAnswer, { kind: "refused" }>["why"];
+
+/** A refused Check again, in words. */
+function refusedWords(why: RefusedWhy, t: ChromeWords): string {
+	switch (why) {
+		case "moved":
+			return t("recheckMoved");
+		case "ambiguous":
+			return t("recheckAmbiguous");
+		case "shadowed":
+			return t("recheckShadowed");
+		case "gone":
+			return t("recheckGone");
 	}
 }
 
@@ -488,17 +638,24 @@ function unshownWords(
 	bytes: number | null,
 	t: ChromeWords,
 ): string {
-	const said =
-		why === "too_large"
-			? t("unshownTooLarge")
-			: why === "not_utf8"
-				? t("unshownNotText")
-				: why === "not_a_file"
-					? t("unshownNotAFile")
-					: why === "outside"
-						? t("unshownOutside")
-						: t("unshownUnreadable");
+	const said = unshownWhy(why, t);
 	return bytes === null ? said : t("unshownSized", said, formatBytes(bytes));
+}
+
+/** Why a text isn't shown, in a few words. */
+function unshownWhy(why: Extract<PluginText, { kind: "unshown" }>["why"], t: ChromeWords): string {
+	switch (why) {
+		case "too_large":
+			return t("unshownTooLarge");
+		case "not_utf8":
+			return t("unshownNotText");
+		case "not_a_file":
+			return t("unshownNotAFile");
+		case "outside":
+			return t("unshownOutside");
+		case "unreadable":
+			return t("unshownUnreadable");
+	}
 }
 
 /** Where a plugin comes from, in words. */

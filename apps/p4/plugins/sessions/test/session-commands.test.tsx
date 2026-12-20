@@ -2,8 +2,10 @@
 // with the commands plugin's and the sessions plugin's real page facets, run from the command menu with the focus in a
 // view showing a session (`SessionPlaceCommands` in a command scope of its own, as the session frame and the session
 // view mount it): Rename session shows a page whose query is the new name, a pick renaming the session through its
-// Rename; Archive session a page with one choice archiving it through its parent's Move; Move to project… opens the
-// move dialog once the menu closed; a reader without Rename or without Move at the parent isn't offered them; Switch
+// Rename; Archive session a page with one choice archiving it through its parent's Move; Delete session… a page with
+// one choice, confirmed, removing it through its parent's Move; Move to project… opens the move dialog once the menu
+// closed (Move at the parent and Share in the session); a reader without Rename, without Move at the parent or without
+// Share in the session isn't offered them; Switch
 // session… lists the sessions beside it, newest activity first, the one shown checked, a pick opening one; Restore
 // session… (at the page level) lists the archived sessions below Global, each in its place, a pick restoring it through
 // its place's Move and opening it; a page answering Delete closes the menu, confirms on an entry of its own and removes
@@ -20,10 +22,11 @@ import {
 	Translations,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import type { StoredChanges } from "@earendil-works/p4/v1/commands";
 import { ids, Place } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns, type StandInPlace } from "@earendil-works/p4/v1/testing/page";
 import { type Command, CommandScope, command, useCommand } from "@earendil-works/p4/v1/web";
-import { waitFor } from "@testing-library/dom";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { menuClosed, menuRows, openMenu, pickRow, piKeysStandIn } from "../../../test/command-menu-rows.ts";
 import { onPlatform } from "../../../test/platform.ts";
 import { SessionWorkspace } from "../contract.ts";
@@ -57,6 +60,7 @@ function tree(teamTicks: StandInPlace["ticks"], sessionTicks: StandInPlace["tick
 				workspace: TEAM,
 				kind: Place.name,
 				name: "Team",
+				role: "viewer",
 				ticks: teamTicks,
 				children: [session(OLD, "Old one", 1, []), session(NEW, "New one", 2, sessionTicks)],
 			},
@@ -97,14 +101,18 @@ function SessionView() {
 
 /** The page with the view drawn and focused, the reader with the ticks given; Workspace's calls answered. */
 async function opened(
-	options: { readonly teamTicks?: StandInPlace["ticks"]; readonly sessionTicks?: StandInPlace["ticks"] } = {},
+	options: {
+		readonly teamTicks?: StandInPlace["ticks"];
+		readonly sessionTicks?: StandInPlace["ticks"];
+		readonly keys?: StoredChanges;
+	} = {},
 ): Promise<PageStandIns> {
 	const opening = await pageStandIns(
 		{
 			tree: tree(options.teamTicks ?? ["move"], options.sessionTicks ?? ["rename"]),
 			builtIns: ["commands", "sessions", "mentions", "transcript", "things", "preferences"],
 			facets: [{ name: "acme-places", facet: acmeFacet }],
-			serve: [piKeysStandIn()],
+			serve: [piKeysStandIn(options.keys)],
 			answers: ({ method }) =>
 				method === "setName"
 					? null
@@ -172,7 +180,7 @@ describe("the sessions' commands", () => {
 			);
 		});
 
-		it("isn't offered without Rename, nor Archive and Move without Move at the parent", async () => {
+		it("isn't offered without Rename, nor Archive, Delete and Move without Move at the parent", async () => {
 			page = await opened({ teamTicks: [], sessionTicks: [] });
 			// Until the session's own Switch session… lists Team's (the page level's lists Global's): its handlers are mounted.
 			await waitFor(async () => {
@@ -183,8 +191,15 @@ describe("the sessions' commands", () => {
 				assert.deepEqual(shown, ["New one", "Old one"]);
 			});
 			await openMenu(page, "Switch session…");
-			for (const title of ["Rename session", "Archive session", "Move to project…"])
+			for (const title of ["Rename session", "Archive session", "Delete session…", "Move to project…"])
 				assert.ok(!menuRows().includes(title), menuRows().join(", "));
+		});
+
+		// The security review before the release: a move changes who gets the session, so only who may share it moves it.
+		it("isn't offered Move to project… without Share in the session, still Archive", async () => {
+			page = await opened();
+			await openMenu(page, "Archive session");
+			assert.ok(!menuRows().includes("Move to project…"), menuRows().join(", "));
 		});
 	});
 
@@ -203,9 +218,25 @@ describe("the sessions' commands", () => {
 		});
 	});
 
+	describe("Delete session…", () => {
+		it("confirms once the menu closed, and removes the session through its parent's Move", async () => {
+			page = await opened();
+			await openMenu(page, "Delete session…");
+			await pickRow(page, "Delete session…");
+			await pickRow(page, "Delete “New one”…");
+			await waitFor(() => assert.ok(document.querySelector("[data-things-confirm-go]") !== null, "the confirm"));
+			menuClosed();
+			await page.user.click(document.querySelector<HTMLElement>("[data-things-confirm-go]")!);
+			await waitFor(() =>
+				assert.deepEqual(calls(page!, "removeWorkspace"), [{ workspace: TEAM, args: { workspace: NEW } }]),
+			);
+		});
+	});
+
 	describe("Move to project…", () => {
 		it("opens the move dialog for the session once the menu closed", async () => {
-			page = await opened();
+			// Share in the session too: a move changes who gets it.
+			page = await opened({ sessionTicks: ["rename", "share"] });
 			await openMenu(page, "Move to project…");
 			await pickRow(page, "Move to project…");
 			await waitFor(menuClosed);
@@ -215,6 +246,29 @@ describe("the sessions' commands", () => {
 	});
 
 	describe("Switch session…", () => {
+		it("an existing shortcut for pi.sessions.switch still opens the nearby sessions", async () => {
+			page = await opened({ keys: { "pi.sessions.switch": { add: ["mod+j"] } } });
+			await openMenu(page, "Rename session");
+			await waitFor(() => assert.ok(texts().includes("Switch session…Ctrl+J")));
+			await page.user.keyboard("{Escape}");
+			await waitFor(menuClosed);
+			await page.user.keyboard("{Control>}j{/Control}");
+			await waitFor(() => assert.deepEqual(menuRows(), ["New one", "Old one"]));
+		});
+
+		it("keeps the Change session search term and priority alongside direct title results", async () => {
+			page = await opened();
+			await openMenu(page, "Rename session");
+			const input = document.querySelector<HTMLInputElement>("[data-command-menu] input")!;
+			await page.user.type(input, "session");
+			assert.equal(menuRows()[0], "Switch session…");
+			await page.user.clear(input);
+			await page.user.type(input, "change session");
+			assert.equal(menuRows()[0], "Switch session…");
+			await page.user.keyboard("{Enter}");
+			await waitFor(() => assert.deepEqual(menuRows(), ["New one", "Old one"]));
+		});
+
 		it("lists the sessions beside it, newest first, the one shown checked, and a pick opens one", async () => {
 			page = await opened();
 			// Once the session's own handlers are mounted (the page level's Switch session… lists Global's).
@@ -223,6 +277,28 @@ describe("the sessions' commands", () => {
 			await waitFor(() => assert.deepEqual(menuRows(), ["New one", "Old one"]));
 			const before = page.log.moves.length;
 			await pickRow(page, "Old one");
+			await waitFor(menuClosed);
+			await waitFor(() => assert.ok(page!.log.moves.slice(before).some((move) => move.to.includes(OLD))));
+		});
+	});
+
+	describe("session titles", () => {
+		it("opens a session directly from the root menu and follows title changes", async () => {
+			page = await opened();
+			await openMenu(page, "Rename session");
+			const input = document.querySelector<HTMLInputElement>("[data-command-menu] input")!;
+			await page.user.type(input, "old");
+			await waitFor(() => assert.ok(menuRows().includes("Old one")));
+			page.behavior.rename(OLD, "Café schedule");
+			await waitFor(() => assert.ok(!menuRows().includes("Old one")));
+			// The title list is warm. A command matches immediately during the pause, and the final query
+			// gets its own results without waiting on the intermediate keystrokes.
+			fireEvent.input(input, { target: { value: "ne" } });
+			assert.ok(menuRows().includes("Rename session"));
+			assert.ok(!menuRows().includes("New one"));
+			fireEvent.input(input, { target: { value: "cafe sch" } });
+			const before = page.log.moves.length;
+			await pickRow(page, "Café schedule");
 			await waitFor(menuClosed);
 			await waitFor(() => assert.ok(page!.log.moves.slice(before).some((move) => move.to.includes(OLD))));
 		});

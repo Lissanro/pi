@@ -8,12 +8,12 @@
 // entry kind, calls, slots and scripts), so the transcript, the steps view and the composer draw real conversations. The
 // view is Durable's as it is, not the sessions plugin's (`image-references.ts`): image references are not mapped here,
 // and a case about images stays in the browser. The reader's ticks are the case's; every call (`entries`, `image`,
-// `submit`, `withdraw`, `abort`, `compact`, and the composer's mentions' `check`, `Mentions`) is recorded and answered by the
-// case's `answers` (so pages before Durable's window are the case's). The messages a Stop withdrew (`returned`, `take`)
-// are kept as the sessions plugin keeps them, in a conversation document of their own in the same harness, followed
-// per person; a case writes them (`returns`) and the composer's takes remove them, each recorded and let through by the
-// case's answer. What the agents show the people viewing the session (`ShownThings`) is served there too, its events
-// emitted by the case (`show`). Built-in plugins' tests only.
+// `submit`, `withdraw`, `abort`, `compact`, `cancelCompaction`, and the composer's mentions' `check`, `Mentions`) is
+// recorded and answered by the case's `answers` (so pages before Durable's window are the case's). The messages a Stop
+// withdrew (`returned`, `take`) are kept as the sessions plugin keeps them, in a conversation document of their own in
+// the same harness, followed per person; a case writes them (`returns`) and the composer's takes remove them, each
+// recorded and let through by the case's answer. What the agents show the people viewing the session (`ShownThings`)
+// is served there too, its events emitted by the case (`show`). Built-in plugins' tests only.
 
 import {
 	allow,
@@ -26,7 +26,7 @@ import {
 	type ThingId,
 	type TickName,
 } from "@earendil-works/p4/v1";
-import { conversationId, type ShownThing, ShownThings } from "@earendil-works/p4/v1/harness";
+import { conversationId, type ShownPart, type ShownThing, ShownThings } from "@earendil-works/p4/v1/harness";
 import { Mentions } from "@earendil-works/p4/v1/mentions";
 import { AgentConversation, type Returned } from "@earendil-works/p4/v1/sessions";
 import type { StandIn } from "@earendil-works/p4/v1/testing/page";
@@ -138,7 +138,9 @@ export async function conversationStandIn(
 							shows.delete(shown);
 						},
 					);
-					return { shown: () => shown };
+					// No side entry is shown on stand-ins: a source that never emits.
+					const shownPart = self.events<ShownPart>();
+					return { shown: () => shown, shownPart: () => shownPart };
 				},
 				{ admit: () => constant(allow({ granted: ticks.includes("read") ? READ : NO_READ })) },
 			);
@@ -188,6 +190,7 @@ export async function conversationStandIn(
 							}, ctx);
 						},
 						compact: answer("compact"),
+						cancelCompaction: answer("cancelCompaction"),
 						abort: (ctx: Context) =>
 							calls.answer({ contract: AgentConversation.name, params, method: "abort", args: undefined }, ctx),
 					};

@@ -1,6 +1,8 @@
 // `followLocation` (`location-lists.ts`) with a keeper and a look of the test's own: a change of the keeper for another
 // machine (the location's machine reached as before, its watchers still reporting) looks again at nothing; a report of
-// the location's watchers looks again.
+// the location's watchers looks again; within the place (a person with Read), a folder that is no placed one (a link:
+// its path resolves elsewhere) fails without a look, so Read never lists what a link leads to, while Use and the agents
+// look through it with no check.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -57,10 +59,18 @@ class Box<T> implements Writable<T> {
 /** A find of the test's look. */
 type Found = { readonly kind: "found"; readonly n: number };
 
+/**
+ * A host of the test's own whose only file call resolves a path as `resolve` says: the look and the watch are the
+ * test's too, so nothing else reads it.
+ */
+function hostResolving(resolve: (path: string) => string): MachineHost {
+	const env = { canonicalPath: async (path: string) => ({ ok: true, value: resolve(path) }) };
+	return { home: "/home", env } as unknown as MachineHost;
+}
+
 describe("following a location", () => {
 	it("looks again at a report of its watchers, not at a keeper change for another machine", async () => {
-		// The host is the test's: the look and the watch are too, so nothing reads it.
-		const host = { home: "/home" } as unknown as MachineHost;
+		const host = hostResolving((path) => path);
 		let reaches = 0;
 		const keeper = (): MachineKeep => ({
 			reach: async () => {
@@ -82,7 +92,14 @@ describe("following a location", () => {
 		};
 		const run = withCancel(context);
 		const following = followLocation(
-			{ machine: "m" as MachineId, kind: "k" as KindName, folder: "/work" as FolderPath, keep, shown },
+			{
+				machine: "m" as MachineId,
+				kind: "k" as KindName,
+				folder: "/work" as FolderPath,
+				within: "machine",
+				keep,
+				shown,
+			},
 			look,
 			run.context,
 		).catch(() => {});
@@ -107,5 +124,39 @@ describe("following a location", () => {
 			run.cancel();
 			await following;
 		}
+	});
+
+	it("fails within the place a folder that is no placed one, with no look; looks through it within the machine", async () => {
+		let resolved = 0;
+		const host = hostResolving((path) => {
+			resolved++;
+			return path === "/work/link" ? "/elsewhere" : path;
+		});
+		const follow = async (within: "place" | "machine") => {
+			const keep = new Box<MachineKeep>({ reach: async () => host, status: () => "ready" });
+			const shown = new Box<Looked<Found>>({ kind: "reading" });
+			let looks = 0;
+			const look = {
+				watch: async () => [],
+				look: async (): Promise<Found> => ({ kind: "found", n: ++looks }),
+			};
+			const run = withCancel(context);
+			const at = { machine: "m" as MachineId, kind: "k" as KindName, folder: "/work/link" as FolderPath };
+			const following = followLocation({ ...at, within, keep, shown }, look, run.context).catch(() => {});
+			try {
+				await eventually(
+					() => shown.value.kind,
+					(kind) => kind !== "reading",
+				);
+				return { kind: shown.value.kind, looks };
+			} finally {
+				run.cancel();
+				await following;
+			}
+		};
+		assert.deepEqual(await follow("place"), { kind: "failed", looks: 0 }, "no look through the link for Read");
+		resolved = 0;
+		assert.deepEqual(await follow("machine"), { kind: "found", looks: 1 }, "Use and the agents look through it");
+		assert.equal(resolved, 0, "and pay for no check");
 	});
 });

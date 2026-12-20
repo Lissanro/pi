@@ -5,6 +5,7 @@
 // phone's width (400 px) and a desktop's (1300 px); a guest not let in on a document made in another session sees
 // "Showed something", "Not available" and no Open (one run, a desktop's). The card's rows live and settled, Things · N
 // and Settings' fixed parts on page stand-ins: `session-things.stand-ins.test.tsx` (ERNDL-1768).
+// In the + menu only unopened things appear. Long names fit on one line at both widths.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -12,7 +13,9 @@ import { BACKGROUND_CONTEXT as context, type ThingId, type WorkspaceId } from "@
 import type { InputAuthor } from "@earendil-works/p4/v1/harness";
 import { DocumentKind } from "@earendil-works/p4/v1/markdown-documents";
 import { BROWSER_SKIP, DESKTOP, owner as machineOwner, PHONE, type Viewport } from "@earendil-works/p4/v1/testing";
+import { address, thingPane } from "../../../test/coding-area.ts";
 import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
+import { press } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 
@@ -50,6 +53,54 @@ function shown(
 
 for (const { name, viewport } of LOOKS) {
 	describe(`open on a session's page at ${name} px`, { skip: BROWSER_SKIP }, () => {
+		it("keeps the kind icon and fits long names in the + menu, leaving out things open in any pane", async () => {
+			const w = await codingWorld(viewport);
+			try {
+				const { browser } = w.page;
+				const title = `Release-${"abcdefghij".repeat(18)}`;
+				const long = await madeDocument(w, w.deployFix, title);
+				const short = await madeDocument(w, w.deployFix, "Plan");
+				const open = await madeDocument(w, w.deployFix, "Notes");
+				await w.page.open(address([w.pi, w.p3, w.deployFix], ["~thing", open]));
+				await browser.settled(`[data-coding-view='${thingPane(open)}']`);
+				await press(w, "[data-coding-add]");
+				const row = `[data-coding-add-thing='${long}']`;
+				// The opening animation runs on the popup or sheet, not the row we measure.
+				const popup = viewport.phone ? "[role=dialog]" : "[data-coding-add-menu]";
+				await browser.settled(`${popup}:has(${row})`);
+				assert.ok(await browser.evaluate(`document.querySelector("[data-coding-add-thing='${open}']") === null`));
+				const menu = await browser.box("[data-coding-add-menu]");
+				if (!viewport.phone) assert.ok(menu.width < viewport.width / 2, "the menu stays compact");
+				const item = await browser.box(row);
+				const entry = await browser.box("[data-coding-add-menu] [data-coding-add-item]");
+				assert.ok(entry.y + entry.height <= item.y, "things follow side entries in the same menu");
+				if (viewport.phone) assert.equal(item.height, 48, "a phone choice row");
+				const other = `[data-coding-add-thing='${short}']`;
+				const otherItem = await browser.box(other);
+				assert.equal(item.height, otherItem.height);
+				assert.ok(
+					await browser.evaluate(`(() => {
+						const menu = document.querySelector("[data-coding-add-menu]");
+						return menu.scrollWidth <= menu.clientWidth;
+					})()`),
+					"the long name does not widen the scroll area",
+				);
+				assert.ok(
+					await browser.evaluate(
+						`document.querySelector("${row} svg").isEqualNode(document.querySelector("${other} svg"))`,
+					),
+					"both documents keep their leading icon",
+				);
+				const icon = await browser.box(`${row} svg`);
+				const otherIcon = await browser.box(`${other} svg`);
+				assert.equal(icon.x, otherIcon.x);
+				assert.equal(icon.y - item.y, otherIcon.y - otherItem.y);
+				assert.deepEqual(browser.errors, []);
+			} finally {
+				await w.close();
+			}
+		});
+
 		it("shows a guest of the session a thing coming down from above, and Open shows it in the session's area", async () => {
 			const w = await codingWorld(viewport, "light", "guest", [ANSWER]);
 			try {

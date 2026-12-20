@@ -20,19 +20,14 @@ import {
 import { createModels, loadProvider, WorkerBusy } from "@earendil-works/p4/v1/worker";
 import {
 	type InterfaceHeld,
+	lazyKindHarness,
 	SessionHarness,
 	SessionSettings,
 	thingHarness,
 } from "@earendil-works/p4/v1/worker/harness";
 import { CacheWarming } from "./cache-warming.ts";
 import { CompatibleStreams, compatibleProvider } from "./compatible-requests.ts";
-import {
-	BUILT_IN_MODEL_PROVIDERS,
-	CompatibleKind,
-	ModelProviderV5,
-	type ProviderId,
-	type ProviderTypeId,
-} from "./contract.ts";
+import { builtInKindOf, CompatibleKind, ModelProviderV5, type ProviderId, type ProviderTypeId } from "./contract.ts";
 import { ModelProviderCode, type ModelProviderRequests, TypedModels } from "./contract.worker.ts";
 import { BUILT_IN_PROVIDERS, providerTypeOf } from "./kinds.ts";
 import { modelMentionWorker } from "./model-expansion.ts";
@@ -46,13 +41,17 @@ export default defineFacet((host, self) => {
 	host.serve(ModelProviderCode, { compose: firstByKey((entry: ModelProviderRequests) => entry.kind) });
 	// The worker's own contribution is the one.
 	host.serve(TypedModels, { compose: (table) => table[0]?.value });
-	for (const Kind of BUILT_IN_MODEL_PROVIDERS) thingHarness(self, Kind);
+	// Each built-in kind made when a thing of it is first held: making the 44 (9 versions each) took about 20 ms of every
+	// worker's start.
+	for (const { providerType } of BUILT_IN_PROVIDERS) {
+		lazyKindHarness(self, providersPlugin.id(providerType) as KindName, () => builtInKindOf(providerType)!);
+	}
 	thingHarness(self, CompatibleKind);
 	modelMentionWorker(self);
 	self.contribute(ModelProviderCode, [
-		...BUILT_IN_MODEL_PROVIDERS.map((Kind, at) => ({
-			kind: Kind.name,
-			load: () => builtIn(providerTypeOf(BUILT_IN_PROVIDERS[at]!)),
+		...BUILT_IN_PROVIDERS.map((provider) => ({
+			kind: providersPlugin.id(provider.providerType) as KindName,
+			load: () => builtIn(providerTypeOf(provider)),
 		})),
 		// A compatible endpoint's requests go through the code of their model's API, each made at its first request.
 		{ kind: CompatibleKind.name, load: async () => compatibleProvider(new CompatibleStreams()) },
@@ -101,7 +100,9 @@ export default defineFacet((host, self) => {
 			// A provider no longer held with Use ends its runs.
 			warming.reconcile();
 			return {
-				description: "The models this session's agents may use, with each one's provider and id.",
+				description:
+					"The models this session's agents may use, with each one's provider and id; a model provider's " +
+					"configuration (`config`, `configure`: Admin).",
 				tools,
 				hooks: warming.hooks,
 				providers,

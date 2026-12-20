@@ -46,9 +46,12 @@ function served(rows: readonly Row[], options: { readonly homes?: false; readonl
 	const listed = rows
 		.map(
 			(row) =>
-				({ ...row, sortName: row.name.toLowerCase(), usable: true, agentsWork: true }) as never as Static<
-					typeof MachineRow
-				>,
+				({
+					...row,
+					sortName: row.name.toLowerCase(),
+					access: "use",
+					agentsWork: true,
+				}) as never as Static<typeof MachineRow>,
 		)
 		.sort((a, b) => MachineOrder.compare(a, b));
 	const machines = standInRows("machines", MachineOrder, listed);
@@ -60,7 +63,7 @@ function served(rows: readonly Row[], options: { readonly homes?: false; readonl
 				(_params, _principal, _admitted, self) => ({
 					machines: machines.list(self, "machines").value,
 				}),
-				{ admit: () => constant(allow({})) },
+				{ admit: () => constant(allow({ reach: { kind: "use" } })) },
 			);
 			const refused = async () => {
 				throw new Error("not asked here");
@@ -71,13 +74,18 @@ function served(rows: readonly Row[], options: { readonly homes?: false; readonl
 					({
 						...Object.fromEntries(memberNames(Files).methods.map((name) => [name, refused])),
 						// The home's read: found, or failed (a followed read's failure is its value).
+						access: constant({ kind: "use" }),
 						home: constant(
 							options.homes === false
 								? { kind: "failed", details: "the machine's home can't be read" }
-								: { kind: "found", home: `/home/${rows.find((row) => row.machine === machine)?.name}` },
+								: {
+										kind: "found",
+										home: `/home/${rows.find((row) => row.machine === machine)?.name}`,
+										scratch: `/data/${rows.find((row) => row.machine === machine)?.name}/scratch`,
+									},
 						),
 					}) as never,
-				{ admit: () => constant(allow({})) },
+				{ admit: () => constant(allow({ reach: { kind: "use" } })) },
 			);
 			host.serve(
 				RecentFolders,
@@ -85,7 +93,7 @@ function served(rows: readonly Row[], options: { readonly homes?: false; readonl
 					if (options.recent === false) throw new Error("the recent folders are broken");
 					return { folders: constant({ rows: [`/home/${machine}/recent`] as FolderPath[], moreAfter: false }) };
 				},
-				{ admit: () => constant(allow({})) },
+				{ admit: () => constant(allow({ reach: { kind: "use" } })) },
 			);
 		},
 	};

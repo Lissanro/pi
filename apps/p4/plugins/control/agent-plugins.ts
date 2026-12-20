@@ -1,7 +1,8 @@
-// `pi.control.agent-plugins { session }` on the server: a session's agents' apply, restart, config report, plugin list
-// and switch, held by its worker only.
+// `pi.control.agent-plugins { session }` on the server: a session's agents' apply, restart, config report, the errors
+// pages hit, plugin list, switch, plugin sources and new plugin, held by its worker only.
 // Each call asks whether the session's agents hold Work on This device, the server's machine: the power of a shell
-// there, where `p4 apply`, `p4 restart` and `p4 plugin` run. Asked at the call, so a role taken back refuses the next call.
+// there, where `pi-roam apply`, `pi-roam restart` and `pi-roam plugin` run. Asked at the call, so a role taken back
+// refuses the next call.
 
 import {
 	allow,
@@ -17,21 +18,26 @@ import { type ApplyResult, ServerRuntime } from "@earendil-works/p4/v1/server";
 import { AgentPlugins } from "./agent-contract.ts";
 import { agentsHoldWork } from "./contract.server.ts";
 import { messages } from "./messages.ts";
-import { pluginList } from "./plugin-list.ts";
+import { makeAndInstall } from "./new-plugin.ts";
+import { agentPageErrors, appliedPageErrors } from "./page-errors.ts";
+import { pluginList, switchedAnswer } from "./plugin-list.ts";
+import { namedBy } from "./plugin-names.ts";
 import { restartSupervised } from "./restart.ts";
 import { SourcesObject } from "./sources-object.ts";
+import { RESTART_TOOL } from "./tool-names.ts";
 
 /** When this server process started: one value for its life, also across a reload of the control plugin. */
 const STARTED = epochOf(performance.timeOrigin);
 
 /** What a session's agents without Work on This device read. */
 const NO_WORK =
-	"control: applying, restarting, switching plugins and changing plugin sources need Work on This device (the " +
+	"control: applying, restarting, switching plugins, changing plugin sources and making plugins need Work on This " +
+	"device (the " +
 	"server's machine) for this session's agents: ask a person for that role";
 
 /** What a restart on a server no supervisor runs says. */
 const NO_SUPERVISOR =
-	"control: this server runs without a supervisor (`p4 server`), so a restart would only stop it: ask a person to " +
+	"control: this server runs without a supervisor (`pi-roam server`), so a restart would only stop it: ask a person to " +
 	"restart it";
 
 /** Serves `pi.control.agent-plugins` on `host`. */
@@ -48,16 +54,29 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 			};
 			return {
 				started: constant(STARTED),
-				failedStarts: constant([...runtime.value.failedStarts]),
-				log: constant(runtime.value.log),
 				apply: async (_args, ctx) => {
 					await mayControl(ctx);
+					const before = runtime.value.plugins.rows();
 					const applied = await runtime.value.apply(ctx);
-					return { plugins: pluginsOf(applied), record: applied.record };
+					const named = namedBy(runtime.value.plugins.rows(), before);
+					const touched = pluginsOf(applied);
+					return {
+						plugins: touched.map(named),
+						record: applied.record,
+						pageErrors: await appliedPageErrors(runtime.value, touched, named, ctx),
+					};
+				},
+				errors: async ({ plugin }, ctx) => {
+					await mayControl(ctx);
+					return agentPageErrors(runtime.value, plugin, ctx);
 				},
 				restart: async (_args, ctx) => {
 					await mayControl(ctx);
 					return restartSupervised(runtime.value, NO_SUPERVISOR, ctx);
+				},
+				howStarted: async (_args, ctx) => {
+					await mayControl(ctx);
+					return { failedStarts: [...runtime.value.failedStarts], log: runtime.value.log };
 				},
 				sources: async (_args, ctx) => {
 					await mayControl(ctx);
@@ -83,6 +102,10 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 					await mayControl(ctx);
 					return sources.checkUpdates({}, ctx);
 				},
+				new: async (args, ctx) => {
+					await mayControl(ctx);
+					return makeAndInstall(args, runtime.value, sources, RESTART_TOOL, ctx);
+				},
 				config: async ({ check }, ctx) => {
 					await mayControl(ctx);
 					const { config } = runtime.value;
@@ -96,7 +119,11 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 				},
 				switch: async (request, ctx) => {
 					await mayControl(ctx);
-					return runtime.value.plugins.change({ kind: "switch", request }, ctx);
+					return switchedAnswer(
+						runtime.value,
+						await runtime.value.plugins.change({ kind: "switch", request }, ctx),
+						ctx,
+					);
 				},
 			};
 		},

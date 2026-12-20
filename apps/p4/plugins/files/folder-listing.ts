@@ -3,7 +3,10 @@
 // folder is read whole once, again only after an upload landed in it or at `refresh`, each read told as the splices of
 // the rows that changed; `more` widens Chord's list window, no read per page. A read that fails is a value
 // (`ReadFailure`), the rows kept as the last read left them, so a holder shows the failure and its Retry, never an
-// empty folder and never a load that doesn't end. Both are admitted as `Files` is (the machine rule, live).
+// empty folder and never a load that doesn't end. Both are admitted as `Files` is. For a person with Read, a listing
+// lists only a placed folder (its own path, never a link to it: a link's target is what the pane opens) in the place's
+// folders or its uploads folder, read again when the place's folders change, and lists nothing outside them
+// (`outsideFolders`); a shown path is checked as every member's (`reachablePath`), anew when the admission changes.
 
 import {
 	type Admission,
@@ -15,6 +18,7 @@ import {
 	int,
 	method,
 	obj,
+	oneOf,
 	type P4Principal,
 	type Reference,
 	type RegistryValue,
@@ -28,10 +32,14 @@ import {
 import { MachineId } from "@earendil-works/p4/v1/environments";
 import { Things } from "@earendil-works/p4/v1/server";
 import { MachineConnections, type MachineHost, type MachineKeep } from "@earendil-works/p4/v1/server/environments";
+import { uploadsFolderOn } from "./attachments.ts";
+import { inFolders, outsideFolders, PlaceFoldersOf, reachablePath } from "./contract.server.ts";
 import {
 	FILES_PAGE,
 	FilePath,
 	FileShown,
+	type FilesAdmitted,
+	type FilesReach,
 	type FolderEntry,
 	FolderEntryOrder,
 	FolderListing,
@@ -59,11 +67,25 @@ export const FileChanges = filesPlugin.local("file-changes", {
 /** No change yet. */
 const NO_CHANGE: Static<typeof Changed> = { path: "", folder: "", seq: 0 };
 
-/** A folder's rows as a source and how its read stands (see the file's head): `refresh` reads it again. */
+/** Where a listing may read: anywhere on the machine (Use), or only in the place's folders (Read). */
+const Within = oneOf("machine", "place");
+
+/**
+ * A folder's rows as a source and how its read stands (see the file's head): `refresh` reads it again. Within the
+ * place (a person with Read), a path that is no placed folder's (a link, another spelling) or is outside the place's
+ * folders and its uploads folder fails its read and lists nothing.
+ */
 const FolderRows = filesPlugin.local("folder-rows", {
-	// 2: a path in either system's spelling (`FilePath`: a Windows one too); 3: `hidden`.
-	version: 3,
-	params: { workspace: WorkspaceId, machine: MachineId, path: FilePath, folders: bool(), hidden: bool() },
+	// 2: a path in either system's spelling (`FilePath`: a Windows one too); 3: `hidden`; 4: `within`.
+	version: 4,
+	params: {
+		workspace: WorkspaceId,
+		machine: MachineId,
+		path: FilePath,
+		folders: bool(),
+		hidden: bool(),
+		within: Within,
+	},
 	members: { rows: FolderEntryOrder, status: FolderRead, refresh: method(obj({})) },
 });
 
@@ -85,7 +107,7 @@ export function serveFolderListing(
 		params: { readonly workspace: WorkspaceId; readonly machine: MachineId },
 		principal: P4Principal,
 		self: AdmitSelf,
-	) => Watchable<Admission<Record<string, never>>>,
+	) => Watchable<Admission<FilesAdmitted>>,
 ): void {
 	host.serve(FileChanges, (_params, self) => {
 		const changed = self.writable<Static<typeof Changed>>(NO_CHANGE);
@@ -97,7 +119,7 @@ export function serveFolderListing(
 			},
 		};
 	});
-	host.serve(FolderRows, ({ workspace, machine, path, folders, hidden }, self) => {
+	host.serve(FolderRows, ({ workspace, machine, path, folders, hidden, within }, self) => {
 		const reach: Reach = {
 			workspace,
 			machine,
@@ -106,16 +128,25 @@ export function serveFolderListing(
 		};
 		const { changed } = self.get(FileChanges, { machine });
 		const status = self.writable<FolderRead>(READING);
+		// Within the place: its folders, followed while a list reads the rows.
+		const place = within === "place" ? self.get(PlaceFoldersOf, { workspace, machine }).folders : undefined;
 		// The attachment reading now, while a list reads the rows.
 		let reader: FolderReader | undefined;
 		return {
 			rows: self.ordered(async (observer: FollowObserver<FolderEntry[]>, ctx) => {
-				const attached = new FolderReader(reach, path, { folders, hidden }, status, observer, ctx);
+				const placeWatch = place === undefined ? undefined : await place.watch(ctx);
+				const bound: Bound =
+					placeWatch === undefined ? MACHINE : { kind: "place", folders: () => placeWatch.value };
+				const attached = new FolderReader(reach, path, { folders, hidden, bound }, status, observer, ctx);
 				const first = await attached.read();
 				const watch = await changed.watch(ctx);
 				watch.start(async (call) => {
 					// A landing in this folder (its path's parent is it): read again.
 					if (call.kind === "value" && call.value.folder === attached.folder) await attached.refresh();
+				});
+				// The place's folders changed (the agent moved, a subagent archived): read again, checked anew.
+				placeWatch?.start(async (call) => {
+					if (call.kind === "value") await attached.refresh();
 				});
 				reader = attached;
 				return {
@@ -123,6 +154,7 @@ export function serveFolderListing(
 					detach: () => {
 						attached.stop();
 						void watch.stop();
+						void placeWatch?.stop();
 						if (reader === attached) reader = undefined;
 					},
 				};
@@ -137,8 +169,9 @@ export function serveFolderListing(
 	});
 	host.serve(
 		FolderListing,
-		({ workspace, machine, path, folders, hidden }, _principal, _admitted, self) => {
-			const source = self.get(FolderRows, { workspace, machine, path, folders, hidden });
+		({ workspace, machine, path, folders, hidden }, _principal, { reach }, self) => {
+			const within = reach.kind === "read" ? "place" : "machine";
+			const source = self.get(FolderRows, { workspace, machine, path, folders, hidden, within });
 			const list = self.list("entries", source.rows, { first: FILES_PAGE });
 			return {
 				entries: list.value,
@@ -154,7 +187,7 @@ export function serveFolderListing(
 	);
 	host.serve(
 		FileShown,
-		({ workspace, machine, path }, _principal, _admitted, self) => {
+		({ workspace, machine, path }, _principal, { reach: reaches }, self) => {
 			const reach: Reach = {
 				workspace,
 				machine,
@@ -166,11 +199,11 @@ export function serveFolderListing(
 			return {
 				// What the path names now; a landing on it (or a refresh) reads it again.
 				entry: self.follow(asked, async (_asked, observer, ctx) => {
-					const first = await shown(reach, path, ctx);
+					const first = await shown(reach, reaches, path, ctx);
 					const watch = await changed.watch(ctx);
 					watch.start(async (call, context) => {
 						if (call.kind !== "value" || first.kind !== "found" || call.value.path !== first.entry.path) return;
-						const next = await shown(reach, path, context);
+						const next = await shown(reach, reaches, path, context);
 						observer.advance({ kind: "value", value: next, ops: [["r", next]], retired: false }, context);
 					});
 					return { value: first, detach: () => void watch.stop() };
@@ -185,22 +218,38 @@ export function serveFolderListing(
 	);
 }
 
-/** What `path` names on the machine now, placed (links resolved), or why not. */
-async function shown(reach: Reach, path: string, context: Context): Promise<ShownEntry> {
+/** What `path` names on the machine now, placed (links resolved) as `reaches` lets it be, or why not. */
+async function shown(reach: Reach, reaches: FilesReach, path: string, context: Context): Promise<ShownEntry> {
 	try {
 		const at = await reached(reach.things, reach.keep.value, reach.workspace, reach.machine, context);
-		return {
-			kind: "found",
-			entry: entryOf(must(await at.env.fileInfo(await realPathOn(at, path, context), context))),
-		};
+		const real = await reachablePath(at, reaches, reach.workspace, path, context);
+		return { kind: "found", entry: entryOf(must(await at.env.fileInfo(real, context))) };
 	} catch (error) {
 		context.abortSignal?.throwIfAborted();
 		return failureOf(error);
 	}
 }
 
-/** Which entries a folder's rows hold: only its folders (`folders`); hidden ones too (`hidden`, see `hiddenName`). */
-type Shown = { readonly folders: boolean; readonly hidden: boolean };
+/**
+ * Where a folder may be read: anywhere on the machine, or only as a placed folder (its path its own, no link on the
+ * way) in the place's folders (`folders`, as followed now) or its uploads folder.
+ */
+type Bound = { readonly kind: "machine" } | { readonly kind: "place"; readonly folders: () => readonly string[] };
+
+/** Anywhere on the machine: one value. */
+const MACHINE: Bound = { kind: "machine" };
+
+/**
+ * Which entries a folder's rows hold: only its folders (`folders`); hidden ones too (`hidden`, see `hiddenName`); and
+ * where the folder may be (`bound`).
+ */
+type Shown = { readonly folders: boolean; readonly hidden: boolean; readonly bound: Bound };
+
+/** A read of a folder: its rows, outside where it may be read (`failure` its status), or failed (its status set). */
+type Read =
+	| { readonly kind: "rows"; readonly rows: FolderEntry[] }
+	| { readonly kind: "outside"; readonly failure: FolderRead }
+	| { readonly kind: "failed" };
 
 /** A change of a folder's rows as the source tells it. */
 type Told = Extract<Parameters<FollowObserver<FolderEntry[]>["advance"]>[0], { readonly kind: "value" }>;
@@ -239,14 +288,14 @@ class FolderReader {
 		this.#context = context;
 	}
 
-	/** The first read's rows (none when it failed: the status says why). */
+	/** The first read's rows (none when it failed or is outside: the status says why). */
 	async read(): Promise<FolderEntry[]> {
 		this.#status.set(READING);
 		const read = await this.#readRows();
-		if (read === undefined) return this.#rows;
-		this.#rows = read;
-		this.#status.set({ kind: "read", count: read.length });
-		return read;
+		if (read.kind === "failed") return this.#rows;
+		this.#rows = read.kind === "rows" ? read.rows : [];
+		this.#status.set(read.kind === "rows" ? { kind: "read", count: read.rows.length } : read.failure);
+		return this.#rows;
 	}
 
 	/** Reads nothing more; a read under way tells nothing. */
@@ -265,27 +314,32 @@ class FolderReader {
 	}
 
 	async #reread(): Promise<void> {
-		const next = await this.#readRows();
-		if (next === undefined || this.#stopped) return;
+		const read = await this.#readRows();
+		if (read.kind === "failed" || this.#stopped) return;
+		// Outside where it may be read: nothing listed, not even what an earlier read found.
+		const next = read.kind === "rows" ? read.rows : [];
 		const splices = sortedSplices(this.#rows, next, FolderEntryOrder);
 		this.#rows = next;
 		if (splices.length > 0) {
 			const told: Told = { kind: "value", value: next, ops: splices, retired: false };
 			this.#observer.advance(told, this.#context);
 		}
-		this.#status.set({ kind: "read", count: next.length });
+		this.#status.set(read.kind === "rows" ? { kind: "read", count: next.length } : read.failure);
 	}
 
 	/**
-	 * The folder's entries now, as rows in their order (only those `Shown` lets through); `undefined` when the read
-	 * failed, its failure set as the status.
+	 * The folder's entries now, as rows in their order (only those `Shown` lets through); outside where it may be read,
+	 * or failed, its failure set as the status.
 	 */
-	async #readRows(): Promise<FolderEntry[] | undefined> {
+	async #readRows(): Promise<Read> {
 		const context = this.#context;
 		try {
 			const { things, keep, workspace, machine } = this.#reach;
 			const at = await reached(things, keep.value, workspace, machine, context);
 			const folder = await realPathOn(at, this.#path, context);
+			if (!(await this.#inBound(at, folder))) {
+				return { kind: "outside", failure: failureOf(outsideFolders(this.#path)) };
+			}
 			this.folder = folder;
 			const listed = await readFolder(at, folder, context);
 			const rows: FolderEntry[] = [];
@@ -294,14 +348,29 @@ class FolderReader {
 				if (!this.#shown.hidden && hiddenName(entry.name)) continue;
 				rows.push({ ...entryOf(entry), bucket: entry.kind === "directory" ? 0 : 1 });
 			}
-			return rows.sort((a, b) => FolderEntryOrder.compare(a, b));
+			return { kind: "rows", rows: rows.sort((a, b) => FolderEntryOrder.compare(a, b)) };
 		} catch (error) {
 			// An attachment ended meanwhile (its context aborted, or stopped): nothing to tell.
 			if (!this.#stopped && context.abortSignal?.aborted !== true) this.#status.set(failureOf(error));
-			return undefined;
+			return FAILED;
 		}
 	}
+
+	/**
+	 * Whether `folder` (this reader's path resolved on `at`) may be read: anywhere on the machine; within the place only
+	 * as its own path (no link on the way) in the place's folders or its uploads folder.
+	 */
+	async #inBound(at: MachineHost, folder: string): Promise<boolean> {
+		const { bound } = this.#shown;
+		if (bound.kind === "machine") return true;
+		if (folder !== this.#path) return false;
+		const uploads = await uploadsFolderOn(at, this.#reach.workspace, this.#context);
+		return inFolders([...bound.folders(), uploads], folder);
+	}
 }
+
+/** A read that failed, its failure set as the status: one value. */
+const FAILED: Read = { kind: "failed" };
 
 /** How many entries one read of a folder asks the machine for. */
 const READ_BATCH = 1000;

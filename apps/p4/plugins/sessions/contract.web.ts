@@ -5,18 +5,26 @@
 import type { KindName, MessageData, SessionId, WorkspaceId } from "@earendil-works/p4/v1";
 import type { ConversationKey, Location, ModelChoice } from "@earendil-works/p4/v1/harness";
 import type { ProviderRows } from "@earendil-works/p4/v1/providers";
-import { plugin } from "@earendil-works/p4/v1/web";
+import { type CommandResult, plugin } from "@earendil-works/p4/v1/web";
+import type { LocationChoice, LocationChoiceOrNull } from "./contract.ts";
 import type { SessionStatus } from "./status.ts";
 
 /** Where a session's conversation works, on the page (`conversation-location.ts`). */
 export { useConversationLocation } from "./conversation-location.ts";
+/** A session's default folder, offered as a preset when choosing its current location. */
+export { useSessionPreset } from "./location-preset.ts";
 /** The nearest session defaults at or above a workspace on the page (`nearest-defaults.ts`). */
 export { type NearestDefaults, useNearestDefaults } from "./nearest-defaults.ts";
+/** The conversations a session's side pane can show: main first, then the subagents not archived. */
+export { type PaneConversation, type PaneConversations, usePaneConversations } from "./pane-conversations.ts";
 /** What the reader may do to a place from the command menu (`place-acts.ts`). */
 export { type PlaceActs, usePlaceActs } from "./place-acts.ts";
 /** A session's agent thing and its main conversation on the page (`session-agent.ts`). */
 export {
 	type MainConversation,
+	MainConversationOf,
+	type MainConversationTold,
+	NOT_TOLD,
 	type NotReady,
 	type SessionAgent,
 	useMainConversation,
@@ -42,34 +50,77 @@ export type SessionMarkProps = { readonly status: SessionStatus; readonly reason
 export const SessionMark = sessionsWeb.component<SessionMarkProps>("session-mark");
 
 /**
+ * What `ConversationPicker` takes: the session, the conversation shown, and the pick of another (`usePaneConversations`
+ * lists them).
+ */
+export type ConversationPickerProps = {
+	readonly session: SessionId;
+	readonly value: ConversationKey;
+	readonly onPick: (conversation: ConversationKey) => void;
+};
+
+/**
+ * A side pane's choice of the conversation whose files or changes it shows (`conversation-picker.tsx`): the main
+ * conversation, then each subagent not archived by its name; nothing while the session has no subagent to choose.
+ */
+export const ConversationPicker = sessionsWeb.component<ConversationPickerProps>("conversation-picker");
+
+/**
  * The first-login ask at `workspace`: while no model provider reaches a new session's agents there, a notice with Sign
  * in (the add sheet over the kinds implementing `ModelProviderV5`; a subscription or an API key, chosen in the
- * provider's form), gone once one does; with `keep` (Home) "Models" as a card, which once one does lists the providers
- * reaching them, each with Disconnect, and Sign in to add more under a line. Wherever a session is about to be made:
+ * provider's form), gone once one does. Wherever a session is about to be made:
  * Home, a project's view, and the coding app's start, which shows it once a Send finds no model.
  */
-export const FirstLogin = sessionsWeb.component<{ readonly workspace: WorkspaceId; readonly keep?: boolean }>(
-	"first-login",
-);
+export const FirstLogin = sessionsWeb.component<{ readonly workspace: WorkspaceId }>("first-login");
 
-/** What `LocationPicker` takes. */
-export type LocationPickerProps = {
+/**
+ * A place's own location, offered first on the location page as the way back to it (the start screen's project
+ * folder; a session's place's default folder, for its moves): its group's title, the location (`null`: a scratch folder
+ * on This device; a folder only for a picker of folders), and its pick (the holder going back to the place's own).
+ */
+export type LocationPreset = {
+	readonly title: MessageData;
+	readonly value: LocationChoiceOrNull;
+	readonly onPick: () => CommandResult;
+};
+
+/**
+ * What a `LocationPicker` chooses, and its pick (none: read-only, the words only): a folder (`takes` left out: a
+ * project's folder, where backups go, a session's move; `value` `null`: This device's home, or `empty`'s words), or
+ * where new sessions work (`takes: "choice"`: the start screen, the session defaults; a `LocationChoice`, a new scratch
+ * folder offered first on each machine; `value` `null`: a scratch folder on This device, as the Defaults' `null`).
+ */
+export type LocationPickerValue =
+	| {
+			readonly takes?: "folder";
+			readonly value: Location | null;
+			readonly onChange?: ((location: Location) => void) | undefined;
+			/** The place's own folder, offered first (see `LocationPreset`). */
+			readonly preset?: LocationPreset | undefined;
+	  }
+	| {
+			readonly takes: "choice";
+			readonly value: LocationChoiceOrNull;
+			readonly onChange?: ((choice: LocationChoice) => void) | undefined;
+			/** The place's own location, offered first (see `LocationPreset`). */
+			readonly preset?: LocationPreset | undefined;
+	  };
+
+/** What `LocationPicker` takes: what it chooses (`LocationPickerValue`), where, and how it looks. */
+export type LocationPickerProps = LocationPickerValue & {
 	/** Where it is used: the machines the person may use there, their recent folders on each. */
 	readonly workspace: WorkspaceId;
-	/** The location shown (`null`: This device's home, as the Defaults' `null` means). */
-	readonly value: Location | null;
-	/** A pick (none: read-only, the words only). */
-	readonly onChange?: (location: Location) => void;
-	/** The words where `value` `null` is no location yet (a project's "Choose a folder"); none: This device's home. */
+	/** The words where a folder `null` is no location yet (a project's "Choose a folder"); none: This device's home. */
 	readonly empty?: MessageData;
 	/**
-	 * A ghost pill ("🖥 This device · ~ ▾": a restore's target); a ghost pill in a sentence at the sentence's type,
-	 * folder first by its name ("Home" for a home), the icon at the machine ("webshop on 🖥 build-box ▾": the start
-	 * composer's "… that works in"; on This device while it is the only machine the folder alone), the folder's full
-	 * path its tooltip and its description, "on" marked `data-sessions-location-joiner` for the placing view's own rules
-	 * (the start composer's quiet words), read-only the same words with the same path; a settings row's value ("~ ·
-	 * This device ›"); a session header's line ("slayer · ~/code/pi": the line under its title); or a toolbar's ghost
-	 * computer icon whose tooltip says where ("slayer · ~/code/pi": a session composer's footer).
+	 * A ghost pill ("🖥 This device · ~ ▾": a restore's target); a ghost pill in a sentence at the sentence's type, the
+	 * folder's path below the home, "at <machine>" after it off This device ("~/code/webshop ▾", "~/code/webshop at
+	 * build-box ▾": the start composer's "Work on webshop in …"; a scratch folder "a scratch folder", "a scratch folder at
+	 * build-box" off This device), the folder's full path its tooltip and its description, "at" marked
+	 * `data-sessions-location-joiner` for the placing view's own rules (the start composer's quiet words), read-only the
+	 * same words with the same path; a settings row's value ("~ · This device ›"); a session header's line ("slayer · ~/code/pi": the line under its
+	 * title); or a toolbar's ghost computer icon whose tooltip says where ("slayer · ~/code/pi": a session composer's
+	 * footer).
 	 */
 	readonly look: "pill" | "phrase" | "row" | "line" | "icon";
 };
@@ -82,7 +133,8 @@ export type LocationPickerProps = {
  * subfolders) and the other machines; typing searches the machine's folders, a path typed (`~/code/`) lists that
  * folder's subfolders with "Use ~/code" first, Tab on a folder goes into it; a pick of a folder applies it and closes
  * the menu. Read-only while the commands plugin is off. Used by the start screen, a project's make step, the session
- * defaults and where backups go.
+ * defaults and where backups go; the start screen and the session defaults (`takes: "choice"`) also offer a new scratch
+ * folder on the machine first.
  */
 export const LocationPicker = sessionsWeb.component<LocationPickerProps>("location-picker");
 
@@ -142,16 +194,18 @@ export const MakeDefaultCommand = sessionsWeb.component<MakeDefaultCommandProps>
 /**
  * What `LocationCommand` takes: a conversation of a session, whose location it reads and moves itself (the main one's
  * moves the session's default with it, as the header's picker; Configure on the session's agent thing), or the start
- * screen's location of the session about to start (`value`, `null` for This device's home; how a pick changes it:
- * `onChange`).
+ * screen's location choice for the session about to start (`value`, `null` for a scratch folder on This device; how a
+ * pick changes it: `onChange`).
  */
 export type LocationCommandProps =
 	| { readonly kind: "conversation"; readonly session: SessionId; readonly conversation: ConversationKey }
 	| {
 			readonly kind: "start";
 			readonly workspace: WorkspaceId;
-			readonly value: Location | null;
-			readonly onChange: (location: Location) => void;
+			readonly value: LocationChoiceOrNull;
+			readonly onChange: (choice: LocationChoice) => void;
+			/** The place's own location, offered first (see `LocationPreset`). */
+			readonly preset?: LocationPreset | undefined;
 	  };
 
 /**
@@ -160,6 +214,25 @@ export type LocationCommandProps =
  * folders (its home, the person's recent folders there, a typed path); a pick changes the location. Draws nothing.
  */
 export const LocationCommand = sessionsWeb.component<LocationCommandProps>("location-command");
+
+/**
+ * What `LocationPage` takes: the start screen's location choice (`value`, `null` for a scratch folder on This device),
+ * and the place's own location to offer first (`preset`).
+ */
+export type LocationPageProps = {
+	readonly workspace: WorkspaceId;
+	readonly value: LocationChoiceOrNull;
+	readonly onChange: (choice: LocationChoice) => void;
+	readonly preset?: LocationPreset | undefined;
+};
+
+/**
+ * The command menu's location page over the start screen's location choice (`location-page.tsx`), for a control that
+ * opens the menu on it itself (`useOpenCommandMenu`): the start screen's Where list, whose "Choose a folder…" stands
+ * where no folder pill shows. The same page `LocationPicker`'s press and Change location… open; a pick hands the choice
+ * to `onChange` and closes the menu.
+ */
+export const LocationPage = sessionsWeb.component<LocationPageProps>("location-page");
 
 /**
  * The command menu's Set default model… and Change default location… at `place` (its nearest session defaults: at a

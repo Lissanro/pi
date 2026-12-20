@@ -1,7 +1,8 @@
 // The steps view's run (`steps-view.tsx`, `Steps`) on page stand-ins, counting renders: with 20 settled steps, a later
 // run's start and end render none of them (each step a memo, a settled call's status its result's), and a step
-// appended to a going run renders that step alone. A run the loaded entries don't hold is further back, with Load
-// earlier, never "Press a run…".
+// appended to a going run renders that step alone. While a run goes on its newest running call is open until the reader
+// opens or closes a step. A run the loaded entries don't hold is further back, with Load earlier and Retry on failure,
+// never "Press a run…".
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -134,6 +135,85 @@ describe("the steps view's run", () => {
 		}
 	});
 
+	it("describes a thought by its first line's plain words: markers out, snake_case and code spans kept", async () => {
+		id = 0;
+		const first = [
+			entry("pi.user", { role: "user", content: "go", timestamp: 1 }),
+			entry("pi.assistant", {
+				role: "assistant",
+				content: [
+					{ type: "thinking", thinking: "I'll **check** `pi__things__workspace` and model_provider.\nMore." },
+					{ type: "toolCall", id: "c0", name: "bash", arguments: { command: "ls" } },
+				],
+				stopReason: "toolUse",
+				timestamp: 1000,
+			}),
+			result("c0"),
+		];
+		const { live } = liveStore();
+		const conversation = items(first);
+		const shared = {
+			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const page = await pageStandIns({}, context);
+		try {
+			page.render(
+				<TranscriptContext value={shared}>
+					<Steps spot={{ conversation: ids.conversation("1"), run: "c0" }} />
+				</TranscriptContext>,
+			);
+			const thought = await waitFor(() => {
+				const step = document.querySelector('[data-transcript-step="thought"]');
+				assert.ok(step !== null);
+				return step;
+			});
+			assert.match(thought.textContent ?? "", /I'll check pi__things__workspace and model_provider\./);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
+	it("opens the newest running call as the run goes on, until the reader opens or closes a step", async () => {
+		id = 0;
+		const first = [entry("pi.user", { role: "user", content: "go", timestamp: 1 }), calling(["c0"])];
+		const { live, flush } = liveStore();
+		const conversation = items(first);
+		const shared = {
+			model: { live, subscribe: conversation.subscribe, items: conversation.items, earlier: () => "start" },
+			session: ids.session("session"),
+			conversation: ids.conversation("1"),
+		} as unknown as TranscriptShared;
+		const opened = () =>
+			Array.from(document.querySelectorAll<HTMLElement>("[data-step][data-open]"), (step) => step.dataset.step);
+		const page = await pageStandIns({}, context);
+		try {
+			page.render(
+				<TranscriptContext value={shared}>
+					<Steps spot={{ conversation: ids.conversation("1"), run: "c0" }} />
+				</TranscriptContext>,
+			);
+			live.set({ "pi.live": { run: { taskId: 1, inputs: [], turns: 1 } } });
+			flush();
+			await waitFor(() => assert.deepEqual(opened(), ["c0"]));
+			// c0 ends and c1 starts: c1 opens, c0 closes.
+			const second = [...first, result("c0"), calling(["c1"])];
+			conversation.set(second);
+			await waitFor(() => assert.deepEqual(opened(), ["c1"]));
+			// The reader opens c0: the open steps are theirs from now on.
+			await page.user.click(page.screen.getByRole("button", { name: /c0/ }));
+			await waitFor(() => assert.deepEqual(opened(), ["c0", "c1"]));
+			conversation.set([...second, result("c1"), calling(["c2"])]);
+			await waitFor(() => assert.equal(document.querySelectorAll("[data-step]").length, 3));
+			assert.deepEqual(opened(), ["c0", "c1"]);
+			assert.deepEqual(page.errors, []);
+		} finally {
+			await page.close(context);
+		}
+	});
+
 	// Page audit round 2 (transcript-b P2): after a reload the address's run is not in the newest page, and the view
 	// told the reader to press a run.
 	it("says a run not loaded is further back, and Load earlier loads the page before", async () => {
@@ -144,13 +224,18 @@ describe("the steps view's run", () => {
 			entry("pi.user", { role: "user", content: "go", timestamp: 1 }),
 		]);
 		let loads = 0;
+		let retries = 0;
 		const shared = {
 			model: {
 				live,
 				subscribe: conversation.subscribe,
 				items: conversation.items,
-				earlier: () => "more",
-				loadEarlier: () => loads++,
+				earlier: () => (loads === 0 ? "more" : "failed"),
+				loadEarlier: () => {
+					loads++;
+					conversation.set(conversation.items());
+				},
+				retryEarlier: () => retries++,
 			},
 			session: ids.session("session"),
 			conversation: ids.conversation("1"),
@@ -164,8 +249,14 @@ describe("the steps view's run", () => {
 			);
 			await page.screen.findByText("This run is further back in the conversation.");
 			assert.ok(!document.body.textContent?.includes("Press a run"));
-			await page.user.click(page.screen.getByRole("button", { name: "Load earlier messages" }));
+			const load = page.screen.getByRole("button", { name: "Load earlier messages" });
+			assert.ok(load.querySelector("svg") !== null);
+			await page.user.click(load);
+			const retry = await page.screen.findByRole("button", { name: "Retry" });
+			assert.ok(retry.querySelector("svg") === null);
+			await page.user.click(retry);
 			assert.equal(loads, 1);
+			assert.equal(retries, 1);
 			assert.deepEqual(page.errors, []);
 		} finally {
 			await page.close(context);

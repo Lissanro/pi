@@ -4,16 +4,17 @@
 // the app's switch, the manifest's `default`. `requires` never excludes anything: it only shapes what a switch asks to
 // turn off or on with it (`proposalFor`).
 
-import type { PluginManifest, PluginName } from "@earendil-works/p4/v1";
+import type { PluginManifest, PluginName, PluginRow } from "@earendil-works/p4/v1";
 import type { ConfigSource } from "./api/v1/shared/config-layer.ts";
 import { pluginNameProblem } from "./api/v1/shared/plugin.ts";
-import type {
-	Blocker,
-	PluginSwitch,
-	RequiredWhy,
-	SwitchLock,
-	SwitchRefusal,
-	SwitchRequest,
+import {
+	type Blocker,
+	type PluginSwitch,
+	type RequiredWhy,
+	type SwitchLock,
+	type SwitchRefusal,
+	type SwitchRequest,
+	switchedOff,
 } from "./api/v1/shared/plugin-state.ts";
 import type { ConfigState, LayerRead } from "./config/config-file.ts";
 import { configOrigin } from "./config/config-origin.ts";
@@ -69,6 +70,24 @@ function entriesOf<A>(
 /** A plugin the rule judges: its declared name and its manifest. */
 export type ListedPlugin = { readonly name: PluginName; readonly manifest: PluginManifest };
 
+/** The chosen rows' plugins, by their manifests: what the rule judges and a switch is checked against. */
+export function chosenPlugins(rows: readonly PluginRow[]): ListedPlugin[] {
+	return rows.flatMap((row) =>
+		row.verdict.kind === "chosen" && row.manifest !== null
+			? [{ name: row.manifest.name, manifest: row.manifest }]
+			: [],
+	);
+}
+
+/** The required set as judged rows have it: each chosen row whose switch is required, with why. */
+export function requiredOfRows(rows: readonly PluginRow[]): ReadonlyMap<PluginName, RequiredWhy> {
+	const required = new Map<PluginName, RequiredWhy>();
+	for (const { verdict, manifest, switch: current } of rows)
+		if (verdict.kind === "chosen" && manifest !== null && current?.kind === "required")
+			required.set(manifest.name, current.why);
+	return required;
+}
+
 /**
  * The base's plugins that have no switch but aren't required, each with why: `pi.backup` (switched off, nothing would
  * trim its stores' outboxes, which grow with every commit). Its failure doesn't stop the start, as a required one's
@@ -86,8 +105,7 @@ export function selectionOf(
 
 /** Whether a switch selects its plugin: required, or on; `null` (a row with nothing to switch) never. */
 export function selected(current: PluginSwitch | null): boolean {
-	if (current === null) return false;
-	return current.kind === "required" || current.on;
+	return current !== null && !switchedOff(current);
 }
 
 /** One plugin's switch: the first source in the rule's order that names it. */

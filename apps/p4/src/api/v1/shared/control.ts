@@ -31,6 +31,8 @@ export type ToWorker =
 			readonly lock: string;
 			/** How long it idles before it stops itself. */
 			readonly idleMs: number;
+			/** Where the facets' compiled code is kept (Chord's `CodeCache`), the server's own too. */
+			readonly codeCache: string;
 			readonly scripts: readonly PluginScript[];
 			/** The plugins excluded on purpose (`ServerRuntime.excluded`): what its reporter drops reports about. */
 			readonly excluded: readonly PluginName[];
@@ -60,7 +62,7 @@ export function workerMessage(message: ToWorker | FromWorker): { readonly p4: To
 	return { p4: message };
 }
 
-/** The control message in an IPC message, or `undefined` for a link frame. Both ends are p4's own processes. */
+/** The control message in an IPC message, or `undefined` for a link frame. Both ends are Pi Roam's own processes. */
 export function workerControl<M extends ToWorker | FromWorker>(message: unknown): M | undefined {
 	return typeof message === "object" && message !== null && "p4" in message ? (message as { p4: M }).p4 : undefined;
 }

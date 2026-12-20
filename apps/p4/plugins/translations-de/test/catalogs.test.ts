@@ -25,9 +25,13 @@ import { messages as backup } from "@earendil-works/p4/v1/backup";
 import { messages as canvas } from "@earendil-works/p4/v1/canvas";
 import { messages as coding } from "@earendil-works/p4/v1/coding";
 import { messages as commands } from "@earendil-works/p4/v1/commands";
+import { messages as contextTools } from "@earendil-works/p4/v1/context";
 import { messages as control } from "@earendil-works/p4/v1/control";
+import { messages as debug } from "@earendil-works/p4/v1/debug";
+import { messages as docs } from "@earendil-works/p4/v1/docs";
 import { messages as environments } from "@earendil-works/p4/v1/environments";
 import { messages as files } from "@earendil-works/p4/v1/files";
+import { messages as git } from "@earendil-works/p4/v1/git";
 import { messages as harness } from "@earendil-works/p4/v1/harness";
 import { messages as home } from "@earendil-works/p4/v1/home";
 import { messages as htmlWidgets } from "@earendil-works/p4/v1/html-widgets";
@@ -35,10 +39,12 @@ import { messages as documents } from "@earendil-works/p4/v1/markdown-documents"
 import { messages as mcp } from "@earendil-works/p4/v1/mcp";
 import { messages as mentions } from "@earendil-works/p4/v1/mentions";
 import { messages as modelTools } from "@earendil-works/p4/v1/model-tools";
+import { messages as onboarding } from "@earendil-works/p4/v1/onboarding";
 import { messages as ports } from "@earendil-works/p4/v1/ports";
 import { messages as preferences } from "@earendil-works/p4/v1/preferences";
 import { messages as prompt } from "@earendil-works/p4/v1/prompt";
 import { messages as providers } from "@earendil-works/p4/v1/providers";
+import { messages as publicAddress } from "@earendil-works/p4/v1/public-address";
 import { messages as radius } from "@earendil-works/p4/v1/radius";
 import { messages as search } from "@earendil-works/p4/v1/search";
 import { messages as secrets } from "@earendil-works/p4/v1/secrets";
@@ -50,6 +56,7 @@ import { messages as terminals } from "@earendil-works/p4/v1/terminals";
 import { messages as thingsPage } from "@earendil-works/p4/v1/things";
 import { messages as tools } from "@earendil-works/p4/v1/tools";
 import { messages as transcript } from "@earendil-works/p4/v1/transcript";
+import { messages as vcs } from "@earendil-works/p4/v1/vcs";
 import { PluginTexts, type PluginTextsEntry } from "@earendil-works/p4/v1/web";
 import { messages as chrome } from "@earendil-works/p4/v1/web/chrome";
 import { messages as layout } from "@earendil-works/p4/v1/web/layout";
@@ -65,20 +72,26 @@ const pluginSources: Record<string, Messages<string, Catalog>> = {
 	"chrome/messages.ts": chrome,
 	"coding/messages.ts": coding,
 	"commands/messages.ts": commands,
+	"context/messages.ts": contextTools,
 	"control/messages.ts": control,
+	"debug/messages.ts": debug,
+	"docs/messages.ts": docs,
 	"markdown-documents/messages.ts": documents,
 	"environments/messages.ts": environments,
 	"files/messages.ts": files,
+	"git/messages.ts": git,
 	"harness/messages.ts": harness,
 	"home/messages.ts": home,
 	"layout/messages.ts": layout,
 	"mcp/messages.ts": mcp,
 	"mentions/messages.ts": mentions,
 	"model-tools/messages.ts": modelTools,
+	"onboarding/messages.ts": onboarding,
 	"html-widgets/messages.ts": htmlWidgets,
 	"ports/messages.ts": ports,
 	"preferences/messages.ts": preferences,
 	"prompt/messages.ts": prompt,
+	"public-address/messages.ts": publicAddress,
 	"providers/messages.ts": providers,
 	"radius/messages.ts": radius,
 	"search/messages.ts": search,
@@ -90,6 +103,7 @@ const pluginSources: Record<string, Messages<string, Catalog>> = {
 	"terminals/messages.ts": terminals,
 	"tools/messages.ts": tools,
 	"transcript/messages.ts": transcript,
+	"vcs/messages.ts": vcs,
 	"things/page-messages.ts": thingsPage,
 };
 
@@ -166,10 +180,18 @@ it("contributes German catalog functions, including plurals and dates, through T
 		assert.deepEqual(index.locales, ["de", "en"]);
 		const language = createLanguage("de", index, (report) => assert.fail(JSON.stringify(report)));
 		assert.equal(chrome.in(language)("language"), "Sprache");
+		assert.equal(docs.in(language)("kindTitle"), "Dokumentation");
+		assert.equal(search.in(language)("searchMessagesFor", "Plan"), "Nachrichten nach „Plan“ durchsuchen");
 		assert.equal(thingsPage.in(language)("days", 1), "1 Tag");
 		assert.equal(thingsPage.in(language)("days", 3), "3 Tage");
 		const at = new Date(2026, 10, 3, 14, 5).getTime();
 		assert.equal(backup.in(language)("since", at), "Seit 03.11.2026, 14:05");
+		const t = transcript.in(language);
+		assert.equal(t("costLessThan", 0.01), "<0,01\u00a0$");
+		assert.equal(t("costCents", 12.4), "12,40\u00a0$");
+		assert.equal(t("costDollars", 100.4), "100\u00a0$");
+		assert.equal(t("costCompact", 1_234), "1234\u00a0$");
+		assert.equal(t("costFigureName", 0.031), "Kosten dieser Unterhaltung: 0,031\u00a0$");
 	} finally {
 		await host.close(context);
 	}

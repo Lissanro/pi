@@ -18,6 +18,18 @@ export type FileTiming = { readonly seconds: number };
 /** The recorded timings, by file path relative to apps/p4 (stand-ins with their `./`). */
 export type Timings = Readonly<Record<string, FileTiming>>;
 
+/** The `node:test` files a whole run takes (globs relative to apps/p4). */
+export const TEST_FILES = [
+	"test/*.test.ts",
+	"test/things/*.test.ts",
+	"test/plugin-sources/*.test.ts",
+	"test/config/*.test.ts",
+	"plugins/*/test/*.test.ts",
+] as const;
+
+/** The page stand-ins' files a whole run takes (globs relative to apps/p4). */
+export const STAND_IN_FILES = ["test/*.test.tsx", "test/things/*.test.tsx", "plugins/*/test/*.test.tsx"] as const;
+
 /** One process of a run: what it runs, its extra arguments, its estimated seconds and whether it counts as heavy. */
 export type Job = {
 	/** The job's name in the output and its log's: the file, `<file>.slow`, or `group-<i>`. */

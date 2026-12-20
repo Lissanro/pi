@@ -24,12 +24,18 @@ import {
 	union,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { MachineId } from "@earendil-works/p4/v1/environments";
+import { type MachineAccess, MachineId } from "@earendil-works/p4/v1/environments";
 import { Location, LocationInput } from "@earendil-works/p4/v1/harness";
 import { TerminalId } from "./contract.ts";
 import { terminalsPlugin } from "./plugin.ts";
 
-/** A terminal's size in cells: its fields, which the attach socket's `resize` checks too. */
+/**
+ * What a person may do with a terminal they see: Use, both ways (keys, sizes, colours); Read, watch it. The server's
+ * viewer and the page's view each carry one.
+ */
+export type TerminalAccess = Exclude<MachineAccess, "none">;
+
+/** A terminal's size in cells: its fields, which `Terminals.resize` takes too. */
 export const TERMINAL_SIZE = { cols: int({ min: 1, max: 1000 }), rows: int({ min: 1, max: 1000 }) };
 
 /** A terminal's size in cells. */
@@ -100,22 +106,42 @@ export const ColorScheme = oneOf("light", "dark");
 /** A terminal's name as it is opened with one: short, one line. */
 export const TerminalName = str({ min: 1, max: 60, pattern: "^[^\\n\\r]+$" });
 
-/** What closing a terminal did: closed, or not yet because a job runs in front of its shell (`program`, if known). */
+/**
+ * What closing a terminal did: closed, or not yet because a job runs in front of its shell (`program`), or may (`""`:
+ * the machine can't tell, as on Windows).
+ */
 export const Closed = union([obj({ kind: lit("closed") }), obj({ kind: lit("busy"), program: str() })]);
 
 /** What closing a terminal did (see `Closed`). */
 export type Closed = Static<typeof Closed>;
 
 /**
+ * Who sizes a terminal: the driving page, by its drive's number, or a Fit (a person's, or a page about to send its
+ * person's input; see `Terminals.resize`).
+ */
+export const ResizeBy = union([obj({ kind: lit("drive"), drive: int({ min: 1 }) }), obj({ kind: lit("fit") })]);
+
+/** Who sizes a terminal (see `ResizeBy`). */
+export type ResizeBy = Static<typeof ResizeBy>;
+
+/** A page's colours as the server takes them: its text's and its canvas's, each 0xRRGGBB. */
+const PAGE_COLORS = {
+	foreground: int({ min: 0, max: 0xffffff }),
+	background: int({ min: 0, max: 0xffffff }),
+};
+
+/**
  * A session's terminals for a person or an agent present in the session (the page's pane). `terminals` lists them,
  * oldest first; `screens` every held terminal's screen (an ended one's until its row goes), each changed row told on
- * its own. Opening, attaching, closing and renaming check the machine rule on the terminal's machine in the session for
- * the caller (`checkMachine`): Use for a person. `open` takes its place (`at`), never the server's choice.
+ * its own. Opening, closing, renaming, sizing and colouring check the machine rule on the terminal's machine in the
+ * session for the caller (`checkMachine`: Use for a person, Work for the agents); attaching needs only Read
+ * (`machineAccess`), and a person with Read alone watches: their socket carries no keys. `open` takes its place
+ * (`at`), never the server's choice.
  */
 export const Terminals = terminalsPlugin.remote("terminals", {
 	// 3: a terminal's location and `open`'s `at` in either system's spelling (`FolderPath` answered, `LocationInput`
-	// asked).
-	version: 3,
+	// asked). 4: `resize` and `theme` methods (they were the attach socket's messages).
+	version: 4,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.
@@ -127,7 +153,7 @@ export const Terminals = terminalsPlugin.remote("terminals", {
 	methods: {
 		/**
 		 * A new terminal, a login shell at `at` (a machine and folder the session may use: where the pane says New opens,
-		 * "New terminal on…", "Start again here"), at `size` until a viewer resizes it; `scheme` (dark when left out)
+		 * "New terminal on…", "Start again here"), at `size` until a page resizes it; `scheme` (dark when left out)
 		 * tells programs that read only their environment (`COLORFGBG`) whether the page is light or dark.
 		 */
 		open: method(
@@ -148,6 +174,17 @@ export const Terminals = terminalsPlugin.remote("terminals", {
 		close: method(obj({ terminal: TerminalId, force: opt(bool()) }), Closed),
 		/** Renames `terminal` (`""`: no name). */
 		rename: method(obj({ terminal: TerminalId, name: union([TerminalName, lit("")]) })),
+		/**
+		 * Sizes `terminal`'s program's terminal, every attached page hearing the size: for the driving page (`drive`, the
+		 * number its socket was told: nothing once someone else typed since) or a Fit (`fit`, always: a person's, or a page's
+		 * before its person's input).
+		 */
+		resize: method(obj({ terminal: TerminalId, ...TERMINAL_SIZE, by: ResizeBy })),
+		/**
+		 * Gives `terminal` a page's colours: the server makes the terminal's palette from them (`terminalPalette`, as the
+		 * page does), which answers the program's colour queries; its light or dark reaches programs that follow it.
+		 */
+		theme: method(obj({ terminal: TerminalId, ...PAGE_COLORS })),
 	},
 });
 
@@ -174,13 +211,15 @@ export const Waited = oneOf("quiet", "exit", "match", "timeout", "closed");
 
 /**
  * A terminal as the agents' tools answer it: its number, whether its program runs, the job in front of its shell
- * (`foreground`, while one runs), its exit code once ended. Its fields, which the tools' answers share.
+ * (`foreground`, while one runs; `foregroundUnknown` where the machine can't tell), its exit code once ended. Its
+ * fields, which the tools' answers share.
  */
 const WINDOW = {
 	window: int({ min: 1 }),
 	terminal: TerminalId,
 	running: bool(),
 	foreground: opt(str()),
+	foregroundUnknown: opt(lit(true)),
 	exitCode: opt(int()),
 };
 
@@ -233,8 +272,9 @@ export type WindowTarget = Static<typeof WindowTarget>;
  * conversations works. Writes take a `key`: a call with a key the server has seen answers the first call's result.
  */
 export const TerminalTools = terminalsPlugin.remote("terminal-tools", {
-	// 2: a folder or path in either system's spelling (`FolderPath`: a Windows one too).
-	version: 2,
+	// 2: a folder or path in either system's spelling (`FolderPath`: a Windows one too). 3: `foregroundUnknown`, a
+	// machine that can't tell what is in front of a shell (Windows).
+	version: 3,
 	params: { session: SessionId },
 	hostAddress: () => Server(),
 	admission: obj({}),

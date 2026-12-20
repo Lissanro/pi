@@ -1,7 +1,9 @@
 // A kind's tests' helpers only built-ins use, beside `/v1/testing`'s `kindServer`: the kind server's maker (`BY`) and a
 // person it makes an Editor (`editorIn`), its variant with the whole test host and a choice of telemetry
 // (`kindServerOn`), a person's principal, a refusal's message key, the session's objects a shaping part gets on
-// this tier, and a seeded kind's value hooks as registered (`valueHooksOf`, what Pi's pushes call).
+// this tier, a seeded kind's value hooks as registered (`valueHooksOf`, what Pi's pushes call), and waits for a lock
+// on a kind to be in force (`lockedOn`), held closed (`heldClosedOn`), or in force again for a new registration after a
+// reload (`lockedAnewOn`, with `lockRegistration`).
 
 import {
 	type Ctx,
@@ -11,10 +13,12 @@ import {
 	type KindName,
 	type P4Principal,
 	type ThingId,
+	until,
 } from "@earendil-works/p4/v1";
 import type { FieldInput } from "@earendil-works/p4/v1/server";
+import { within } from "@earendil-works/p4/v1/testing";
 import { messageKey } from "../../src/api/v1/testing/kind-server.ts";
-import { KindHooks } from "../../src/things/contract.server.ts";
+import { KindHooks, PolicySnapshots } from "../../src/things/contract.server.ts";
 
 /** A person's principal. */
 export type { PagePerson as Person } from "@earendil-works/p4/v1/testing";
@@ -39,4 +43,42 @@ export async function valueHooksOf(host: Host<P4Principal>, kind: KindName) {
 		convert: (thing: ThingId, inputs: Readonly<Record<string, FieldInput>>) =>
 			run(async (ctx) => (value.convert === undefined ? undefined : value.convert(thing, inputs, ctx))),
 	};
+}
+
+/** Waits until a lock from the config files on kind `kind` is in force on `host` (`what` names the wait). */
+export async function lockedOn(host: Host<P4Principal>, kind: KindName, what: string): Promise<void> {
+	const snapshot = await host.registry(PolicySnapshots, context);
+	await until(snapshot, (now) => now?.locked.has(kind) === true, within(what, context));
+}
+
+/** Waits until a lock from the config files on kind `kind` is held closed on `host` (`what` names the wait). */
+export async function heldClosedOn(host: Host<P4Principal>, kind: KindName, what: string): Promise<void> {
+	const snapshot = await host.registry(PolicySnapshots, context);
+	await until(snapshot, (now) => now?.gates.get(kind)?.kind === "heldClosed", within(what, context));
+}
+
+/** The registration kind `kind`'s lock on `host` is in force for now (`undefined`: not in force). */
+export async function lockRegistration(host: Host<P4Principal>, kind: KindName): Promise<unknown> {
+	return (await host.registry(PolicySnapshots, context)).value?.locked.get(kind)?.registration;
+}
+
+/**
+ * Waits until kind `kind`'s lock on `host` is in force for a registration other than `before` (a reload of its plugin
+ * gated the new one, which came in force again; `what` names the wait).
+ */
+export async function lockedAnewOn(
+	host: Host<P4Principal>,
+	kind: KindName,
+	before: unknown,
+	what: string,
+): Promise<void> {
+	const snapshot = await host.registry(PolicySnapshots, context);
+	await until(
+		snapshot,
+		(now) => {
+			const entry = now?.locked.get(kind);
+			return entry !== undefined && entry.registration !== before;
+		},
+		within(what, context),
+	);
 }

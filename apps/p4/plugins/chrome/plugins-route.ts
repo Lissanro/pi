@@ -3,8 +3,9 @@
 // copy of its name in a folder of another name) is `folder/<path>`, its Chord name as one segment; the copy Chord
 // shadowed under the same Chord name (a stack of two roots: at most one per name) is `shadowed/<path>`. The second
 // segment says which id follows, so every address reads one way; `topic/<topic>` after it opens one of its topics.
+// `policy` alone is the owner's Policy page (`policy-page.tsx`).
 
-import type { PluginName, PluginPath } from "@earendil-works/p4/v1";
+import { type PluginName, type PluginPath, shadowedInStack } from "@earendil-works/p4/v1";
 import type { PluginEntry } from "@earendil-works/p4/v1/control";
 import { homePath, type RouteShape } from "@earendil-works/p4/v1/web";
 import { PluginsApp } from "./contract.web.ts";
@@ -15,9 +16,10 @@ export type PluginId =
 	| { readonly kind: "folder"; readonly path: PluginPath }
 	| { readonly kind: "shadowed"; readonly path: PluginPath };
 
-/** Where the Plugins app is: its list, a plugin's view, or one of a plugin's topics. */
+/** Where the Plugins app is: its list, a plugin's view, one of a plugin's topics, or the Policy page. */
 export type PluginsRoute =
 	| { readonly kind: "list" }
+	| { readonly kind: "policy" }
 	| { readonly kind: "view"; readonly id: PluginId }
 	| { readonly kind: "topic"; readonly id: PluginId; readonly topic: string };
 
@@ -25,6 +27,7 @@ export type PluginsRoute =
 export const pluginsRoute: RouteShape<PluginsRoute> = {
 	parse: (segments) => {
 		if (segments.length === 0) return { value: { kind: "list" }, inner: [] };
+		if (segments.length === 1 && segments[0] === "policy") return { value: { kind: "policy" }, inner: [] };
 		// Segments read back from the address (a trust boundary): anything may be typed into one.
 		const [kind, value, topicMark, topic, ...rest] = segments;
 		if (value === undefined || value === "" || rest.length > 0) return undefined;
@@ -37,6 +40,7 @@ export const pluginsRoute: RouteShape<PluginsRoute> = {
 	},
 	format: (value) => {
 		if (value.kind === "list") return [];
+		if (value.kind === "policy") return ["policy"];
 		const id = value.id.kind === "plugin" ? [value.id.kind, value.id.name] : [value.id.kind, value.id.path];
 		return value.kind === "view" ? id : [...id, "topic", value.topic];
 	},
@@ -87,9 +91,7 @@ export function holdsName(row: PluginEntry): boolean {
  * Chord name, or a broken folder that is no row), not by a copy of its manifest's name in a folder of another name.
  */
 function chordShadowed(row: PluginEntry): boolean {
-	if (row.state.kind !== "shadowed") return false;
-	const { by } = row.state;
-	return by.kind === "problem" || by.plugin === row.plugin;
+	return row.state.kind === "shadowed" && shadowedInStack(row.plugin, row.state.by);
 }
 
 /** The row `id` names among `rows`, `undefined` when none of them is it. */

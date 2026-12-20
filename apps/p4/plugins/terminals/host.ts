@@ -64,6 +64,11 @@ export type Opening = {
 	readonly cols: number;
 	readonly rows: number;
 	readonly scheme: "light" | "dark";
+	/**
+	 * The caller's cut (a person's call Chord answered already, its caller gone from the session): checked before the
+	 * row is written, the point from which the host finishes the open on its own.
+	 */
+	readonly cut?: AbortSignal;
 };
 
 /** The host as the plugin's objects reach it: live, or restarting (a reload). */
@@ -137,6 +142,11 @@ const RETRY_MAX_MS = 30_000;
 
 /** A session the host follows: its terminals' ids, and the end of its archive watch. */
 type FollowedSession = { readonly terminals: Set<TerminalId>; readonly watch: AbortController };
+
+/** What is in front of a terminal's shell (`TerminalHost.foreground`): its prompt, a job by name, or not known. */
+export type ShellFront = { kind: "prompt" } | { kind: "job"; name: string } | { kind: "unknown" };
+
+const AT_PROMPT: ShellFront = { kind: "prompt" };
 
 /** Every terminal the server holds, for one life of the host object. */
 export class TerminalHost {
@@ -267,7 +277,8 @@ export class TerminalHost {
 	/**
 	 * Opens a terminal as `opening` says: its row first (numbered), then its program on the machine, kept; refused,
 	 * and its row removed, when the machine can't be reached or can't keep terminals. Under the host's own context: a
-	 * caller giving up halfway (a worker's restart) leaves no half-opened terminal.
+	 * caller giving up halfway (a worker's restart) leaves no half-opened terminal; one cut before its row is written
+	 * (`cut`) opens none.
 	 */
 	async open(opening: Opening): Promise<RunningTerminal> {
 		const ctx = this.#own();
@@ -280,6 +291,7 @@ export class TerminalHost {
 		const ghostty = await this.#vtModule();
 		// A terminal's id is made here.
 		const terminal = uuidv7() as TerminalId;
+		opening.cut?.throwIfAborted();
 		const row = await this.#store.insert({ session, terminal, name, location, opener }, ctx);
 		ctx.abortSignal?.throwIfAborted();
 		const running = this.#hold(row, ghostty, { cols, rows });
@@ -393,13 +405,23 @@ export class TerminalHost {
 		await this.#store.setReadAt({ session, terminal, readAt }, ctx);
 	}
 
-	/** The name of the job in front of `running`'s shell while one runs (`process <pid>` when unnamed). */
-	async foreground(running: RunningTerminal): Promise<string | undefined> {
+	/**
+	 * What is in front of `running`'s shell: its prompt, a job by name (`process <pid>` when unnamed), or not known (a
+	 * Windows machine, which has no process groups).
+	 */
+	async foreground(running: RunningTerminal): Promise<ShellFront> {
 		const remote = running.attachment;
-		if (remote === undefined || running.ended) return undefined;
-		// A machine that can't tell (or a terminal that just ended): no job.
-		const job = await remote.foreground().catch(() => undefined);
-		return job === undefined ? undefined : (job.name ?? `process ${job.pid}`);
+		if (remote === undefined || running.ended) return AT_PROMPT;
+		// A daemon that predates `ptyForeground`, or a terminal that just ended: no program.
+		const front = await remote.foreground().catch(() => undefined);
+		switch (front?.kind) {
+			case "job":
+				return { kind: "job", name: front.name ?? `process ${front.pid}` };
+			case "unknown":
+				return { kind: "unknown" };
+			default:
+				return AT_PROMPT;
+		}
 	}
 
 	/** Holds `row` as a running terminal, at `size` until its machine says its own; follows its session. */
@@ -644,17 +666,13 @@ export class TerminalHost {
 		await this.#store.clear({ session }, ctx);
 	}
 
-	/**
-	 * Machine `machine` as the server reaches it from `session`, with its kept terminals; refused when it can't, and on
-	 * Windows, where pi-env's daemon has no terminal (its PTY is Unix only) and would answer only `not_supported`.
-	 */
+	/** Machine `machine` as the server reaches it from `session`, with its kept terminals; refused when it can't. */
 	async #terminalHost(
 		session: SessionId,
 		machine: MachineId,
 		ctx: Ctx,
 	): Promise<MachineHost & { readonly terminals: KeptTerminals }> {
 		const at = await this.#reach(session, machine, ctx);
-		if (at.platform === "windows") throw noWindowsTerminals(machine);
 		if (at.terminals === undefined) throw noKeptTerminals(machine);
 		return { ...at, terminals: at.terminals };
 	}
@@ -789,13 +807,6 @@ function unplaced(path: string, error: FileError) {
 				? messages.message("notAFolder", path)
 				: messages.message("folderUnreadable", path, error.message);
 	return invalid("args", `terminals: the folder ${path} can't be placed: ${error.message}`, { message });
-}
-
-/** The refusal of a Windows machine: pi-env's daemon keeps no terminals there yet. */
-function noWindowsTerminals(machine: MachineId) {
-	return invalid("args", `terminals: machine ${machine} runs Windows, where terminals aren't available yet`, {
-		message: messages.message("noWindowsTerminals"),
-	});
 }
 
 /** The refusal of a daemon too old to keep terminals. */

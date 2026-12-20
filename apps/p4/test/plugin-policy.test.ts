@@ -17,10 +17,9 @@ import {
 	type PluginName,
 	type PluginSourceKey,
 } from "@earendil-works/p4/v1";
+import { ADMIN_HINTS, AdminPluginsSection } from "../src/config/pi-config.ts";
 import type { AdminPlaces } from "../src/config/places.ts";
 import {
-	ADMIN_PLUGINS_HINTS,
-	AdminPluginsSection,
 	admitsSource,
 	NO_PLUGIN_POLICY,
 	type PluginPolicy,
@@ -56,8 +55,9 @@ describe("AdminPluginsSection", () => {
 	});
 
 	it("refuses every key that carries a hint", () => {
-		assert.deepEqual(Object.keys(ADMIN_PLUGINS_HINTS), ["/plugins/on", "/plugins/off", "/plugins/updateChecks"]);
-		for (const pointer of Object.keys(ADMIN_PLUGINS_HINTS)) {
+		const hinted = Object.keys(ADMIN_HINTS).filter((pointer) => pointer.startsWith("/plugins/"));
+		assert.deepEqual(hinted, ["/plugins/on", "/plugins/off", "/plugins/updateChecks"]);
+		for (const pointer of hinted) {
 			const key = pointer.slice("/plugins/".length);
 			assert.notEqual(checkValue(AdminPluginsSection, { [key]: key === "updateChecks" ? false : [] }), undefined);
 		}
@@ -133,7 +133,7 @@ describe("pluginPolicyOf", () => {
 	it("compiles Acme's section, each field with the file that set it", async () => {
 		const policy = await pluginPolicyOf(
 			stateOf([
-				{ source: file("pi.json"), plugins: { ownFolder: false, sources: ["./plugins", "npm:@acme/tools@2.1.0"] } },
+				{ source: file("pi.json"), plugins: { ownFolder: false, sources: ["./plugins"] } },
 				{ source: file("pi.d/50-deny.json"), plugins: { deny: ["pi.ssh"], required: ["acme.tools"] } },
 			]),
 			places,
@@ -148,19 +148,14 @@ describe("pluginPolicyOf", () => {
 				label: join(admin, "plugins"),
 				folder: "repositories",
 			},
-			{
-				spec: { kind: "npm", name: "@acme/tools", want: { kind: "version", version: "2.1.0" } },
-				request: "npm:@acme/tools@2.1.0",
-				label: "npm:@acme/tools@2.1.0",
-			},
 		]);
-		assert.deepEqual([...policy.deny], [["pi.ssh", file("pi.d/50-deny.json")]]);
-		assert.deepEqual([...policy.required], [["acme.tools", file("pi.d/50-deny.json")]]);
+		assert.deepEqual(policy.deny, { names: new Set(["pi.ssh"]), origin: file("pi.d/50-deny.json") });
+		assert.deepEqual(policy.required, { names: new Set(["acme.tools"]), origin: file("pi.d/50-deny.json") });
 		assert.equal(policy.allowSources, undefined);
 	});
 
 	it("resolves a relative folder from its declaring file, and makes it real", async () => {
-		await symlink(join(admin, "one-repo"), join(admin, "pi.d", "linked"));
+		await symlink(join(admin, "plugins"), join(admin, "pi.d", "linked"));
 		const policy = await pluginPolicyOf(
 			stateOf([{ source: file("pi.d/10.json"), plugins: { sources: ["./linked"] } }]),
 			places,
@@ -169,12 +164,35 @@ describe("pluginPolicyOf", () => {
 		);
 		assert.deepEqual(policy.sources.specs, [
 			{
-				spec: { kind: "dir", path: join(admin, "one-repo") },
-				request: `dir:${join(admin, "one-repo")}`,
-				label: join(admin, "one-repo"),
-				folder: "repository",
+				spec: { kind: "dir", path: join(admin, "plugins") },
+				request: `dir:${join(admin, "plugins")}`,
+				label: join(admin, "plugins"),
+				folder: "repositories",
 			},
 		]);
+	});
+
+	// The plugin sources' start installs these before discovery: they are listed, never refused here.
+	it("lists a source the plugin sources install: npm, git, one repository's folder", async () => {
+		const policy = await pluginPolicyOf(
+			stateOf([
+				{
+					source: file("pi.json"),
+					plugins: { sources: ["npm:@acme/tools", "git:github.com/acme/suite@v3", join(admin, "one-repo")] },
+				},
+			]),
+			places,
+			HOME,
+			context,
+		);
+		assert.deepEqual(
+			policy.sources.specs.map(({ request, folder }) => ({ request, folder })),
+			[
+				{ request: "npm:@acme/tools", folder: undefined },
+				{ request: "git:https://github.com/acme/suite@v3", folder: undefined },
+				{ request: `dir:${join(admin, "one-repo")}`, folder: "repository" },
+			],
+		);
 	});
 
 	it("accepts a legal deny name that matches no plugin", async () => {
@@ -184,7 +202,7 @@ describe("pluginPolicyOf", () => {
 			HOME,
 			context,
 		);
-		assert.deepEqual([...policy.deny.keys()], ["acme.nothing"]);
+		assert.deepEqual([...policy.deny.names], ["acme.nothing"]);
 	});
 
 	it("refuses a name the manifest's rule refuses", async () => {
@@ -192,8 +210,11 @@ describe("pluginPolicyOf", () => {
 		assert.match(problem!, /^\/plugins\/required\/0: /);
 	});
 
-	it("refuses a source it can't parse, and a relative folder from the registry", async () => {
-		assert.match((await refusal({ sources: ["ftp://acme/x"] }))[0]!, /^\/plugins\/sources\/0: /);
+	// Astra, W1 review: a source that doesn't parse was refused in the parser's words, which quote it.
+	it("refuses a source it can't parse without its text, and a relative folder from the registry", async () => {
+		assert.deepEqual(await refusal({ sources: ["not-for-display"] }), [
+			"/plugins/sources/0: no plugin source: write npm:<package>, git:<host>/<path>, a git URL or a folder",
+		]);
 		const registry: ConfigSource = { kind: "registry", key: "HKLM\\SOFTWARE\\Policies\\Pi", value: "Policy" };
 		assert.match((await refusal({ sources: ["/opt/acme"] }, registry))[0]!, /ERNDL-1059/);
 	});
@@ -243,6 +264,13 @@ describe("pluginPolicyOf", () => {
 		);
 	});
 
+	// Astra, final review: a pattern part npm's names can't have passed; a bad pattern's text was quoted back.
+	it("takes an npm pattern only in npm's name grammar, and refuses a bad pattern without its text", async () => {
+		assert.match((await refusal({ allowSources: [{ npm: "-team" }] }))[0]!, /^\/plugins\/allowSources\/0: /);
+		const [problem] = await refusal({ allowSources: [{ git: "https://example.test/not-for-display" }] });
+		assert.doesNotMatch(problem!, /not-for-display/);
+	});
+
 	it("refuses a name both required and denied", async () => {
 		assert.deepEqual(await refusal({ required: ["acme.tools"], deny: ["pi.ssh", "acme.tools"] }), [
 			"/plugins/deny/1: acme.tools is both required and denied",
@@ -272,7 +300,7 @@ describe("admitsSource", () => {
 		const policy = await policyWith({ allowSources: [{ npm: "@acme/*" }, { npm: "polls" }] });
 		assert.equal(admitsSource(policy, key("npm:@acme/tools")).kind, "admitted");
 		assert.equal(admitsSource(policy, key("npm:polls")).kind, "admitted");
-		assert.equal(admitsSource(policy, key("npm:@acme2/tools")).kind, "refused");
+		assert.equal(admitsSource(policy, key("npm:@acme2/tools")).kind, "refused", "@acme/* admits no other scope");
 		assert.equal(admitsSource(policy, key("npm:@x/polls")).kind, "refused");
 	});
 
@@ -284,6 +312,19 @@ describe("admitsSource", () => {
 		assert.equal(admitsSource(policy, key("git:github.com/acme/suite/inner")).kind, "refused");
 		assert.equal(admitsSource(policy, key("git:git.acme:2222/tools")).kind, "admitted");
 		assert.equal(admitsSource(policy, key("git:git.acme/tools")).kind, "refused");
+	});
+
+	it("refuses an owner's folder while the owner's folders aren't loaded, unless allowSources admits it", async () => {
+		const off = await policyWith({ ownFolder: false });
+		assert.deepEqual(admitsSource(off, key("dir:/home/ana/code/mine")), {
+			kind: "refused",
+			why: `Your folders aren't loaded: set by device policy (${join(admin, "pi.json")})`,
+		});
+		assert.equal(admitsSource(off, key("npm:@acme/tools")).kind, "admitted", "npm and git: as without the rule");
+		const allowed = await policyWith({ ownFolder: false, allowSources: [{ folder: join(admin, "plugins") }] });
+		assert.equal(admitsSource(allowed, key(`dir:${join(admin, "plugins", "x")}`)).kind, "admitted");
+		const none = await policyWith({ ownFolder: false, allowSources: [] });
+		assert.equal(admitsSource(none, key("npm:@acme/tools")).kind, "refused", "[] admits nothing at all");
 	});
 
 	it("matches a folder and below, by real path", async () => {
@@ -309,11 +350,19 @@ describe("policyChange", () => {
 			{ source: file("pi.d/50-ports.json"), plugins: { deny: ["pi.ssh", "pi.ports"] } },
 		]);
 		const change = await policyChange(await running(), state, places, HOME, context);
-		assert.equal(change.kind, "changed");
-		assert.deepEqual(change.kind === "changed" && [change.fields, change.origins], [
-			["deny"],
-			[join(admin, "pi.d/50-ports.json")],
-		]);
+		assert.deepEqual(
+			change.kind === "changed" && [change.fields, change.origins],
+			[["deny"], [join(admin, "pi.d/50-ports.json")]],
+			"the changed field and the file that set it",
+		);
+	});
+
+	// Astra, W1 review: a pattern written twice hid a pattern added beside it.
+	it("compares patterns as a set: one written twice is one, a new one beside it a change", async () => {
+		const twice = await policyWith({ allowSources: [{ npm: "a" }, { npm: "a" }] });
+		assert.equal(twice.allowSources?.patterns.length, 1);
+		const state = stateOf([{ source: file("pi.json"), plugins: { allowSources: [{ npm: "a" }, { npm: "b" }] } }]);
+		assert.equal((await policyChange(twice, state, places, HOME, context)).kind, "changed");
 	});
 
 	it("is a change when the same value moves to another file", async () => {
@@ -404,6 +453,66 @@ describe("policyReport", () => {
 			listed,
 		);
 		assert.deepEqual(restarted.entries, []);
+	});
+
+	// Astra, W1 review: no limit and none allowed were both shown as an empty list.
+	it("says which side admits every source when allowSources comes or goes", async () => {
+		const state = stateOf([{ source: file("pi.json"), plugins: { allowSources: [] } }], 6);
+		const report = policyReport(
+			NO_PLUGIN_POLICY,
+			state,
+			await policyChange(NO_PLUGIN_POLICY, state, places, HOME, context),
+			listed,
+		);
+		assert.deepEqual(report.entries, [
+			{
+				at: "/plugins/allowSources",
+				layer: "admin",
+				status: "next-start",
+				effective: [],
+				text: "changed in the file: applies at the next start (now: any source)",
+			},
+		]);
+	});
+
+	// Astra, final review: "any source" was said of a policy that refuses the owner's folders.
+	it("says what no allowSources admits under ownFolder: false", async () => {
+		const running = await policyWith({ ownFolder: false });
+		const state = stateOf([{ source: file("pi.json"), plugins: { ownFolder: false, allowSources: [] } }], 8);
+		const report = policyReport(running, state, await policyChange(running, state, places, HOME, context), listed);
+		assert.equal(
+			report.entries.find(({ at }) => at === "/plugins/allowSources")?.text,
+			"changed in the file: applies at the next start (now: any source but the owner's folders)",
+		);
+	});
+
+	// Astra, final review: a pending edit of deny hid a denied name in force that matches no plugin.
+	it("reports a denied name in force that matches no plugin while deny's edit is pending, at its index now", async () => {
+		const running = await policyWith({ deny: ["acme.gone"] });
+		const state = stateOf([{ source: file("pi.json"), plugins: { deny: ["acme.added", "acme.gone"] } }], 9);
+		const report = policyReport(running, state, await policyChange(running, state, places, HOME, context), listed);
+		assert.deepEqual(
+			report.entries.map(({ at, status }) => [at, status]),
+			[
+				["/plugins/deny", "next-start"],
+				["/plugins/deny/1", "not-applied"],
+			],
+			"acme.added isn't in force yet: not judged",
+		);
+	});
+
+	// Astra, W1 review: an empty list lost the field, and its entry.
+	it("reports an empty deny or required list as set", async () => {
+		const state = stateOf([{ source: file("pi.json"), plugins: { deny: [], required: [] } }], 7);
+		const policy = await pluginPolicyOf(state, places, HOME, context);
+		const report = policyReport(policy, state, await policyChange(policy, state, places, HOME, context), listed);
+		assert.deepEqual(
+			report.entries.map(({ at, status, effective }) => [at, status, effective]),
+			[
+				["/plugins/required", "applied", []],
+				["/plugins/deny", "applied", []],
+			],
+		);
 	});
 
 	it("reports each problem of an invalid section at its pointer", async () => {

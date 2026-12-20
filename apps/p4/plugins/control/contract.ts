@@ -1,5 +1,6 @@
 // The control plugin's contract (`@earendil-works/p4/v1/control`): the owner's live view of plugins and Apply.
-// Data only: each plugin's state and the chip's status are worked out on the server by the one rule (refused and
+// Data, and the one pass/fail rule of a rollout and a source change every surface shares (the page, the command, the
+// agents' tools): each plugin's state and the chip's status are worked out on the server by the one rule (refused and
 // shadowed folders first; failed wins over changed; a failure counts only while it is a running host's current one).
 // Every field of a row is bounded: a plugin's warnings, requirements, files and topics come per plugin on demand.
 
@@ -20,16 +21,20 @@ import {
 	oneOf,
 	opt,
 	ordered,
+	PageError,
 	PluginManifestFields,
 	PluginMarks,
 	PluginName,
+	PluginOnOff,
 	PluginOrigin,
 	PluginPath,
+	PluginRowKey,
 	PluginSourceKey,
 	PluginSwitch,
 	PluginsPolicy,
 	PluginText,
 	ProblemRow,
+	RecheckAnswer,
 	Rollout,
 	RunningHost,
 	Server,
@@ -37,13 +42,16 @@ import {
 	SOURCE_TEXT_MAX,
 	SourceLayer,
 	SourceOutcome,
+	SourceOutcomeEntry,
 	type Static,
+	SwitchRefusal,
 	SwitchRequest,
 	str,
 	UnshownWhy,
 	UpdateCheck,
 	union,
 } from "@earendil-works/p4/v1";
+import { switchSchemas, toolSwitches } from "@earendil-works/p4/v1/harness";
 import { controlPlugin } from "./plugin.ts";
 
 // The plugin's message catalog, for translations (`translations-de`).
@@ -103,17 +111,57 @@ export const PluginEntry = obj({
 	switch: union([nul(), PluginSwitch]),
 });
 
+/** A plugin's state's kind (see `PluginEntryState`): what a switch's answer and `pi-roam plugin list` say of it. */
+export const PluginEntryStateKind = oneOf(
+	"refused",
+	"refused_running",
+	"shadowed",
+	"off",
+	"off_pending",
+	"on_pending",
+	"needs_install",
+	"failed",
+	"changed",
+	"loaded",
+);
+
+/** A plugin's state's kind (see `PluginEntryStateKind`). */
+export type PluginEntryStateKind = Static<typeof PluginEntryStateKind>;
+
+/** Each switched plugin's state after a change, by the page's one rule. */
+const SwitchedStates = arr(obj({ plugin: PluginName, state: PluginEntryStateKind }));
+
+/**
+ * A switch as the control plugin answers it (`ChangeAnswer`, the base's): refused, nothing written; or delivered or
+ * owed, with each switched plugin's state after the change (`states`, by the page's one rule).
+ */
+export const SwitchedAnswer = union([
+	obj({ kind: lit("refused"), refusals: arr(SwitchRefusal) }),
+	obj({
+		kind: lit("delivered"),
+		switched: arr(PluginOnOff),
+		sources: arr(SourceOutcomeEntry),
+		record: union([nul(), ApplyRecord]),
+		states: SwitchedStates,
+	}),
+	obj({
+		kind: lit("owed"),
+		switched: arr(PluginOnOff),
+		sources: arr(SourceOutcomeEntry),
+		record: union([nul(), ApplyRecord]),
+		why: str(),
+		states: SwitchedStates,
+	}),
+]);
+
+/** A switch as the control plugin answers it (see `SwitchedAnswer`). */
+export type SwitchedAnswer = Static<typeof SwitchedAnswer>;
+
 /** A plugin folder as the page lists it (see `PluginEntry`). */
 export type PluginEntry = Static<typeof PluginEntry>;
 
-/** A row's key's fields, which the methods' arguments start with. */
+/** A row's key's fields (as `PluginRowKey`, `/v1`'s), which the methods' arguments start with. */
 const ROW_KEY = { plugin: PluginPath, root: str() };
-
-/** A row of the Plugins page by its key: its Chord name and its root's real path. */
-export const PluginRowKey = obj(ROW_KEY);
-
-/** A row's key (see `PluginRowKey`). */
-export type PluginRowKey = Static<typeof PluginRowKey>;
 
 /** One of a plugin's texts, by what it is: its README, its CHANGELOG, or a topic of its `docs/`. */
 export const PluginFileRef = union([
@@ -181,10 +229,39 @@ export const PluginsStatus = union([
 /** What the owner's chip says (see `PluginsStatus`). */
 export type PluginsStatus = Static<typeof PluginsStatus>;
 
-/** The lists' orders: plugins by Chord name then root, problems by path, failures by plugin then host. */
+/**
+ * Why a plugin is among an Apply's changes: its files changed since it was built (`files`), its dependencies are to
+ * install (`install`), a switch on or off not delivered everywhere yet (`on`, `off`), its source installed or updated
+ * and not rolled out yet (`source`).
+ */
+export const ApplyWhy = oneOf("files", "install", "on", "off", "source");
+
+/** Why a plugin is among an Apply's changes (see `ApplyWhy`). */
+export type ApplyWhy = Static<typeof ApplyWhy>;
+
+/**
+ * One change an Apply would take now (`toApplyOf` counts them): a plugin folder by its Chord name (its declared name
+ * when a chosen row has one) and why; a plugin owed by its name alone, no row showing it; a source's repository
+ * published with no plugin folder under it yet.
+ */
+export const ApplyChange = union([
+	obj({ kind: lit("plugin"), plugin: PluginPath, name: union([nul(), PluginName]), why: arr(ApplyWhy) }),
+	obj({ kind: lit("named"), name: PluginName, why: arr(ApplyWhy) }),
+	obj({ kind: lit("repository"), repository: str(), source: PluginSourceKey }),
+]);
+
+/** One change an Apply would take now (see `ApplyChange`). */
+export type ApplyChange = Static<typeof ApplyChange>;
+
+/**
+ * The lists' orders: plugins by Chord name then root, problems by path, failures by plugin then host, page errors by
+ * number.
+ */
 export const PluginEntryOrder = ordered(PluginEntry, { key: ["plugin", "root"] });
 export const ProblemOrder = ordered(ProblemRow, { key: ["path"] });
 export const FailingOrder = ordered(FailingPlugin, { key: ["plugin", "hostKey"] });
+/** The errors pages hit, by number: the oldest first. */
+export const PageErrorOrder = ordered(PageError, { key: ["id"] });
 
 /** Where a plugin source is listed: its layer, the file listing it (the admin's or the Pi's), the weaker layers it shadows. */
 export const SourceListing = obj({ layer: SourceLayer, file: union([nul(), str()]), shadows: arr(SourceLayer) });
@@ -195,8 +272,23 @@ export type SourceListing = Static<typeof SourceListing>;
 /**
  * How a plugin source stands on the page: ready; being looked up, fetched, installed, published or removed; committed
  * but not on disk yet (`pending`: a link that failed to change, a change Windows makes at the next start); its last
- * attempt failed; its folder gone; refused by device policy; its copy asking for another p4; a folder source whose
+ * attempt failed; its folder gone; refused by device policy; its copy asking for another Pi Roam version; a folder source whose
  * dependencies changed (run npm install there, then restart).
+ */
+const SourceStateV1 = union([
+	obj({ kind: lit("ready") }),
+	obj({ kind: lit("working"), step: oneOf("looking", "fetching", "installing", "publishing", "removing") }),
+	obj({ kind: lit("pending"), pending: oneOf("install", "remove"), why: str() }),
+	obj({ kind: lit("failed"), why: str(), at: EpochMs }),
+	obj({ kind: lit("missing") }),
+	obj({ kind: lit("refused"), why: str() }),
+	obj({ kind: lit("needs_p4"), range: str() }),
+	obj({ kind: lit("deps_changed") }),
+]);
+
+/**
+ * How a plugin source stands (see `SourceStateV1`); `needs_p4` says the Pi Roam version that runs (`runs`) beside the
+ * range.
  */
 export const SourceState = union([
 	obj({ kind: lit("ready") }),
@@ -205,7 +297,7 @@ export const SourceState = union([
 	obj({ kind: lit("failed"), why: str(), at: EpochMs }),
 	obj({ kind: lit("missing") }),
 	obj({ kind: lit("refused"), why: str() }),
-	obj({ kind: lit("needs_p4"), range: str() }),
+	obj({ kind: lit("needs_p4"), range: str(), runs: str() }),
 	obj({ kind: lit("deps_changed") }),
 ]);
 
@@ -218,6 +310,21 @@ export type SourceState = Static<typeof SourceState>;
  * under it (declared names), What's new's boundary per plugin, its state, and its last update check (while it judged
  * what is listed now).
  */
+export const SourceRowV1 = obj({
+	source: PluginSourceKey,
+	label: str(),
+	listing: SourceListing,
+	pinned: bool(),
+	running: union([nul(), Artifact]),
+	wanted: union([nul(), Artifact]),
+	repository: str(),
+	plugins: arr(PluginName),
+	boundary: arr(obj({ plugin: PluginName, version: str() })),
+	state: SourceStateV1,
+	update: union([nul(), obj({ checkedAt: EpochMs, result: UpdateCheck })]),
+});
+
+/** One plugin source (see `SourceRowV1`), its state `SourceState`. */
 export const SourceRow = obj({
 	source: PluginSourceKey,
 	label: str(),
@@ -334,6 +441,8 @@ export const SOURCE_TEXT = str({ max: SOURCE_TEXT_MAX });
 export const SOURCE_METHODS = {
 	/** Looks a source up: the inert preview and its ticket (an hour), or why not. A relative folder needs `base`. */
 	lookUp: method(obj({ source: SOURCE_TEXT, base: opt(SOURCE_TEXT) }), SourcePreview),
+	/** Drops a looked-up source's ticket the person declined: its staged copy is deleted at once (none waiting: nothing). */
+	cancel: method(obj({ ticket: str({ max: 64 }) }), obj({})),
 	/** Installs a looked-up source by its ticket, turning on `turnOn` (within its preview's `offered`). */
 	install: method(obj({ ticket: str({ max: 64 }), turnOn: arr(PluginName) }), InstallAnswer),
 	/** Removes an app source: its plugins stop, their data stays. */
@@ -357,7 +466,8 @@ export const SOURCE_METHODS = {
  * (`ServerRuntime.supervised`). `apply()` runs the base's one apply path and answers its record's number, the record
  * itself arriving as `lastApply`; `restart()` restarts a supervised server once it answered (refused `unavailable` on a
  * server no supervisor would start again). `details`, `file` and `topics` read one listed plugin's own files now
- * (an unknown row, or a topic it doesn't list, refused `invalid`).
+ * (an unknown row, or a topic it doesn't list, refused `invalid`). Version 4: the plugin folders with their manifests,
+ * verdicts and switches, a new base (the base's landing restarts the server: no page of version 3 survives it).
  */
 const ControlPluginsV4 = controlPlugin.remote("plugins", {
 	version: 4,
@@ -375,7 +485,7 @@ const ControlPluginsV4 = controlPlugin.remote("plugins", {
 		supervised: bool(),
 	},
 	methods: {
-		/** Builds the changed plugins and rolls them out, as `p4 apply` does: the record's number. */
+		/** Builds the changed plugins and rolls them out, as `pi-roam apply` does: the record's number. */
 		apply: method(obj({}), obj({ seq: int() })),
 		restart: method(obj({}), obj({})),
 		/** Loads the next window of `plugins`. */
@@ -405,15 +515,128 @@ const ControlPluginsV6 = evolve(ControlPluginsV5, (e) => e.addMethod("switch", S
  * Version 7 adds the plugin sources: `sources` (each as `SourceRow`, whole), `updates` (the update checks' schedule) and
  * the source methods (`SOURCE_METHODS`), each passed to the sources object's.
  */
-export const ControlPlugins = evolve(ControlPluginsV6, (e) =>
+const ControlPluginsV7 = evolve(ControlPluginsV6, (e) =>
 	e
-		.addState("sources", listOf(SourceRow))
+		.addState("sources", listOf(SourceRowV1))
 		.addState("updates", UpdatesState)
 		.addMethod("lookUp", SOURCE_METHODS.lookUp.args, SOURCE_METHODS.lookUp.result)
 		.addMethod("install", SOURCE_METHODS.install.args, SOURCE_METHODS.install.result)
 		.addMethod("removeSource", SOURCE_METHODS.removeSource.args, SOURCE_METHODS.removeSource.result)
 		.addMethod("update", SOURCE_METHODS.update.args, SOURCE_METHODS.update.result)
 		.addMethod("retrySource", SOURCE_METHODS.retrySource.args, SOURCE_METHODS.retrySource.result)
-		.addMethod("checkUpdates", SOURCE_METHODS.checkUpdates.args, SOURCE_METHODS.checkUpdates.result)
+		.addMethod("checkUpdates", SOURCE_METHODS.checkUpdates.args, arr(SourceRowV1))
 		.addMethod("setAutomatic", SOURCE_METHODS.setAutomatic.args, SOURCE_METHODS.setAutomatic.result),
+);
+
+/**
+ * Version 8: `switch` answers each switched plugin's state after the change too (`SwitchedAnswer`, by the page's one
+ * rule), and `toApply` says how many changes an Apply would take now, over every row (`toApplyOf`): the Apply button
+ * and its count, also for owed work no row shows.
+ */
+const ControlPluginsV8 = evolve(ControlPluginsV7, (e) =>
+	e.result("switch", SwitchedAnswer).addState("toApply", int({ min: 0 })),
+);
+
+/**
+ * Version 9 adds `recheck`: Check again on one plugin folder (`ServerRuntime.plugins.recheck`), a targeted apply of it
+ * and the folders claiming its name, answered applied or refused with why (`RecheckAnswer`: nothing built).
+ */
+const ControlPluginsV9 = evolve(ControlPluginsV8, (e) => e.addMethod("recheck", PluginRowKey, RecheckAnswer));
+
+/**
+ * Version 10: `cancel` drops a declined preview's ticket (its copy deleted at once, not at its hour), and a source's
+ * `needs_p4` state says the Pi Roam version that runs beside the range it asks for (`SourceRow`'s `SourceState`).
+ */
+const ControlPluginsV10 = evolve(ControlPluginsV9, (e) =>
+	e
+		.state("sources", listOf(SourceRow))
+		.result("checkUpdates", arr(SourceRow))
+		.addMethod("cancel", SOURCE_METHODS.cancel.args, SOURCE_METHODS.cancel.result),
+);
+
+/**
+ * Version 11 adds `changes`: what an Apply would take now, read on demand (the Plugins page's "What changed"), each
+ * change `toApply` counts once (`ApplyChange`).
+ */
+const ControlPluginsV11 = evolve(ControlPluginsV10, (e) => e.addMethod("changes", obj({}), arr(ApplyChange)));
+
+/**
+ * Version 12 adds `pageErrors`: the errors signed-in people's pages hit, each attributed to its plugin (`PageError`,
+ * `ServerRuntime.plugins.pageErrors`), whole (at most 20 a plugin), followed only while followed.
+ */
+export const ControlPlugins = evolve(ControlPluginsV11, (e) => e.addState("pageErrors", listOf(PageError)));
+
+/**
+ * Whether an apply's record failed somewhere: it stopped, a host failed, or a plugin failed on one (a host that stopped
+ * during it, a session's worker ending, did not fail).
+ */
+export function recordFailed(record: ApplyRecord): boolean {
+	return (
+		record.stopped !== null ||
+		record.steps.some(({ hosts }) =>
+			hosts.some((host) => host.kind === "failed" || (host.kind === "reloaded" && host.failed.length > 0)),
+		)
+	);
+}
+
+/** Whether a source change's `outcome` leaves its source other than asked: refused, failed, or not on disk yet. */
+export function outcomeUnsettled(
+	outcome: SourceOutcome,
+): outcome is Extract<SourceOutcome, { kind: "refused" | "failed" | "pending" }> {
+	return outcome.kind === "refused" || outcome.kind === "failed" || outcome.kind === "pending";
+}
+
+/** The plugin tools' switches of version 1: the history's base (`PluginToolsKind`). */
+export const PLUGIN_SWITCHES_V1 = [
+	"apply",
+	"restart",
+	"config",
+	"list",
+	"switch",
+	"sources",
+	"check_updates",
+	"install",
+	"remove",
+	"update",
+	"retry",
+	"new",
+] as const;
+
+/** The plugin tools' switches, in the order Settings shows them: each the last part of its tool's name. */
+export const PLUGIN_SWITCHES = [
+	"apply",
+	"restart",
+	"config",
+	"errors",
+	"list",
+	"switch",
+	"sources",
+	"check_updates",
+	"install",
+	"remove",
+	"update",
+	"retry",
+	"new",
+] as const;
+
+/**
+ * The plugin tools (`pi.control.tools`), version 1: one switch per tool, seeded in Pi with every tool on; Use gives the
+ * agents those switched on (`toolSwitches`). Each call still needs Work on This device.
+ */
+export const PluginToolsKindV1 = controlPlugin.thing("tools", toolSwitches(PLUGIN_SWITCHES_V1, "Plugin tools"));
+
+/** One plugin tools switch and the switches off, of the current version. */
+const { Tool: PluginToolSwitch, Disabled: PluginToolsOff } = switchSchemas(PLUGIN_SWITCHES);
+
+/**
+ * The plugin tools, version 2: the switch `errors` (the errors pages hit, `pi__control__plugins__errors`). Things made
+ * at version 1 keep their switches (the value migrates as it is); version 1's holders read and are answered the
+ * switches they know alone (`plugin-tools.ts` maps them).
+ */
+export const PluginToolsKind = PluginToolsKindV1.evolve(
+	(e) =>
+		e
+			.state("disabled", PluginToolsOff)
+			.method("switchTool", obj({ tool: PluginToolSwitch, on: bool() }), PluginToolsOff),
+	{ input: obj({ disabled: PluginToolsOff }) },
 );

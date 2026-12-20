@@ -120,6 +120,38 @@ describe("search index", () => {
 		assert.deepEqual(db.matches({ ...PAGE, query: "zircon\0unseen" }), []);
 	});
 
+	it("keeps the whole snippet when the first match is late but the text fits", () => {
+		const start = db.bookmark(SESSION, MAIN)!;
+		const text = "When preparing for the next expedition, remember to pack the zircon compass and spare batteries.";
+		db.index({
+			session: SESSION,
+			conversation: MAIN,
+			generation: start.generation,
+			after: start.through,
+			through: MESSAGE.entry,
+			messages: [{ ...MESSAGE, text }],
+		});
+		assert.equal(db.matches(PAGE)[0]?.snippet, text);
+	});
+
+	it("keeps a match after a long token in the bounded session snippet", () => {
+		const start = db.bookmark(SESSION, MAIN)!;
+		db.index({
+			session: SESSION,
+			conversation: MAIN,
+			generation: start.generation,
+			after: start.through,
+			through: MESSAGE.entry,
+			messages: [{ ...MESSAGE, text: `${"W".repeat(500)} zircon compass ${"afterward ".repeat(50)}` }],
+		});
+		const hits = db.matches(PAGE);
+		assert.deepEqual(db.visibleMatches({ query: PAGE.query, sessions: [SESSION], limit: PAGE.limit }), hits);
+		const snippet = hits[0]!.snippet;
+		assert.ok(snippet.startsWith("…"));
+		assert.ok(snippet.includes("zircon compass"));
+		assert.ok(snippet.length <= 300);
+	});
+
 	it("tracks main, branch, and subagent scans independently and returns each exact target", () => {
 		const scans = [
 			{ conversation: SUBAGENT, entry: ids.entry(13), text: "The zircon compass needs calibration" },

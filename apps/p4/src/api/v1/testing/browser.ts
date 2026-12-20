@@ -8,7 +8,7 @@
 // case's timeout is the hang guard, and a case that times out names the wait it stopped in, with the page's address,
 // its console and a screenshot. A closed socket fails every call waiting.
 
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -18,7 +18,8 @@ import { WARNING_LINE } from "./warning-line.ts";
 
 /**
  * The Chromium binary the tests use, or `undefined`: Chromium, or a wrapper that exits only once its Chromium did (it
- * passes a SIGTERM on and waits), so a profile removed after its exit stays removed.
+ * passes a SIGTERM on and waits). A profile is removed once no process runs on it (`removeProfile`), which this machine
+ * sees of a Chromium it runs, not of one in a VM: there the wrapper's exit is what says it ended.
  */
 export const CHROMIUM = process.env.CHROMIUM_BIN;
 
@@ -104,6 +105,7 @@ export class Browser {
 	readonly #devtools: DevTools;
 	readonly #loaded = new Set<string>();
 	#loads = 0;
+	#touch = false;
 	/** The window's own bars around the page, measured at the start: `size` adds them to the viewport. */
 	#bars = { width: 0, height: 0 };
 	/** What the page logged, and its uncaught errors, in order. */
@@ -151,11 +153,10 @@ export class Browser {
 				browserContextId,
 				newWindow: true,
 			})) as { readonly targetId: string };
-			const devtools = await DevTools.open(
-				`ws://127.0.0.1:${chromium.port}/devtools/page/${targetId}`,
-				fileEnd.signal,
-			);
+			const page = `ws://127.0.0.1:${chromium.port}/devtools/page/${targetId}`;
+			const devtools = await DevTools.open(page, fileEnd.signal);
 			const browser = new Browser(chromium, browserContextId, devtools);
+			pageSockets.set(browser, page);
 			await browser.call("Page.enable");
 			await browser.call("Runtime.enable");
 			await browser.call("Page.setLifecycleEventsEnabled", { enabled: true });
@@ -196,7 +197,12 @@ export class Browser {
 			deviceScaleFactor: 1,
 			mobile: viewport.phone,
 		});
-		await this.call("Emulation.setTouchEmulationEnabled", { enabled: viewport.phone });
+		// Disabling touch restores the machine's pointer settings, not the mouse Chromium started with. Don't
+		// disable it on a desktop page. A test of hover after using a phone needs a new page, not just a resize.
+		if (viewport.phone !== this.#touch) {
+			await this.call("Emulation.setTouchEmulationEnabled", { enabled: viewport.phone });
+			this.#touch = viewport.phone;
+		}
 	}
 
 	/** Makes the page see the system's colour scheme as `scheme`. */
@@ -461,6 +467,22 @@ export class Browser {
 	}
 }
 
+/** Each browser's page target's DevTools address, for a second session on the same page (`pageSession`). */
+const pageSockets = new WeakMap<Browser, string>();
+
+/** A DevTools session of its own on a page: commands, its events, its close. */
+export type PageSession = Pick<DevTools, "call" | "onEvent" | "close">;
+
+/**
+ * A second DevTools session on `browser`'s page, beside the driver's (the hot-swap probe's: no `Runtime.enable` there,
+ * which keeps what the page logs). Internal to `/v1/testing`: closed by its opener; it ends with the file's tests.
+ */
+export async function pageSession(browser: Browser): Promise<PageSession> {
+	const page = pageSockets.get(browser);
+	if (page === undefined) throw new Error("pageSession: the browser has no page target");
+	return DevTools.open(page, fileEnd.signal);
+}
+
 /**
  * One DevTools socket: commands answered by their ids, events to one listener; a closed socket fails every call
  * waiting.
@@ -611,20 +633,23 @@ class Chromium {
 			CHROMIUM,
 			[
 				"--headless=new",
+				// Headless Linux can report no pointer even while dispatching mouse events. Start with a desktop
+				// mouse (Blink's hover and fine pointer bits); size(PHONE) overrides it with touch on that page.
+				"--blink-settings=primaryHoverType=2,availableHoverTypes=2,primaryPointerType=4,availablePointerTypes=4",
 				"--no-sandbox",
 				"--no-zygote",
 				"--disable-gpu",
 				"--disable-dev-shm-usage",
+				// With RenderDocument, DevTools loses the old page's pagehide warnings as leave() opens about:blank.
+				"--disable-features=RenderDocument",
 				"--hide-scrollbars",
-				// No OS keychain for the throwaway profile: on macOS it would prompt "Keychain Not Found".
+				// No OS keychain for the throwaway profile: on macOS it would prompt "Keychain Not Found", also for a test
+				// that points HOME elsewhere.
 				"--use-mock-keychain",
 				"--password-store=basic",
 				"--remote-debugging-address=127.0.0.1",
 				"--remote-debugging-port=0",
 				`--user-data-dir=${profile}`,
-				// No system keychain: a test that points HOME elsewhere would otherwise make macOS ask for a missing one.
-				"--use-mock-keychain",
-				"--password-store=basic",
 				"about:blank",
 			],
 			{ stdio: "ignore" },
@@ -656,7 +681,7 @@ class Chromium {
 		} catch (error) {
 			// A Chromium that never answered has nothing to finish: no grace before its signals.
 			await stop(child, 0);
-			await rm(profile, { recursive: true, force: true });
+			await removeProfile(profile);
 			throw error;
 		}
 	}
@@ -696,7 +721,7 @@ class Chromium {
 			if (this.devtools.open) this.devtools.call("Browser.close", {}).catch(() => {});
 			await stopped;
 			this.devtools.close();
-			await rm(this.#profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+			await removeProfile(this.#profile);
 			running.delete(this);
 		})();
 		return this.#closing;
@@ -763,6 +788,8 @@ type Message = {
 	readonly error?: { readonly message: string };
 	readonly method?: string;
 	readonly params?: {
+		/** A heap snapshot's chunk (`HeapProfiler.addHeapSnapshotChunk`, a `pageSession`'s). */
+		readonly chunk?: string;
 		readonly name?: string;
 		readonly type?: string;
 		readonly loaderId?: string;
@@ -773,6 +800,8 @@ type Message = {
 
 /** A console call's argument as DevTools sends it: a value, or an object's description and preview. */
 type ConsoleArg = {
+	/** The argument's object in the session that heard it (an enabled Runtime's), to read more of it. */
+	readonly objectId?: string;
 	readonly value?: unknown;
 	readonly description?: string;
 	readonly preview?: { readonly properties?: readonly { readonly name: string; readonly value?: string }[] };
@@ -816,6 +845,55 @@ async function poll<T>(read: () => T | Promise<T>, done: (value: T) => boolean, 
 		}
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
+}
+
+/**
+ * Removes a stopped Chromium's `profile` once no process runs on it. Chromium's own process ending is not enough:
+ * killed (a crash, a SIGKILL), it leaves its helpers (renderer, network, storage) running for a moment, and one of them
+ * writing into the profile then makes its folder again after the removal. They end by themselves once their browser is
+ * gone, so this waits for them, up to `CLOSE_GRACE`, and signals none: they are found by a pattern, and nothing found
+ * by a pattern is killed (process.md "Check"). One still running then is reported, and the profile removed all the
+ * same.
+ */
+async function removeProfile(profile: string): Promise<void> {
+	const until = Date.now() + CLOSE_GRACE;
+	for (let running = await helpersOf(profile); running.length > 0; running = await helpersOf(profile)) {
+		if (Date.now() >= until) {
+			console.error(`Browser: processes ${running.join(", ")} still run on ${profile}: it is removed all the same`);
+			break;
+		}
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	}
+	await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+}
+
+/**
+ * The pids of the processes running on `profile`: those whose command line has `--user-data-dir=<profile>` as a whole
+ * argument (`pgrep -f`, macOS and Linux; Chromium passes it to every helper). None on Windows, which has no pgrep, nor
+ * where Chromium runs in a VM (Docker Desktop: no process here names the profile); a container on Linux shows its
+ * processes here, and they are waited for as any. A pgrep that fails (missing, refused) is reported, and answers none:
+ * the profile is removed without waiting.
+ */
+function helpersOf(profile: string): Promise<number[]> {
+	if (process.platform === "win32") return Promise.resolve([]);
+	// The profile's path as a pattern, its own characters none read as an operator, ending the argument: never another
+	// profile whose path starts with it.
+	const pattern = `--user-data-dir=${profile.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}( |$)`;
+	return new Promise((resolve) => {
+		execFile("pgrep", ["-f", "--", pattern], (error, stdout) => {
+			// pgrep exits 1 when nothing matches: none running. Any other failure says nothing of them.
+			if (error !== null && error.code !== 1)
+				console.error(
+					`Browser: pgrep failed (${error.message}): ${profile} is removed without waiting for its processes`,
+				);
+			resolve(
+				stdout
+					.split("\n")
+					.filter((line) => line !== "")
+					.map(Number),
+			);
+		});
+	});
 }
 
 /** The grace a closing Chromium gets to exit by itself after `Browser.close`, and a SIGTERMed one before SIGKILL. */

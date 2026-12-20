@@ -5,9 +5,13 @@
 // snapshot instead of what it missed, so a flood costs a slow page one screen, never a buffer without bound. A snapshot
 // never counts against the window: a screen with colored scrollback can be larger than it, and counting it would mark
 // the viewer behind at once, every catch-up sending it again.
+// A viewer with Read alone watches: its keys are dropped (they would reach the program), its acknowledgements kept
+// (they pace its own output), and it never drives the terminal's size (`running.ts`). Sizes and colours are no socket
+// messages: they are `Terminals` calls, which check Use.
 
 import { checkValue } from "@earendil-works/p4/v1";
 import type { WebSocketHandle } from "@earendil-works/p4/v1/server";
+import type { TerminalAccess } from "./own.ts";
 import type { RunningTerminal, ViewerSink } from "./running.ts";
 import {
 	CLOSE_ENDED,
@@ -26,6 +30,7 @@ const MAX_BACKLOG = 8 * 1024 * 1024;
 export class Viewer implements ViewerSink {
 	readonly #socket: WebSocketHandle;
 	readonly #terminal: RunningTerminal;
+	readonly #access: TerminalAccess;
 	#sent = 0;
 	#acked = 0;
 	/** `#sent` right after the latest snapshot. */
@@ -33,9 +38,10 @@ export class Viewer implements ViewerSink {
 	#behind = false;
 	#ping: ReturnType<typeof setInterval> | undefined;
 
-	constructor(socket: WebSocketHandle, terminal: RunningTerminal) {
+	constructor(socket: WebSocketHandle, terminal: RunningTerminal, access: TerminalAccess) {
 		this.#socket = socket;
 		this.#terminal = terminal;
+		this.#access = access;
 	}
 
 	/**
@@ -53,6 +59,10 @@ export class Viewer implements ViewerSink {
 		}
 		this.#terminal.addViewer(this);
 		this.#ping = setInterval(() => this.#send({ type: "ping" }), PING_MS);
+	}
+
+	get uses(): boolean {
+		return this.#access === "use";
 	}
 
 	/** Detaches from the terminal: no more output. Once. */
@@ -82,6 +92,10 @@ export class Viewer implements ViewerSink {
 		this.#send({ type: "size", cols, rows });
 	}
 
+	driving(drive: number | undefined): void {
+		this.#send({ type: "driving", drive: drive ?? null });
+	}
+
 	end(exitCode: number | null): void {
 		// Output skipped while behind would be lost for good: the final screen whole first.
 		if (this.#behind) this.resync();
@@ -107,7 +121,7 @@ export class Viewer implements ViewerSink {
 
 	#receive(data: Uint8Array, binary: boolean): void {
 		if (binary) {
-			this.#terminal.write(data);
+			if (this.#access === "use") this.#terminal.input(this, data);
 			return;
 		}
 		let message: unknown;
@@ -117,23 +131,9 @@ export class Viewer implements ViewerSink {
 			return;
 		}
 		// The page's text, checked against its schema: a viewer's message.
-		if (checkValue(ViewerMessage, message) === undefined) this.#handle(message as ViewerMessage);
-	}
-
-	#handle(message: ViewerMessage): void {
-		switch (message.type) {
-			case "ack":
-				this.#acked = Math.min(this.#sent, this.#acked + message.bytes);
-				if (this.#behind && this.#lag() <= OUTPUT_WINDOW / 4) this.resync();
-				return;
-			case "resize":
-				this.#terminal.resize(message.cols, message.rows);
-				return;
-			case "theme":
-				// The palette, its scheme included, is made from the page's two colours (`terminalPalette`).
-				this.#terminal.theme({ foreground: message.foreground, background: message.background });
-				return;
-		}
+		if (checkValue(ViewerMessage, message) !== undefined) return;
+		this.#acked = Math.min(this.#sent, this.#acked + (message as ViewerMessage).bytes);
+		if (this.#behind && this.#lag() <= OUTPUT_WINDOW / 4) this.resync();
 	}
 
 	#send(message: ServerMessage): void {

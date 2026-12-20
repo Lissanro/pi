@@ -35,7 +35,6 @@ import { groupedModels, type ListedModel, listedProviders, type ModelGroup, rank
 import { modelOffer, type OfferedModel, offeredModel } from "./model-offer.ts";
 import styles from "./model-picker.module.css";
 import { useReturnFocus } from "./return-focus.ts";
-import { searchWords } from "./search.ts";
 import { providersWeb } from "./web-plugin.ts";
 
 /** A thinking level (the harness's). */
@@ -80,7 +79,7 @@ export function ModelPickerView({
 				</span>
 				{value !== null && levelsShown(chosen) ? (
 					<span className={`${partClass("thinking", variant)} ${styles.text}`} data-providers-picker="read">
-						{value.thinking}
+						<LevelText level={value.thinking} />
 					</span>
 				) : null}
 			</Group>
@@ -295,6 +294,24 @@ function markOf(variant: ModelPickerVariant, icon: ReactNode): ReactNode {
 		case "ghost":
 			return null;
 	}
+}
+
+/** The levels a narrow toolbar shortens (`LevelText`); the others are short already. */
+const SHORT_LEVELS: Partial<Record<ThinkingLevel, string>> = { minimal: "min", medium: "med" };
+
+/**
+ * A chosen thinking level's text: its name, and in a narrow toolbar (a phone's composer, `model-picker.module.css`) its
+ * short form where it has one. The lists and the trigger's name keep the full names.
+ */
+function LevelText({ level }: { readonly level: ThinkingLevel }) {
+	const short = SHORT_LEVELS[level];
+	if (short === undefined) return level;
+	return (
+		<>
+			<span className={styles.levelFull}>{level}</span>
+			<span className={styles.levelShort}>{short}</span>
+		</>
+	);
 }
 
 /** Whether a choice has a thinking level to show: its model reasons, or is not offered (nothing says it doesn't). */
@@ -524,9 +541,9 @@ function useModelList(
 	const current = value?.provider;
 	const groups = useMemo(() => groupedModels(listed, recent, current), [listed, recent, current]);
 	const all = useMemo(() => groups.flatMap((group) => group.models), [groups]);
-	const typed = useMemo(() => searchWords(query), [query]);
-	const searching = typed.length > 0;
-	const found = useMemo(() => (searching ? rankedModels(groups, typed) : all), [searching, groups, typed, all]);
+	const ranked = useMemo(() => rankedModels(groups, query), [groups, query]);
+	const searching = ranked !== undefined;
+	const found = ranked ?? all;
 	const selected = useMemo(
 		() =>
 			value === null
@@ -574,7 +591,10 @@ function nameOf(item: ListedModel): string {
 	return item.info.name;
 }
 
-/** The search, and the models: grouped before anything is typed, ranked with their provider's name while searching. */
+/**
+ * The search, and the models: grouped by provider before anything is typed, ranked while searching; each row names its
+ * provider either way, since the list opens scrolled to the chosen row, its group's label out of sight.
+ */
 function ModelList({
 	groups,
 	found,
@@ -614,7 +634,7 @@ function ModelList({
 			<SearchableDropdown.Empty>{t("noneFound")}</SearchableDropdown.Empty>
 			<SearchableDropdown.List>
 				{searching
-					? found.map((each) => <ModelRow key={each.key} model={each} provider={each.providerLabel} />)
+					? found.map((each) => <ModelRow key={each.key} model={each} />)
 					: groups.map((group) => (
 							<SearchableDropdown.Group data-providers-group={group.provider} key={group.provider}>
 								<SearchableDropdown.GroupLabel>{group.providerLabel}</SearchableDropdown.GroupLabel>
@@ -629,20 +649,14 @@ function ModelList({
 }
 
 /**
- * A model's row: its name, its provider's name after it where given (a search's results), the check. Memoized: its
- * model is the same object for as long as the rows are, so a keystroke renders only the rows that came or went.
+ * A model's row: its name, its provider's name after it, the check. Memoized: its model is the same object for as long
+ * as the rows are, so a keystroke renders only the rows that came or went.
  */
-const ModelRow = memo(function ModelRow({
-	model,
-	provider,
-}: {
-	readonly model: ListedModel;
-	readonly provider?: string;
-}) {
+const ModelRow = memo(function ModelRow({ model }: { readonly model: ListedModel }) {
 	return (
 		<SearchableDropdown.Item data-providers-model={model.info.model} value={model}>
 			{model.info.name}
-			{provider === undefined ? null : <span className={styles.provider}>{provider}</span>}
+			<span className={styles.provider}>{model.providerLabel}</span>
 			<SearchableDropdown.ItemIndicator data-providers-check="" />
 		</SearchableDropdown.Item>
 	);
@@ -686,7 +700,7 @@ function PickLevel({
 				ref={focus.trigger}
 				variant={variant}
 			>
-				<Dropdown.Value />
+				<Dropdown.Value>{(level: ThinkingLevel) => <LevelText level={level} />}</Dropdown.Value>
 			</LevelTrigger>
 			<Dropdown.Portal>
 				<Dropdown.Positioner>

@@ -3,7 +3,8 @@
 // write), live edits through the watcher, a reconciliation that finds what watching can't (a `chmod`), the base's
 // report of `pi.json`, its reporters that only a running server reports (offline each answered empty and what it covers
 // said unchecked; a running reader's check waits for them), and declarations: the incumbent keeps a name, a newcomer's
-// attach is refused, a winner change is a fresh publication.
+// attach is refused, a winner change is a fresh publication, and a declaration the registry moved past is collected
+// while the reader lives.
 
 import assert from "node:assert/strict";
 import { chmod, chown, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from "node:fs/promises";
@@ -17,6 +18,8 @@ import {
 	BACKGROUND_CONTEXT as context,
 	type FollowObserver,
 	map,
+	type NativeObserver,
+	type RegistryValue,
 	unknown,
 } from "@earendil-works/p4/v1";
 import { within } from "@earendil-works/p4/v1/testing";
@@ -35,7 +38,9 @@ import {
 	type PiConfig,
 	PiConfigFile,
 	PLUGIN_POLICY_REPORTER,
+	PLUGIN_STATE_REPORTER,
 	POLICY_REPORTER,
+	POLICY_VALUES_REPORTER,
 	SOURCES_REPORTER,
 } from "../../src/config/pi-config.ts";
 import { type AdminPlaces, type ConfigPlaces, piOwners } from "../../src/config/places.ts";
@@ -43,6 +48,38 @@ import type { Publisher } from "../../src/config/publisher.ts";
 import { type ConfigIo, NODE_IO } from "../../src/config/walk.ts";
 import { WatchPlan } from "../../src/config/watch-plan.ts";
 import { recording } from "../observer.ts";
+import { collected } from "../until.ts";
+
+/**
+ * A stand-in for `ConfigFiles`' registry value as the reader follows it (`value`, `observe`), moved by `move`. Like
+ * Chord's, its observation carries the value it starts at, and its detach keeps nothing of it.
+ */
+function followed(start: ConfigCandidates): {
+	readonly value: RegistryValue<ConfigCandidates>;
+	move(next: ConfigCandidates): void;
+} {
+	let observer: NativeObserver<ConfigCandidates> | undefined;
+	const value = {
+		value: start,
+		observe: (each: NativeObserver<ConfigCandidates>) => {
+			observer = each;
+			return {
+				value: value.value,
+				detach: () => {
+					observer = undefined;
+				},
+			};
+		},
+	};
+	return {
+		// The reader reads `value` and calls `observe` only: a stand-in for the rest of a registry value.
+		value: value as unknown as RegistryValue<ConfigCandidates>,
+		move: (next) => {
+			value.value = next;
+			observer?.advance({ kind: "value", value: next }, context);
+		},
+	};
+}
 
 // Windows has no uid: the module still loads there.
 const ME = { kind: "posix", owners: [process.getuid?.() ?? -1, 0], groups: [process.getgid?.() ?? -1, 0] } as const;
@@ -96,9 +133,15 @@ describe("the start's read of pi.json", () => {
 				["/port", "applied", "the port"],
 			],
 		);
-		// A reader alone: the reports a running server gives (the plugin sources', the things store's, the device policy's
-		// plugins section's) are pending.
-		assert.deepEqual(report?.pending, [SOURCES_REPORTER, POLICY_REPORTER, PLUGIN_POLICY_REPORTER]);
+		// A reader alone: the reports a running server gives (the plugin sources', the things store's two, the Pi's plugins
+		// on and off, the device policy's plugins section's) are pending.
+		assert.deepEqual(report?.pending, [
+			SOURCES_REPORTER,
+			POLICY_REPORTER,
+			POLICY_VALUES_REPORTER,
+			PLUGIN_STATE_REPORTER,
+			PLUGIN_POLICY_REPORTER,
+		]);
 	});
 
 	it("refuses a device policy that doesn't parse, with its path and place, after a settle", async (t) => {
@@ -139,6 +182,8 @@ describe("the start's read of pi.json", () => {
 		await assert.rejects(openConfig(at, context), /the Radius pin isn't supported yet: remove `radius` from/);
 		await writeFile(join(admin, "pi.json"), '{ "port": 1 }');
 		await assert.rejects(openConfig(at, context), /\/port: unknown key: the port is per Pi/);
+		await writeFile(join(admin, "pi.json"), '{ "plugins": { "off": ["pi.ssh"] } }');
+		await assert.rejects(openConfig(at, context), /\/plugins\/off: unknown key: use deny \(never loads\)/);
 	});
 
 	it("refuses a matcher that isn't a plain http(s) address, and makes a folder canonical", async (t) => {
@@ -357,7 +402,7 @@ describe("the reporters only a running server reports", () => {
 		);
 		assert.equal(
 			report?.unchecked,
-			"not checked offline: pi.json's /kinds/acme.k/allow (pi.things.policy), /plugins/sources (pi.plugin-sources): start the Pi",
+			"not checked offline: pi.json's /kinds/acme.k (pi.things.policy-values), /kinds/acme.k/allow (pi.things.policy), /plugins/sources (pi.plugin-sources), /plugins/off (pi.plugin-state): start the Pi",
 		);
 	});
 
@@ -375,11 +420,16 @@ describe("the reporters only a running server reports", () => {
 		const { generation } = reader.piConfig;
 		reader.report("pi.json", { generation, reporter: SOURCES_REPORTER, entries: [] });
 		reader.report("pi.json", { generation, reporter: PLUGIN_POLICY_REPORTER, entries: [] });
+		reader.report("pi.json", { generation, reporter: PLUGIN_STATE_REPORTER, entries: [] });
 		// The things store never reports here: the check ends at its deadline (the case's, short), that reporter pending.
 		const short = await reader.check(withAbortSignal(AbortSignal.timeout(500), context));
 		assert.equal(short.checked, false, "not checked while the things store is silent");
-		assert.deepEqual(short.files.find(({ name }) => name === "pi.json")?.pending, [POLICY_REPORTER]);
+		assert.deepEqual(short.files.find(({ name }) => name === "pi.json")?.pending, [
+			POLICY_REPORTER,
+			POLICY_VALUES_REPORTER,
+		]);
 		reader.report("pi.json", { generation, reporter: POLICY_REPORTER, entries: [] });
+		reader.report("pi.json", { generation, reporter: POLICY_VALUES_REPORTER, entries: [] });
 		const full = await reader.check(within("the check with every reporter heard", context));
 		assert.equal(full.checked, true, "checked once the server's reporters reported");
 		assert.deepEqual(full.files.find(({ name }) => name === "pi.json")?.pending, []);
@@ -599,6 +649,18 @@ describe("declarations", () => {
 		await assert.rejects(reader.boot(context));
 		await new Promise<void>((resolve) => setImmediate(resolve));
 		assert.deepEqual(escaped, []);
+	});
+
+	it("keep no declaration the registry moved past: a reloaded plugin's old one is collected while the reader lives", async (t) => {
+		const { places: at } = await places(t);
+		const { reader } = await opened(t, at);
+		const registry = followed(candidates([declared("acme.json"), "acme"]));
+		reader.declarations(registry.value, context);
+		const first = new WeakRef(registry.value.value.get("acme.json")![0]!.token);
+		// The plugin applied anew: a declaration of its own takes the name, the first retired.
+		registry.move(candidates([declared("acme.json"), "acme"]));
+		await new Promise<void>((resolve) => queueMicrotask(resolve));
+		assert.ok(await collected([first]), "the retired declaration collected");
 	});
 
 	it("refuse pi.json to a plugin: the base holds it", async (t) => {

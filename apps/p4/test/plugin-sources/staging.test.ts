@@ -229,7 +229,7 @@ describe("stage: npm", () => {
 		assert.equal(staged(await stage("npm:@acme/polls@^1.2", undefined, pi, BACKGROUND_CONTEXT)).artifact.kind, "npm");
 		assert.match(
 			refusal(await stage("npm:@acme/polls@2.x", undefined, pi, BACKGROUND_CONTEXT)),
-			/needs p4 \^2\.0\.0/,
+			/needs Pi Roam \^2\.0\.0/,
 		);
 	});
 
@@ -269,7 +269,7 @@ describe("stage: npm", () => {
 					version: "1.2.0",
 					peerDependencies: { "@earendil-works/p4": "^2" },
 				}),
-				/needs p4 \^2/,
+				/needs Pi Roam \^2/,
 			],
 			[
 				"a peer range that can't be read",
@@ -281,7 +281,7 @@ describe("stage: npm", () => {
 				/can't be read/,
 			],
 			["an .npmrc at its install top", { ...pluginFiles(), ".npmrc": "registry=http://x" }, /\.npmrc/],
-			["a reserved name", pluginFiles("pi.polls"), /reserved for Pi's own plugins/],
+			["a reserved name", pluginFiles("pi.polls"), /reserved for Pi Roam's shipped plugins/],
 			[
 				"a maker naming another plugin",
 				{ ...pluginFiles(), "plugin.ts": 'export const p = plugin("acme.other");' },
@@ -326,8 +326,8 @@ describe("stage: npm", () => {
 	});
 
 	it("refuses a package that unpacks past the bound before extracting it", async () => {
-		// Also pins Chord's text for the refusal (`fetchFailure` tells it apart from a failure by it): a changed text makes
-		// this a failure, not a refusal. 257 MiB of zeros, gzipped as a stream (a quarter MiB on disk): the bound is the archive's bytes decompressed.
+		// Chord's `FetchRefused` tells the refusal apart from a failed command. 257 MiB of zeros, gzipped as a stream (a
+		// quarter MiB on disk): the bound is the archive's bytes decompressed.
 		const dir = await temp();
 		const chunk = Buffer.alloc(1024 * 1024);
 		await pipeline(

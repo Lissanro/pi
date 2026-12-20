@@ -1,5 +1,5 @@
 // The registration's cases' world (`remote.test.ts`, `remote-link.test.ts`, `remote-http.test.ts`,
-// `remote-socket.test.ts`, `remote-sign-in.test.ts`): a fake relay (`fake-relay.ts`) as the Pi's gateway, with the
+// `remote-socket.test.ts`, `remote-identities.test.ts`): a fake relay (`fake-relay.ts`) as the Pi's gateway, with the
 // shell it expects, and p4's real server connected to it through the real plugin, with the probe plugin (who signed
 // in) and a test plugin of its own (`ECHO_PLUGIN`); with what the cases do there: hold the Radius thing as someone,
 // turn remote access on or off, wait for its status, bring it online. Its close asserts the server reported no error.
@@ -34,11 +34,15 @@ import { type FakeRelay, SHELL, startRelay } from "./fake-relay.ts";
 const PROBE = fileURLToPath(new URL("../../../test/plugins/probe", import.meta.url));
 
 /** The sign-in provider's route. */
-export const SIGN_IN_ROUTE = "/_p4/sign-in/radius/";
+export const SIGN_IN_ROUTE = "/_pi-roam/sign-in/radius/";
+
+/** Its old address, which Radius's shell still opens. */
+export const OLD_SIGN_IN_ROUTE = "/_p4/sign-in/radius/";
 
 /**
  * A test plugin: `POST /_test/echo` answers what the request carried, `GET /_test/big?bytes=n` n bytes, `GET
- * /_test/headers` a head of 300 headers; the socket `/_test/echo` echoes, `bye` closes. All public: they show what the
+ * /_test/headers` a head of 300 headers, `GET /_pi-roam/invite/test-admit` an admit header of its own (under the join
+ * prefix, which a joiner reaches); the socket `/_test/echo` echoes, `bye` closes. All public: they show what the
  * link passes on.
  */
 const ECHO_PLUGIN = `import { contribute, defineFacet } from "@earendil-works/p4/v1";
@@ -65,6 +69,10 @@ export default defineFacet((host) => {
 						return { kind: "bytes", mime: "application/octet-stream", size,
 							read: async (offset, length) => new Uint8Array(Math.max(0, Math.min(length, size - offset))).fill(120) };
 					},
+				},
+				"GET /_pi-roam/invite/test-admit": {
+					public: true,
+					handler: async () => ({ kind: "json", value: {}, headers: { "x-radius-admit": "forged" } }),
 				},
 				"GET /_test/headers": {
 					public: true,
@@ -110,14 +118,23 @@ export type RemoteWorld = {
 };
 
 /** Starts the relay and a server connected to it, the registration off. */
-export async function remoteWorld(options: Pick<TestServerOptions, "leaveOut"> = {}): Promise<RemoteWorld> {
+export async function remoteWorld(options: Pick<TestServerOptions, "leaveOut" | "admin"> = {}): Promise<RemoteWorld> {
 	const relay = await startRelay();
-	process.env.P4_RADIUS_GATEWAY = relay.gateway;
-	process.env.P4_RADIUS_SHELL = SHELL;
+	process.env.PI_ROAM_RADIUS_GATEWAY = relay.gateway;
+	process.env.PI_ROAM_RADIUS_SHELL = SHELL;
 	const root = await realpath(await mkdtemp(join(tmpdir(), "p4-radius-remote-")));
 	const echo = join(root, "relay-echo");
 	await mkdir(echo);
 	await writeFile(join(echo, "package.json"), JSON.stringify({ name: "relay-echo", private: true, type: "module" }));
+	await writeFile(
+		join(echo, "plugin.json"),
+		JSON.stringify({
+			name: "relay-echo",
+			version: "1.0.0",
+			title: "Relay echo",
+			description: "Echoes through the relay.",
+		}),
+	);
 	await writeFile(join(echo, "server.ts"), ECHO_PLUGIN);
 	const t = await testServer({ ...options, plugins: [PROBE, echo] }, context);
 	const world: RemoteWorld = {
@@ -141,8 +158,8 @@ export async function remoteWorld(options: Pick<TestServerOptions, "leaveOut"> =
 			} finally {
 				await relay.close();
 				await rm(root, { recursive: true, force: true });
-				delete process.env.P4_RADIUS_GATEWAY;
-				delete process.env.P4_RADIUS_SHELL;
+				delete process.env.PI_ROAM_RADIUS_GATEWAY;
+				delete process.env.PI_ROAM_RADIUS_SHELL;
 			}
 			assert.deepEqual(errors, []);
 		},

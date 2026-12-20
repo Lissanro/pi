@@ -11,6 +11,7 @@ import { allow, constant, BACKGROUND_CONTEXT as context, type PluginsPolicy } fr
 import {
 	ControlPlugins,
 	FailingOrder,
+	PageErrorOrder,
 	type PluginDetails,
 	PluginEntryOrder,
 	type PluginsStatus,
@@ -46,11 +47,13 @@ function served(status: PluginsStatus, supervised: boolean, policy: PluginsPolic
 	const plugins = standInRows("plugins", PluginEntryOrder, []);
 	const problems = standInRows("problems", ProblemOrder, []);
 	const failing = standInRows("failing", FailingOrder, []);
+	const pageErrors = standInRows("page-errors", PageErrorOrder, []);
 	return {
 		serve: (host, calls) => {
 			plugins.serve(host);
 			problems.serve(host);
 			failing.serve(host);
+			pageErrors.serve(host);
 			host.serve(
 				ControlPlugins,
 				(params, _principal, _admitted, self) => ({
@@ -58,6 +61,7 @@ function served(status: PluginsStatus, supervised: boolean, policy: PluginsPolic
 					plugins: plugins.list(self, "plugins").value,
 					problems: problems.list(self, "problems").value,
 					failing: failing.list(self, "failing").value,
+					pageErrors: pageErrors.list(self, "page-errors").value,
 					marks: constant({ dirty: [], install: [], set: true, base: [] }),
 					lastApply: constant(null),
 					supervised: constant(supervised),
@@ -70,7 +74,10 @@ function served(status: PluginsStatus, supervised: boolean, policy: PluginsPolic
 						calls.record({ contract: ControlPlugins.name, params, method: "restart", args });
 						return {};
 					},
-					switch: async () => ({ kind: "delivered", switched: [], sources: [], record: null }),
+					switch: async () => ({ kind: "delivered", switched: [], sources: [], record: null, states: [] }),
+					toApply: constant(0),
+					recheck: async () => ({ kind: "applied", seq: 1 }),
+					changes: async () => [],
 					more: async () => null,
 					details: async () => NO_DETAILS,
 					file: async () => ({ kind: "none" }) as const,

@@ -44,7 +44,8 @@ export const messages = terminalsPlugin.messages({
 		/** The question before killing a terminal whose shell runs a job. */
 		killTitle: (number: number) => `Kill terminal ${number}?`,
 		killText: (program: string) => `${program} is running in this terminal. Killing the terminal ends it.`,
-		killUnknown: "A program is running in this terminal. Killing the terminal ends it.",
+		/** Kill where the machine can't tell whether a program runs in front of the shell (Windows). */
+		killUnknown: "A program might be running in this terminal. Killing the terminal ends it.",
 		killAct: "Kill",
 		/** A kill the machine didn't carry out: the program may still run. */
 		killRefused: "The machine didn't end the program; it may still run. Try again.",
@@ -52,8 +53,14 @@ export const messages = terminalsPlugin.messages({
 		exited: (code: number) => `Exited with code ${code}`,
 		exitedUnknown: "Exited",
 		startAgain: "Start again here",
+		/** The footer's Fit: the terminal takes this view's size (another page sized it, or this one's box changed). */
+		fit: "Fit to window",
+		fitTitle: "Size the terminal to this window",
 		/** The footer's state of a live terminal. */
 		running: "Running",
+		/** The footer of a terminal the person may watch but not use (Read alone on its machine), and why. */
+		watching: "Watching only",
+		watchingWhy: "Only people who can edit this session type in its terminals.",
 		/** A machine's terminals in its Settings. */
 		noKept: "No terminal of this Pi runs on this machine.",
 		keptInSessions: "Terminals in sessions",
@@ -90,14 +97,15 @@ export const messages = terminalsPlugin.messages({
 		pasteKey: (key: string) => `The clipboard can't be read. Press ${key} in the terminal to paste.`,
 		/** The agents' tool cards' verb, before the call's line (`send 1: C-c`). */
 		cardTerminal: "Terminal",
+		itemOpened: "Opened",
 		/** A turn's terminal tool calls, counted. */
 		cardTerminals: (count: number) => (count === 1 ? "Used a terminal" : `Used terminals ${count} times`),
 		/** A tool card's link to the terminal its call used, by its window number. */
-		cardOpenTerminal: (window: number) => `Open terminal ${window}`,
+		cardTerminalTitle: (window: number) => `Terminal ${window}`,
+		cardOpen: (title: string) => `Open ${title}`,
 		/** The server's refusals. */
 		restarting: "Terminals are restarting. Try again in a moment.",
 		noKeptTerminals: "This machine can't keep terminals: it needs a newer pi-env daemon.",
-		noWindowsTerminals: "Terminals aren't available on Windows yet.",
 		/** A folder to open at that its machine can't place. */
 		folderMissing: (path: string) => `There is no folder ${path} on this machine.`,
 		notAFolder: (path: string) => `${path} is a file, not a folder.`,
@@ -112,5 +120,20 @@ export const messages = terminalsPlugin.messages({
 		badPattern: "The pattern is no regular expression.",
 		noWindow: (name: string) => `There is no terminal ${name} in this session.`,
 		interrupted: "A restart cut this call off: what it did is unknown.",
+		// Its tools kind's title in Settings (`switchesPage`).
+		toolsTitle: "Terminal tools",
+		// Its tools kind's Settings (`switchesPage`): the note, what hiding it means, a row per switch.
+		toolsNote:
+			"Agents open terminals in the session, type into them and read what runs there: dev servers, REPLs, interactive programs. You watch the same terminals in the Terminals pane.",
+		toolsHidden: "Disabled here: agents here and below get no terminal tools.",
+		toolOpen: "Open terminals",
+		toolOpenLine: "Can run a command as it opens.",
+		toolSend: "Type into terminals",
+		toolSendLine: "Can run any command.",
+		toolRead: "Read new output",
+		toolCapture: "Read the screen",
+		toolList: "List terminals",
+		toolClose: "Close terminals",
+		toolCloseLine: "Ends what runs in them, also a person's.",
 	},
 });

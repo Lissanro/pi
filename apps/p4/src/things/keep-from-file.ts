@@ -1,9 +1,10 @@
 // Keeping things in step with a config file (target §4, "Kept things"): `keepThingsFrom`, the loop a plugin (the
 // keeper) runs over its file's state to keep one kept thing per entry. One serialized routine on a JSON wake (the file's
-// generation, its kinds' registration, a restore under way, the keeper's own dependencies): a pass reads the keeper's
-// rows, prepares every entry (`spec.entries`: its checks, its placement) and decides one verdict per key and row before
-// it writes anything, then makes, updates and removes, each write fenced by the generation it decided from; one report
-// per pass (`file.report`), one record per key.
+// generation, its kinds' registrations (a kind replaced by a hot reload too), a restore under way, a change of device
+// policy's part for its kinds, the keeper's own dependencies): a pass reads the keeper's rows, prepares every entry
+// (`spec.entries`: its checks, its placement) and decides one verdict per key and row before it writes anything, then
+// makes (with the value it prepared), updates and removes, each write fenced by the generation it decided from; one
+// report per pass (`file.report`), one record per key.
 //
 // A wake different from the one a running pass read cancels it (its waits end: the maker's lookup, a placement, a keyed
 // make's claim or its wait for a retirement, the store's line) and the routine's next call runs on the newest values;
@@ -25,6 +26,7 @@ import {
 	type FollowAttach,
 	type JsonValue,
 	type KindName,
+	type MessageData,
 	type NativeWatchable,
 	type P4Principal,
 	type PluginName,
@@ -42,13 +44,15 @@ import {
 	type ConfigState,
 	configFile,
 } from "../config/config-file.ts";
-import { ThingKinds, Things } from "./contract.server.ts";
+import { KindHooks, ThingKinds, Things } from "./contract.server.ts";
 import { type KeptRemoval, pluginOfName, type Source } from "./contract.ts";
 import { isStaleConfig } from "./kept.ts";
 import type { KeptDeclaration } from "./kept-declaration.ts";
 import { derivedId } from "./keyed-make.ts";
 import type { IdOf, ThingKind } from "./kind.ts";
 import { refusalKey } from "./messages.ts";
+import { policySlice, sameSlice } from "./policy.ts";
+import { policySnapshot } from "./policy-serve.ts";
 import { readAll } from "./read-all.ts";
 import { isRestoreRefusal } from "./restores.ts";
 import { sameValue } from "./world-rows.ts";
@@ -162,12 +166,18 @@ const LAYERS: readonly StateLayer[] = CONFIG_LAYERS.filter((layer): layer is Sta
 	Object.hasOwn(STATE_LAYERS, layer),
 );
 
-/** What a pass reads at its start: the file's generation, its kinds registered, a restore, the dependencies. */
+/** What a pass reads at its start: the file's generation, its kinds' registrations, a restore, the dependencies. */
 type Wake = {
 	readonly generation: ConfigGeneration;
-	// Mutable arrays: a derive's value is JSON.
-	readonly registered: boolean[];
+	/**
+	 * How many times one of the keeper's kinds was registered, replaced or unregistered: a kind loaded again (also hot,
+	 * while a make of it ran) makes the entries it refused or kept waiting.
+	 */
+	readonly registrations: number;
 	readonly restoring: boolean;
+	/** How many times device policy's part for the keeper's kinds changed: a relaxed policy makes a refused entry. */
+	readonly policy: number;
+	// A mutable array: a derive's value is JSON.
 	readonly dependencies: JsonValue[];
 };
 
@@ -183,13 +193,11 @@ type PreparedEntry = {
 /** The entries in force (JSON): published by a pass, each taken out once its entry no longer wins. */
 type PreparedSet = { readonly entries: readonly PreparedEntry[] };
 
-/** What a thing's last successful keep applied: its key, the layer, raw entry and prepared value (JSON). */
-type AppliedEntry = {
-	readonly key: string;
-	readonly layer: ConfigLayer;
-	readonly raw: JsonValue;
-	readonly prepared: JsonValue;
-};
+/**
+ * What a thing's last successful keep applied, recorded for the prepared entry in force: its key (JSON). A record lives
+ * only as long as that very entry object stays in force (`carriedApplied`), so it never needs the entry's values.
+ */
+type AppliedEntry = { readonly key: string };
 
 /** The successful keeps by thing (JSON). */
 type Applied = Readonly<Record<ThingId, AppliedEntry>>;
@@ -238,13 +246,34 @@ export function keepThingsFrom<T, A>(
 	const state = self.follow(attach);
 	const things = self.get(Things, {});
 	const kinds = self.registry(ThingKinds);
-	const registered = self.derive([kinds], ([table]) => spec.kinds.map((kind) => table.has(kind)));
+	// A registration is its hooks' contribution, made anew by every facet that registers the kind (`one.ts`): a hot
+	// reload replaces it with the kind still registered.
+	const hooks = self.registry(KindHooks);
+	const registrations = changeCount(
+		self,
+		hooks,
+		(table) => spec.kinds.map((kind) => table.get(kind)?.value),
+		(a, b) => a === b,
+	);
+	const policy = changeCount(
+		self,
+		policySnapshot(self),
+		(now) =>
+			now === undefined
+				? undefined
+				: spec.kinds.map((kind) => {
+						const facts = kinds.value.get(kind)?.value.policy;
+						return facts === undefined ? undefined : policySlice(now, facts);
+					}),
+		sameSlice,
+	);
 	const wake = self.derive(
-		[state, registered, things.restoring, ...spec.dependencies],
-		([s, r, restoring, ...dependencies]): Wake => ({
+		[state, registrations, things.restoring, policy, ...spec.dependencies],
+		([s, registered, restoring, changes, ...dependencies]): Wake => ({
 			generation: s.generation,
-			registered: r,
+			registrations: registered,
 			restoring,
+			policy: changes,
 			dependencies,
 		}),
 	);
@@ -266,30 +295,40 @@ export function keepThingsFrom<T, A>(
 		// A preparation a newer state overtook is never published: that state's pass prepares again.
 		if (cancelled(context) || !config.current(s.generation)) return;
 		const next = preparedOf(s.generation, spec.keeper, file.name, decided, prepared.value);
-		const pruned = prunedApplied(applied.value, next);
-		if (pruned !== applied.value) applied.set(pruned);
+		const carried = carriedApplied(applied.value, next, prepared.value, decided.verdicts);
+		if (carried !== applied.value) applied.set(carried);
 		if (next !== prepared.value) prepared.set(next);
 		const reports: ConfigEntryReport[] = [...decided.reports];
-		const applies: [ThingId, AppliedEntry][] = [];
+		// Each keep's outcome: what it applied, or `null` (failed or waiting: not applied now).
+		const outcomes = new Map<ThingId, AppliedEntry | null>();
+		// The outcomes so far, also when a newer state ends the pass early: a keep that failed loses its record.
+		const record = () => {
+			const after = withOutcomes(applied.value, outcomes);
+			if (after !== applied.value) applied.set(after);
+		};
 		const { verdicts } = decided;
 		for (let at = 0; at < verdicts.length; at++) {
 			const verdict = verdicts[at]!;
 			try {
 				const done = await act(verdict, by, pi, s.generation, context);
 				if (done.report !== undefined) reports.push(done.report);
-				if (done.applied !== undefined) applies.push(done.applied);
+				if (verdict.kind === "keep") outcomes.set(verdict.thing, done.applied ?? null);
 			} catch (error) {
 				// Superseded: the newer pass reports. A newer generation: its pass reports.
-				if (cancelled(context) || isStaleConfig(error)) return;
+				if (cancelled(context) || isStaleConfig(error)) {
+					record();
+					return;
+				}
 				if (isRestoreRefusal(error)) {
 					// The rest waits for the restore's end (its end is a wake).
 					for (const rest of verdicts.slice(at)) reports.push(withStatus(rest.record, "held", RESTORE_HOLDS));
 					break;
 				}
 				reports.push(withStatus(verdict.record, "not-applied", failure(error, context)));
+				if (verdict.kind === "keep") outcomes.set(verdict.thing, null);
 			}
 		}
-		if (applies.length > 0) applied.set(withApplied(applied.value, applies));
+		record();
 		config.report({ generation: s.generation, reporter: spec.reporter, entries: reports });
 	};
 
@@ -355,7 +394,7 @@ export function keepThingsFrom<T, A>(
 		pi: WorkspaceId,
 		generation: ConfigGeneration,
 		context: Context,
-	): Promise<{ readonly report?: ConfigEntryReport; readonly applied?: [ThingId, AppliedEntry] }> => {
+	): Promise<{ readonly report?: ConfigEntryReport; readonly applied?: AppliedEntry }> => {
 		switch (verdict.kind) {
 			case "keep": {
 				const { entry } = verdict;
@@ -371,19 +410,26 @@ export function keepThingsFrom<T, A>(
 						workspace: pi,
 						name: entry.name,
 						input: entry.input,
+						// What the keeper prepared (placed) is what the make commits: the kind prepares nothing again.
+						prepared: entry.prepared,
 						by,
 						key: entry.key,
 						kept: { keeper: spec.keeper, layer: entry.layer, file: file.name, generation },
 					},
 					context,
 				);
-				const done: [ThingId, AppliedEntry] = [
-					verdict.thing,
-					{ key: entry.key, layer: entry.layer, raw: verdict.raw, prepared: entry.prepared },
-				];
-				// The key's things of another kind (its entry's kind changed), once the new one stands.
+				const done: AppliedEntry = { key: entry.key };
+				// The key's things of another kind (its entry's kind changed), once the new one stands. A failed removal
+				// of one is the key's record's (not applied), never the new thing's: it is what its declaration is
+				// about, so it stays applied (and settled).
 				const failed = await removeAll(verdict.others, generation, context);
-				const kept = verdict.note === undefined ? "kept" : `kept; ${verdict.note}`;
+				const kept = [
+					"kept",
+					...(verdict.note === undefined ? [] : [verdict.note]),
+					...(verdict.heldOthers === undefined
+						? []
+						: [`its thing of another kind kept as it was (${layerName(verdict.heldOthers)} can't be read)`]),
+				].join("; ");
 				return failed === undefined
 					? { report: withStatus(verdict.record, "applied", kept), applied: done }
 					: {
@@ -451,6 +497,8 @@ type Verdict =
 			readonly thing: ThingId;
 			readonly live: boolean;
 			readonly others: readonly ThingId[];
+			/** The unreadable layer holding the key's things of another kind (`undefined`: none held). */
+			readonly heldOthers: StateLayer | undefined;
 			readonly record: KeyRecord;
 	  }
 	/** Off in its file: the things of its key removed. */
@@ -550,7 +598,8 @@ function decideKey<T, A>(
 			case "entry": {
 				const thing = derivedId(pi, entry.entry.thingKind, key);
 				// Its things of another kind (the entry's kind changed) go only once nothing is uncertain.
-				const others = unreadable === undefined ? ofKey.filter((other) => other !== thing) : [];
+				const othersOfKey = ofKey.filter((other) => other !== thing);
+				const others = unreadable === undefined ? othersOfKey : [];
 				const verdict: Verdict = {
 					kind: "keep",
 					entry: entry.entry,
@@ -559,6 +608,7 @@ function decideKey<T, A>(
 					thing,
 					live: ofKey.includes(thing),
 					others,
+					heldOthers: unreadable !== undefined && othersOfKey.length > 0 ? unreadable : undefined,
 					record,
 				};
 				return { kind: "verdict", verdict };
@@ -621,23 +671,32 @@ function stillWinning<T, A>(s: ConfigState<T, A>, r: RawLayers, entry: PreparedE
 	return false;
 }
 
-/** The things whose prepared entry is in force and whose applied keep is that very preparation. */
-function settledIds(p: PreparedSet, a: Applied): ThingId[] {
-	return p.entries
-		.filter((entry) => {
-			const done = a[entry.thing];
-			return done !== undefined && applies(done, entry);
-		})
-		.map((entry) => entry.thing);
+/**
+ * A counter raised each time one of `source`'s parts (`partsOf`: one per kept kind, `undefined` while there is nothing
+ * to compare yet) changes (`same`), against the last parts followed, so a change folded with others is never lost; the
+ * first parts are the baseline (the first pass reads them anyway). A change of another kind's part raises nothing.
+ */
+function changeCount<V, P>(
+	self: Self<P4Principal>,
+	source: NativeWatchable<V>,
+	partsOf: (value: V) => readonly P[] | undefined,
+	same: (a: P, b: P) => boolean,
+): NativeWatchable<number> {
+	const count = self.writable(0);
+	let followed: readonly P[] | undefined;
+	self.on(source, ({ value }) => {
+		const parts = partsOf(value);
+		if (parts === undefined) return;
+		const before = followed;
+		followed = parts;
+		if (before !== undefined && parts.some((part, at) => !same(before[at]!, part))) count.set(count.value + 1);
+	});
+	return count;
 }
 
-/** Whether `done` applied `entry`: its layer, raw entry and prepared value. */
-function applies(done: AppliedEntry, entry: PreparedEntry): boolean {
-	return (
-		done.layer === entry.layer &&
-		sameValue(done.raw, entry.raw) &&
-		sameValue(done.prepared, entry.declaration.prepared)
-	);
+/** The things whose prepared entry is in force and applied: a record is only ever that very entry's. */
+function settledIds(p: PreparedSet, a: Applied): ThingId[] {
+	return p.entries.filter((entry) => a[entry.thing] !== undefined).map((entry) => entry.thing);
 }
 
 /**
@@ -695,34 +754,56 @@ function samePreparation(earlier: PreparedEntry, entry: KeptEntry, raw: JsonValu
 }
 
 /**
- * `applied` without the records no current entry names, or whose entry differs from the one prepared now (`next`):
- * the same object when nothing goes.
+ * The successful keeps a pass carries into its writes (published with its preparation): a record stays only for an
+ * entry that was in force and stays so unchanged (its prepared object reused: the same kind, key, layer, raw entry and
+ * prepared value) and whose thing still stands (`live`); every other record goes (a changed or withdrawn entry, a thing
+ * removed meanwhile), so only this pass's success settles it again. The same object when nothing goes.
  */
-function prunedApplied(applied: Applied, next: PreparedSet): Applied {
+function carriedApplied(
+	applied: Applied,
+	next: PreparedSet,
+	previous: PreparedSet,
+	verdicts: readonly Verdict[],
+): Applied {
+	const inForce = new Set(previous.entries);
 	const now = new Map(next.entries.map((entry) => [entry.thing, entry]));
+	const live = new Set(
+		verdicts.flatMap((verdict) => (verdict.kind === "keep" && verdict.live ? [verdict.thing] : [])),
+	);
 	const kept: [ThingId, AppliedEntry][] = [];
 	let dropped = false;
-	// The record's keys are the things' ids it was built from (`withApplied`).
+	// The record's keys are the things' ids it was built from (`withOutcomes`).
 	for (const [thing, done] of Object.entries(applied) as [ThingId, AppliedEntry][]) {
 		const entry = now.get(thing);
-		if (entry !== undefined && applies(done, entry)) kept.push([thing, done]);
+		if (entry !== undefined && inForce.has(entry) && live.has(thing)) kept.push([thing, done]);
 		else dropped = true;
 	}
 	return dropped ? Object.fromEntries(kept) : applied;
 }
 
-/** `applied` with `applies` added. */
-function withApplied(applied: Applied, applies: readonly [ThingId, AppliedEntry][]): Applied {
-	return { ...applied, ...Object.fromEntries(applies) };
+/**
+ * `applied` after a pass's keeps (`outcomes`): each success recorded, each failed or waiting keep's record gone; the
+ * same object when nothing changes (no new settlement to compute). A record still there is this pass's entry's (carried
+ * only for an entry reused unchanged), so a success over it changes nothing.
+ */
+function withOutcomes(applied: Applied, outcomes: ReadonlyMap<ThingId, AppliedEntry | null>): Applied {
+	let next: Record<ThingId, AppliedEntry> | undefined;
+	for (const [thing, done] of outcomes) {
+		if ((done === null) === (applied[thing] === undefined)) continue;
+		next ??= { ...applied };
+		if (done === null) delete next[thing];
+		else next[thing] = done;
+	}
+	return next ?? applied;
 }
 
 /** Whether two wakes are the same, field by field. */
 function sameWake(a: Wake, b: Wake): boolean {
 	return (
 		a.generation === b.generation &&
+		a.registrations === b.registrations &&
 		a.restoring === b.restoring &&
-		a.registered.length === b.registered.length &&
-		a.registered.every((value, index) => value === b.registered[index]) &&
+		a.policy === b.policy &&
 		a.dependencies.length === b.dependencies.length &&
 		a.dependencies.every((value, index) => sameValue(value, b.dependencies[index]))
 	);
@@ -754,7 +835,21 @@ function heldAll<T, A>(s: ConfigState<T, A>, raw: RawLayers, pointer: (key: stri
 /** Why a write was refused, value-free (`refused (<its message key>)`); `undefined` for a failure that isn't a refusal. */
 function reasonOf(error: unknown): string | undefined {
 	const key = refusalKey(error);
-	return typeof key === "string" ? `refused (${key})` : undefined;
+	if (typeof key !== "string") return undefined;
+	const by = policyLayerOf(error);
+	return by === undefined ? `refused (${key})` : `refused (${key}) by device policy in ${layerName(by)}`;
+}
+
+/**
+ * The config layer device policy's refusal names as its source (its message's parameter, `policyRefusal`): one of the
+ * fixed layer names, never a value; `undefined` for any other refusal.
+ */
+function policyLayerOf(error: unknown): ConfigLayer | undefined {
+	// Any thrown value: a policy refusal carries its message as its details.
+	const message = (error as { readonly details?: { readonly message?: MessageData } } | undefined)?.details?.message;
+	if (message === undefined || !message.key.startsWith("policy")) return undefined;
+	const by = message.params[0];
+	return CONFIG_LAYERS.find((layer) => layer === by);
 }
 
 /** Whether `context` was cancelled (read through a call: a check before an await doesn't hold after it). */

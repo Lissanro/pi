@@ -9,6 +9,7 @@ import { BACKGROUND_CONTEXT as context, type KindInfo, type KindName, type Table
 import { ids } from "@earendil-works/p4/v1/testing";
 import { FormRecorder, type KindFormRow, recordedTicksOf } from "../../src/things/kind-forms.ts";
 import { lookupOf } from "../../src/things/lookup.ts";
+import { NO_LOCKS } from "../../src/things/policy-locks.ts";
 import { ticksAt } from "../../src/things/rung-table.ts";
 import type { PartyReach, Reach } from "../../src/things/rungs.ts";
 import type { RecordedTicks } from "../../src/things/tables.ts";
@@ -27,12 +28,12 @@ const at = (rung: PartyReach["rung"]): Reach => ({ people: { rung, roles: [] }, 
 const BOARD_TICKS: RecordedTicks = {
 	version: 1,
 	ticks: [
-		{ name: "bash", for: "agents", atLeast: at("participant"), gives: [] },
-		{ name: "draw", for: "all", atLeast: at("editor"), gives: [] },
-		{ name: "look", for: "people", atLeast: at("viewer"), gives: [] },
-		{ name: "moderate", for: "all", atLeast: at("admin"), gives: [] },
-		{ name: "read", for: "all", atLeast: at("viewer"), gives: [] },
-		{ name: "write", for: "all", atLeast: at("participant"), gives: ["read"] },
+		{ name: "bash", for: "agents", atLeast: at("participant"), here: false, gives: [] },
+		{ name: "draw", for: "all", atLeast: at("editor"), here: false, gives: [] },
+		{ name: "look", for: "people", atLeast: at("viewer"), here: false, gives: [] },
+		{ name: "moderate", for: "all", atLeast: at("admin"), here: false, gives: [] },
+		{ name: "read", for: "all", atLeast: at("viewer"), here: false, gives: [] },
+		{ name: "write", for: "all", atLeast: at("participant"), here: false, gives: ["read"] },
 	],
 	override: false,
 };
@@ -65,8 +66,8 @@ describe("a kind's ticks recorded at registration", () => {
 		assert.deepEqual(p.caches.forms.get({ kind: Board.name })?.ticks, BOARD_TICKS);
 		// A tick giving a tick names it; whether the kind overrides kept.
 		assert.deepEqual(p.caches.forms.get({ kind: Chained.name })?.ticks?.ticks, [
-			{ name: "moderate", for: "all", atLeast: at("admin"), gives: ["publish"] },
-			{ name: "publish", for: "all", atLeast: at("editor"), gives: [] },
+			{ name: "moderate", for: "all", atLeast: at("admin"), here: false, gives: ["publish"] },
+			{ name: "publish", for: "all", atLeast: at("editor"), here: false, gives: [] },
 		]);
 		assert.equal(p.caches.forms.get({ kind: Defaults.name })?.ticks?.override, true);
 		// No summary form followed: version 0.
@@ -85,16 +86,16 @@ describe("a kind no plugin registers, read from its recorded ticks", () => {
 	const KEPT: RecordedTicks = {
 		version: 3,
 		ticks: [
-			{ name: "use", for: "all", atLeast: at("viewer"), gives: [] },
-			{ name: "run", for: "agents", atLeast: at("participant"), gives: [] },
-			{ name: "moderate", for: "people", atLeast: at("admin"), gives: ["publish"] },
-			{ name: "publish", for: "all", atLeast: at("editor"), gives: ["use"] },
+			{ name: "use", for: "all", atLeast: at("viewer"), here: false, gives: [] },
+			{ name: "run", for: "agents", atLeast: at("participant"), here: false, gives: [] },
+			{ name: "moderate", for: "people", atLeast: at("admin"), here: false, gives: ["publish"] },
+			{ name: "publish", for: "all", atLeast: at("editor"), here: false, gives: ["use"] },
 		],
 		override: true,
 	};
 
 	it("answers its rung table as last registered, its stacking, at version 0 implementing nothing", () => {
-		const kinds = lookupOf(new Map(), new Map())((kind) => (kind === GONE ? KEPT : undefined));
+		const kinds = lookupOf(new Map(), new Map(), NO_LOCKS)((kind) => (kind === GONE ? KEPT : undefined));
 		const table = kinds.tableOf(ids.kind(GONE));
 		assert.deepEqual([...ticksAt(table, "viewer", "people")].sort(), ["use"]);
 		assert.deepEqual([...ticksAt(table, "participant", "agents")].sort(), ["run", "use"]);
@@ -108,14 +109,14 @@ describe("a kind no plugin registers, read from its recorded ticks", () => {
 	});
 
 	it("counts a kind never recorded for nobody: no tick at any rung, no stacking", () => {
-		const kinds = lookupOf(new Map(), new Map())(() => undefined);
+		const kinds = lookupOf(new Map(), new Map(), NO_LOCKS)(() => undefined);
 		assert.deepEqual([...ticksAt(kinds.tableOf(ids.kind(GONE)), "admin", "people")], []);
 		assert.equal(kinds.overrides(ids.kind(GONE)), false);
 	});
 
 	it("reads a record once (the same table every time) and lets the table go with the record", async () => {
 		let record: RecordedTicks | undefined = { ...KEPT, ticks: [...KEPT.ticks] };
-		const kinds = lookupOf(new Map(), new Map())((kind) => (kind === GONE ? record : undefined));
+		const kinds = lookupOf(new Map(), new Map(), NO_LOCKS)((kind) => (kind === GONE ? record : undefined));
 		const table = new WeakRef(kinds.tableOf(ids.kind(GONE)));
 		assert.equal(kinds.tableOf(ids.kind(GONE)), table.deref());
 		record = undefined;

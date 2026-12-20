@@ -23,8 +23,8 @@ import { type Caches, readsOf } from "./caches.ts";
 import type { RegisteredKind } from "./contract.server.ts";
 import { type Caller, type Party, partyKey } from "./contract.ts";
 import type { OwnerHistories } from "./interface.ts";
-import { type KindsOver, kindsLookupOf } from "./lookup.ts";
-import { catalogOf, type MakeCatalog } from "./makes.ts";
+import { kindsLookupOf } from "./lookup.ts";
+import { catalogOf } from "./makes.ts";
 import { messages } from "./messages.ts";
 import { offers } from "./picker.ts";
 import type { PolicyNow } from "./policy.ts";
@@ -88,15 +88,6 @@ export type CheckSources = {
 export class Checks {
 	readonly #c: Caches;
 	readonly #s: CheckSources;
-	/** The kinds and the Make catalog a check reads, built again when a registry's value changed. */
-	#kinds:
-		| {
-				readonly inputs: readonly unknown[];
-				readonly kinds: KindsOver;
-				readonly policy: PolicyNow;
-				readonly catalog: MakeCatalog;
-		  }
-		| undefined;
 
 	constructor(c: Caches, sources: CheckSources) {
 		this.#c = c;
@@ -115,38 +106,54 @@ export class Checks {
 	/** The access rules over the caches through a step check's `read` (memos for that one check). */
 	#rulesOf(read: CheckRead): AccessRules {
 		const reads = readsOf(this.#c, read);
-		const now = this.#kindsNow();
+		const registered = this.#s.kinds();
+		const policy = this.#s.policy();
+		const catalog = catalogs(registered)(this.#s.workspaceKinds())(policy);
 		// An uninstalled kind's ticks as the step sees them recorded.
-		const kinds = now.kinds((kind) => reads.forms.get({ kind })?.ticks);
+		const kinds = kindsLookups(registered)(this.#s.interfaces())(policy)((kind) => reads.forms.get({ kind })?.ticks);
 		return new AccessRules({
 			reads,
 			kinds: () => kinds,
-			policy: () => now.policy,
-			catalog: () => now.catalog,
+			policy: () => policy,
+			catalog: () => catalog,
 			accessOf: stepAccess(reads, kinds),
 			memo: stepRoles(),
 			context: this.#s.context(),
 		});
 	}
-
-	/**
-	 * The registries' kinds, the installed policy and the catalog now (a step check's: their current values), built
-	 * again when one of them changed (the policy by the snapshot's identity).
-	 */
-	#kindsNow() {
-		const inputs = [this.#s.kinds(), this.#s.workspaceKinds(), this.#s.interfaces(), this.#s.policy()] as const;
-		const known = this.#kinds;
-		if (known === undefined || inputs.some((value, i) => value !== known.inputs[i])) {
-			this.#kinds = {
-				inputs,
-				kinds: kindsLookupOf(inputs[0], inputs[2]),
-				policy: inputs[3],
-				catalog: catalogOf(inputs[0], inputs[1], inputs[3]),
-			};
-		}
-		return this.#kinds!;
-	}
 }
+
+/**
+ * `build` once per key, its answer kept by the key itself (a weak map): gone with the key, so nothing is kept past it.
+ * Nested, one level per registry value or snapshot a value is built from, it keeps nothing past any of them (a
+ * plugin's apply leaves its retired kind collectable while the store lives, a policy installed anew its old catalog),
+ * and nothing is built again per check; each level a call of one argument, so a check allocates nothing to look up.
+ */
+function weakCache<K extends object, T>(build: (key: K) => T): (key: K) => T {
+	const built = new WeakMap<K, T>();
+	return (key) => {
+		let value = built.get(key);
+		if (value === undefined) {
+			value = build(key);
+			built.set(key, value);
+		}
+		return value;
+	};
+}
+
+/** The kinds a check reads, by the kinds' and the interfaces' registry values and the policy (see `weakCache`). */
+const kindsLookups = weakCache((kinds: ReadonlyMap<KindName, TableItem<RegisteredKind>>) =>
+	weakCache((interfaces: OwnerHistories) =>
+		weakCache((policy: PolicyNow) => kindsLookupOf(kinds, interfaces, policy)),
+	),
+);
+
+/** The Make catalog a check reads, by the kinds' and the workspace kinds' registry values and the policy (see `weakCache`). */
+const catalogs = weakCache((kinds: ReadonlyMap<KindName, TableItem<RegisteredKind>>) =>
+	weakCache((workspaceKinds: ReadonlyMap<KindName, TableItem<WorkspaceKindInfo>>) =>
+		weakCache((policy: PolicyNow) => catalogOf(kinds, workspaceKinds, policy)),
+	),
+);
 
 /** The picker's check, at the write's turn: the picker offers `caller` the party there; refused with `notOffered`. */
 export function offerCheck({
@@ -168,9 +175,10 @@ export function offerCheck({
 }
 
 /**
- * Moving's check (target §8, `moveThing`), at the write's turn: Move in `workspace` and in `from`, the caller let in on
- * `thing` at `from`, and, when `from` is above `workspace` (on its path, keyed: O(depth)), the thing available in
- * `workspace` (not hidden on its way down). Refused with `mayNotMove`.
+ * Moving's check (target §8, `moveThing`), at the write's turn: Move in `workspace` and in `from`, Share's check on
+ * `thing` at `from` (a move changes who gets it, so only who may share it moves it: an Editor's Admin of a place they
+ * made never takes in what they hold less on), and, when `from` is above `workspace` (on its path, keyed: O(depth)),
+ * the thing available in `workspace` (not hidden on its way down). Refused with `mayNotMove`.
  */
 export function moveCheck(
 	{ workspace, from, thing }: { readonly workspace: WorkspaceId; readonly from: WorkspaceId; readonly thing: ThingId },
@@ -179,7 +187,7 @@ export function moveCheck(
 	return {
 		allowed: (asks) => {
 			if (!holds(asks, workspace, "move", caller) || !holds(asks, from, "move", caller)) return false;
-			if (asks.answer(from, thing, caller) === undefined) return false;
+			if (!sharesThing(asks, from, thing, caller)) return false;
 			const line = asks.reads.workspaces.get({ workspace });
 			const above = asks.reads.workspaces.get({ workspace: from });
 			if (line === undefined) return false;
@@ -229,8 +237,8 @@ export function letInCheck(workspace: WorkspaceId, thing: ThingOrWorkspaceId, ca
 }
 
 /**
- * `caller` holds `Workspace` tick `tick` in `workspace` (Move, Rename, Hide, Share: their rung there reaches it), at
- * the write's turn; refused with `notGiven`.
+ * `caller` holds `Workspace` tick `tick` in `workspace` (Request, Move, Rename, Hide, Share) at the write's turn;
+ * refused with `notGiven`.
  */
 export function tickCheck(workspace: WorkspaceId, tick: string, caller: Caller): Permission {
 	return {
@@ -249,12 +257,8 @@ export function shareCheck(
 	caller: Caller,
 ): Permission {
 	return {
-		allowed: (asks) => {
-			if (!holds(asks, workspace, "share", caller)) return false;
-			if (thing === undefined) return true;
-			const given = asks.available(workspace, thing);
-			return given !== undefined && asks.roleOn(asks.who(caller), workspace, thing, given).role === admin;
-		},
+		allowed: (asks) =>
+			thing === undefined ? holds(asks, workspace, "share", caller) : sharesThing(asks, workspace, thing, caller),
 		refusal: () =>
 			forbidden(`things: no Share in ${workspace}${thing === undefined ? "" : ` on ${thing}`}`, {
 				message: messages.message("notGiven"),
@@ -263,17 +267,35 @@ export function shareCheck(
 }
 
 /**
- * Move in `parent` and in `to` for `caller`, at the write's turn (moving a workspace right below `parent`, target §8).
+ * Move in `parent` and in `to` and Share in `workspace` for `caller`, at the write's turn (moving `workspace` right below
+ * `parent`, target §8): a move changes who gets the workspace, so only who may share it moves it (an Editor's Admin of
+ * a place they made never takes in a workspace they hold less in, a Private one they don't see included).
  */
 export function moveWorkspaceCheck(
-	{ parent, to }: { readonly parent: WorkspaceId; readonly to: WorkspaceId },
+	{
+		parent,
+		workspace,
+		to,
+	}: { readonly parent: WorkspaceId; readonly workspace: WorkspaceId; readonly to: WorkspaceId },
 	caller: Caller,
 ): Permission {
 	return {
-		allowed: (asks) => holds(asks, parent, "move", caller) && holds(asks, to, "move", caller),
+		allowed: (asks) =>
+			holds(asks, parent, "move", caller) &&
+			holds(asks, to, "move", caller) &&
+			holds(asks, workspace, "share", caller),
 		refusal: () =>
-			forbidden(`things: no Move in ${parent} and in ${to}`, { message: messages.message("mayNotMoveWorkspace") }),
+			forbidden(`things: no Move in ${parent} and in ${to}, or no Share in ${workspace}`, {
+				message: messages.message("mayNotMoveWorkspace"),
+			}),
 	};
+}
+
+/** Whether `caller` may share `thing` in `workspace` now: Share there, and Admin on it as seen from there. */
+function sharesThing(asks: Asks, workspace: WorkspaceId, thing: ThingId, caller: Caller): boolean {
+	if (!holds(asks, workspace, "share", caller)) return false;
+	const given = asks.available(workspace, thing);
+	return given !== undefined && asks.roleOn(asks.who(caller), workspace, thing, given).role === admin;
 }
 
 /** Whether `caller` holds `Workspace` tick `tick` in `workspace` now. */

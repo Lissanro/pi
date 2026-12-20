@@ -34,7 +34,7 @@ export const DOC_ID_MAX = MANIFEST_BOUNDS.name + 1 + 255;
 export const SECTION_ARG_MAX = 1000;
 
 /**
- * A doc as listed: its id, title (its first `# ` heading, else its id), summary (the paragraph after the title, at most
+ * A doc as listed: its id, title (the `# ` heading on its first non-blank line, else its id), summary (the paragraph after the title, at most
  * `SUMMARY_CHARS`), size in tokens (bytes / 3.5), whether it may be read whole (else by section only), and its file
  * on the server's machine (only for agents with Work on This device); or why it can't be read.
  */
@@ -71,15 +71,35 @@ export const PluginDocs = obj({
 /** A plugin as the docs list it (see `PluginDocs`). */
 export type PluginDocs = Static<typeof PluginDocs>;
 
-/** The docs: Pi Roam's own (`pi:<topic>`), in their reading order; then every chosen plugin's, by name. */
-export const DocsList = obj({ base: arr(DocRow), plugins: arr(PluginDocs) });
+/**
+ * Where Pi Roam's code is on the server's machine (`PI_ROAM_CODE`, `/v1/server`), each a folder's full path: p4's
+ * package folder, the built-in plugins and the API (`src/api`, `src/web`) as source, the type declarations of Chord,
+ * Durable and pi-ai, and Chord's docs.
+ */
+export const CodeRoot = obj({
+	root: str(),
+	plugins: str(),
+	api: str(),
+	web: str(),
+	chord: str(),
+	chordDocs: str(),
+	durable: str(),
+	ai: str(),
+});
+
+/**
+ * The docs: Pi Roam's own (`pi:<topic>`), in their reading order; then every chosen plugin's, by name; and where Pi
+ * Roam's code is (`root`, only for agents with Work on This device).
+ */
+export const DocsList = obj({ base: arr(DocRow), plugins: arr(PluginDocs), root: opt(CodeRoot) });
 
 /** The docs listing (see `DocsList`). */
 export type DocsList = Static<typeof DocsList>;
 
 /**
  * One doc's text or one section's (`section`: the key answered); `chars` the requested span's size; with `part`, the
- * n-th of `parts` lossless pieces (`part` 0: the whole span, asked without a part); its file only with Work.
+ * n-th of `parts` lossless pieces of the decoded text (a UTF-8 byte order mark is no text; `part` 0: the whole span,
+ * asked without a part); its file only with Work.
  */
 export const DocText = obj({
 	kind: lit("text"),

@@ -44,7 +44,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a topic the plugin doesn't list is refused",
 		file: `${C}/plugins-object.ts`,
-		find: 'if (file.kind === "topic" && !(await pluginTopicNames(location)).includes(file.topic))',
+		find: 'if (file.kind === "topic" && !(await pluginTopicNames(location, ctx)).includes(file.topic))',
 		replace: "if (false)",
 		tests: [`${C}/test/plugins-object.test.ts`],
 		fails: "a topic outside the listing: invalid",
@@ -73,8 +73,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the chip: a plugin changed and needing install counts once",
 		file: `plugins/control/plugin-states.ts`,
-		find: "const changed = new Set([...marks.dirty, ...marks.install]).size;",
-		replace: "const changed = marks.dirty.length + marks.install.length;",
+		find: 'for (const plugin of marks.install) folder(plugin, "install");',
+		replace:
+			'for (const plugin of marks.install) changes.set("install:" + plugin, { kind: "plugin", plugin, name: null, why: ["install"] });',
 		tests: [`plugins/control/test/plugin-states.test.ts`],
 	},
 	{
@@ -94,6 +95,22 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${C}/test/plugins-object.test.ts`],
 	},
 	{
+		rule: "ERNDL-1893: the agents' object binds on the base before the restart check (in a copy)",
+		file: `${C}/agent-plugins.ts`,
+		find: "started: constant(STARTED),",
+		replace: "started: constant(STARTED + runtime.value.failedStarts.length),",
+		tests: [`${C}/test/older-base.test.ts`],
+		fails: "the agents' object binds",
+	},
+	{
+		rule: "ERNDL-1893: a restart on the base before the restart check is refused, saying to restart with pi-roam restart (in a browser)",
+		file: `${C}/restart.ts`,
+		find: "if (ServerRuntime.version < CHECKED_BASE) {",
+		replace: "if (false) {",
+		tests: [`${C}/test/agent-e2e.test.ts`],
+		fails: "the restart refused, saying why",
+	},
+	{
 		rule: "a restart restarts a supervised server",
 		file: `${C}/restart.ts`,
 		find: "setImmediate(() => runtime.restart());",
@@ -103,7 +120,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the chip's status is the server's rule over the live marks and failures",
 		file: `${C}/plugins-object.ts`,
-		find: "pluginsStatus(given, failed, device, updates),",
+		find: "pluginsStatus(failed, given, device, changes, updates),",
 		replace: '({ kind: "none" as const }),',
 		tests: [`${C}/test/plugins-object.test.ts`],
 	},
@@ -163,6 +180,38 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: 'export const CALL_PREFIX = "call ";',
 		tests: ["plugins/providers/test/testing.test.ts"],
 		fails: "a plain text stays a text",
+	},
+	{
+		rule: "ERNDL-1666: a plugin of an owed repository is pending",
+		file: "plugins/control/plugin-states.ts",
+		find: 'if (owed === "on" || published) return ON_PENDING;',
+		replace: 'if (owed === "on") return ON_PENDING;',
+		tests: ["test/plugin-changes.test.ts"],
+		fails: "the owed repository's plugin pending",
+	},
+	{
+		rule: "ERNDL-1666: a switch's answer says each switched plugin's state after it",
+		file: "plugins/control/plugin-list.ts",
+		find: "return holder === undefined ? [] : [{ plugin, state: holder.state.kind }];",
+		replace: "return [];",
+		tests: ["plugins/control/test/switches.test.ts"],
+		fails: "each switched plugin's state after",
+	},
+	{
+		rule: "ERNDL-1666: a switch's answer keeps a switched plugin whose folder is refused now, with that state",
+		file: "plugins/control/plugin-list.ts",
+		find: "return judged.find(({ row }) => row.plugin === winner.plugin && row.root === winner.root);",
+		replace: 'return judged.find(({ row }) => row.verdict.kind === "chosen" && row.manifest?.name === name);',
+		tests: ["plugins/control/test/switches.test.ts"],
+		fails: "the switched plugin kept, refused",
+	},
+	{
+		rule: "ERNDL-1666: Apply's count is what an apply would take over every row",
+		file: "plugins/control/plugins-object.ts",
+		find: "toApplyOf(rows.plugins, given, debts),",
+		replace: "0,",
+		tests: ["plugins/control/test/switches.test.ts"],
+		fails: "one change to apply",
 	},
 ];
 

@@ -6,13 +6,14 @@
 import { githubTags, repairOpenEnd } from "@earendil-works/elanor-markdown/core";
 import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/p4/v1";
 import { INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
+import { ChatEntry } from "@earendil-works/p4/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { CODEMODE_TOOL } from "./cards.ts";
-import { answerOf, contentOf, entryTime, textOf } from "./content.ts";
+import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
-import type { LiveSlices } from "./live-store.ts";
+import { type LiveSlices, showsQueuedInput } from "./live-store.ts";
 import type { RowCache } from "./row-cache.ts";
 
 /**
@@ -59,9 +60,9 @@ export function thoughtId(at: number): string {
 
 /** Where calls' results for the reader show, by their cards (`resultPlacement`, `cards.ts`). */
 export type ResultPlacement = {
-	/** Where `call`'s result shows (its card's `hasResult`): after its turn's answer, in place, or nowhere. */
-	readonly of: (call: CallRef) => "after" | "inline" | false;
-	/** Settled script `call`'s calls whose results show after its turn's answer, in order, as their cards get them. */
+	/** Whether `call`'s result shows, in place (its card's `hasResult`). */
+	readonly of: (call: CallRef) => boolean;
+	/** Settled script `call`'s calls whose results show at its place, in order, as their cards get them. */
 	readonly nested: (call: CallRef) => readonly NestedCall[];
 };
 
@@ -123,16 +124,8 @@ export type Row =
 			readonly open: boolean;
 			readonly answeredAt: EpochMs | undefined;
 	  }
-	/**
-	 * What calls made for the reader, their cards' results one below the other: after the answer (a settled script's
-	 * calls' too, at its place), or one call's in place.
-	 */
-	| {
-			readonly kind: "results";
-			readonly key: string;
-			readonly results: readonly ResultRef[];
-			readonly placed: "after" | "inline";
-	  }
+	/** What calls made for the reader, in place: one call's result, or a settled script's calls', one below the other. */
+	| { readonly kind: "results"; readonly key: string; readonly results: readonly ResultRef[] }
 	/** A settled script's call of a `standalone` tool (`toolCall`, its call id), right after the script's activity. */
 	| { readonly kind: "nested"; readonly key: string; readonly call: CallRef; readonly toolCall: string }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
@@ -142,8 +135,8 @@ export type Row =
 			readonly key: string;
 			readonly entry: EntryRecord;
 			readonly marks: MarkerKind;
-			/** A handoff's note, from the reset entry's message. */
-			readonly handoffText?: string;
+			/** The committed text this marker can open. Checked once, not every time the row scrolls into view. */
+			readonly view?: "summary" | "note" | undefined;
 	  }
 	/** An answer that failed: its error, as a notice. */
 	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
@@ -171,7 +164,10 @@ export type TailRow =
 	/** The answer being written; `alone`: it stands where the run's line waited, that line's key. */
 	| { readonly kind: "streaming"; readonly key: string; readonly alone: string | undefined }
 	| { readonly kind: "queued"; readonly key: string; readonly item: number }
-	| { readonly kind: "compacting"; readonly key: string }
+	/** The reader's message handed into the conversation, on its way (`handed-sends.tsx`): its send's id. */
+	| { readonly kind: "handed"; readonly key: string; readonly id: string }
+	/** A compaction running: its Durable task, which its Cancel names. */
+	| { readonly kind: "compacting"; readonly key: string; readonly task: number }
 	| { readonly kind: "run-failed"; readonly key: string }
 	/** A running script's call of a `standalone` tool (`toolCall`), its script's call `parent`. */
 	| { readonly kind: "live-nested"; readonly key: string; readonly parent: string; readonly toolCall: string };
@@ -190,8 +186,13 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
-/** Committed messages keep their scroll anchor even when their streaming/render key changes. */
+/**
+ * A row's scroll anchor, which names that row only: committed messages by their entry (also when their streaming/render
+ * key changes), a run's row by its last step (its key follows the row before it, so the run right below the window's
+ * edge takes another key once an earlier page arrives, and the run before it takes its key: `afterKey`).
+ */
 export function scrollAnchor(row: AnyRow): string {
+	if (row.kind === "activity") return `run:${stepId(row.steps.at(-1)!)}`;
 	const entry = messageEntry(row);
 	return entry === undefined ? row.key : `entry:${entry}`;
 }
@@ -221,6 +222,8 @@ const KNOWN = {
 	compaction: "pi.compaction",
 	reset: "pi.reset",
 	system: "pi.system",
+	// A person's message to the people here (chat mode): a message row as an input's.
+	chat: ChatEntry.kind,
 } as const;
 
 /** A script's call's row key, the same live and settled. */
@@ -256,7 +259,7 @@ export function committedRows(
 	items: readonly TranscriptItem[],
 	cache: RowCache<Row>,
 	calls: CallCache,
-	standalone: ReadonlySet<string>,
+	standalone: Standalone,
 	placement: ResultPlacement,
 	detail: Detail,
 	revealEntry?: EntryId,
@@ -281,6 +284,7 @@ export function committedRows(
 		}
 	}
 	const rows: Row[] = [];
+	let hasRequests = false;
 	const activity = new Activity(rows, cache, standalone, placement, detail);
 	rows.push(
 		cache.row("edge", [items[0]?.kind === "earlier"], () => ({
@@ -310,7 +314,8 @@ export function committedRows(
 				assistantRows(entry, results, activity, rows, cache, calls, duplicateAnswerTimes, revealEntry);
 				break;
 			case KNOWN.input:
-			case KNOWN.user: {
+			case KNOWN.user:
+			case KNOWN.chat: {
 				activity.flush();
 				const key = `e:${entry.id}`;
 				rows.push(cache.row(key, [entry], () => ({ kind: "user", key, entry })));
@@ -319,7 +324,15 @@ export function committedRows(
 			case KNOWN.compaction: {
 				activity.flush();
 				const key = afterKey("cmp", rows.at(-1)!.key);
-				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks: "compacted" })));
+				rows.push(
+					cache.row(key, [entry], () => ({
+						kind: "marker",
+						key,
+						entry,
+						marks: "compacted",
+						view: contextText(entry) === undefined ? undefined : "summary",
+					})),
+				);
 				break;
 			}
 			case KNOWN.reset: {
@@ -327,15 +340,16 @@ export function committedRows(
 				const key = `m:${entry.id}`;
 				rows.push(
 					cache.row(key, [entry], () =>
-						entry.model === undefined
+						contextText(entry) === undefined
 							? { kind: "marker", key, entry, marks: "reset" }
-							: { kind: "marker", key, entry, marks: "handoff", handoffText: textOf(contentOf(entry)) },
+							: { kind: "marker", key, entry, marks: "handoff", view: "note" },
 					),
 				);
 				break;
 			}
 			default: {
 				activity.flush();
+				if (entry.kind === "pi.things.request") hasRequests = true;
 				const key = `e:${entry.id}`;
 				rows.push(cache.row(key, [entry], () => ({ kind: "entry", key, entry })));
 			}
@@ -343,7 +357,45 @@ export function committedRows(
 	}
 	activity.flush();
 	cache.sweep();
-	return rows;
+	return hasRequests ? placeRequestRows(rows) : rows;
+}
+
+/** Place a request next to its loaded call, keeping the committed row as its anchor. */
+function placeRequestRows(rows: readonly Row[]): readonly Row[] {
+	const byCall = new Map<string, Row>();
+	const after = new Map<Row, Row[]>();
+	const moved = new Set<Row>();
+	const remember = (call: CallRef, row: Row) => {
+		if (call.kind !== "call") return;
+		byCall.set(call.toolCall, row);
+		for (const nested of listedCalls(call) ?? []) byCall.set(`${call.toolCall}/c${nested.id}`, row);
+	};
+	for (const row of rows) {
+		if (row.kind === "activity") {
+			for (const step of row.steps) if (step.kind === "call") remember(step.call, row);
+		} else if (row.kind === "step" || row.kind === "call") remember(row.call, row);
+		else if (row.kind === "nested") byCall.set(row.toolCall, row);
+		else if (
+			row.kind === "gap" ||
+			row.kind === "user" ||
+			row.kind === "marker" ||
+			(row.kind === "answer" && row.final)
+		)
+			// A gap or a later turn is a boundary. A delayed placement keeps its chronological position there.
+			byCall.clear();
+		else if (row.kind === "entry" && row.entry.kind === "pi.things.request") {
+			// Stored JSON: only the issuing id is read here. The renderer checks the rest of the payload.
+			const data = row.entry.data;
+			const toolCall = typeof data === "object" && data !== null && "toolCall" in data ? data.toolCall : undefined;
+			const source = typeof toolCall === "string" ? byCall.get(toolCall) : undefined;
+			if (source === undefined) continue;
+			const following = after.get(source);
+			if (following === undefined) after.set(source, [row]);
+			else following.push(row);
+			moved.add(row);
+		}
+	}
+	return moved.size === 0 ? rows : rows.flatMap((row) => (moved.has(row) ? [] : [row, ...(after.get(row) ?? [])]));
 }
 
 /**
@@ -404,23 +456,15 @@ function assistantRows(
 class Activity {
 	readonly #rows: Row[];
 	readonly #cache: RowCache<Row>;
-	readonly #standalone: ReadonlySet<string>;
+	readonly #standalone: Standalone;
 	readonly #placement: ResultPlacement;
 	readonly #detail: Detail;
 	#steps: Step[] = [];
-	/** The turn's results that show after its answer, in order. */
-	#after: ResultRef[] = [];
 	/** What the row's cache compares: each step's call or entry. */
 	#inputs: (CallRef | EntryRecord)[] = [];
 	#answeredAt: EpochMs | undefined;
 
-	constructor(
-		rows: Row[],
-		cache: RowCache<Row>,
-		standalone: ReadonlySet<string>,
-		placement: ResultPlacement,
-		detail: Detail,
-	) {
+	constructor(rows: Row[], cache: RowCache<Row>, standalone: Standalone, placement: ResultPlacement, detail: Detail) {
 		this.#rows = rows;
 		this.#cache = cache;
 		this.#standalone = standalone;
@@ -441,7 +485,10 @@ class Activity {
 	 * waits for the turn's end.
 	 */
 	call(call: CallRef): void {
-		if (call.kind === "call" && this.#standalone.has(call.name)) {
+		if (
+			call.kind === "call" &&
+			isStandalone(this.#standalone, call.name, () => ({ kind: "object", value: call.args }))
+		) {
 			this.flush();
 			const key = `c:${call.toolCall}`;
 			this.#rows.push(this.#cache.row(key, [call], () => ({ kind: "call", key, call })));
@@ -454,14 +501,17 @@ class Activity {
 			this.#steps.push({ kind: "call", call });
 			this.#inputs.push(call);
 		}
-		const placed = call.kind === "call" ? this.#placement.of(call) : false;
-		if (placed === "after" || (placed === "inline" && this.#detail === 1)) this.#after.push({ kind: "call", call });
-		else if (placed === "inline") {
+		if (call.kind === "call" && this.#placement.of(call)) {
 			this.flush();
-			this.#results(`r:${call.toolCall}`, [{ kind: "call", call }], "inline");
+			this.#results(`r:${call.toolCall}`, [{ kind: "call", call }]);
 		}
-		if (call.kind === "call") {
-			for (const nested of this.#placement.nested(call)) this.#after.push({ kind: "nested", call, nested });
+		const nested = call.kind === "call" ? this.#placement.nested(call) : [];
+		if (nested.length > 0) {
+			this.flush();
+			this.#results(
+				`rn:${call.toolCall}`,
+				nested.map((each) => ({ kind: "nested", call, nested: each })),
+			);
 		}
 		const shown = this.#shownCalls(call);
 		if (shown.length === 0) return;
@@ -474,11 +524,9 @@ class Activity {
 
 	/** The call ids of settled script `call`'s calls of `standalone` tools, in order (code mode's `details.calls`). */
 	#shownCalls(call: CallRef): readonly string[] {
-		if (call.name !== CODEMODE_TOOL || call.result === undefined || this.#standalone.size === 0) return [];
-		// Code mode's result lists a script's calls in `details.calls` (its schema).
-		const details = (call.result.model?.[0] as { details?: { calls?: readonly ListedName[] } } | undefined)?.details;
-		return (details?.calls ?? [])
-			.filter((listed) => this.#standalone.has(listed.name))
+		if (this.#standalone.size === 0) return [];
+		return (listedCalls(call) ?? [])
+			.filter((listed) => isStandalone(this.#standalone, listed.name, () => listedArgs(listed.args)))
 			.map((listed) => `${call.toolCall}/c${listed.id}`);
 	}
 
@@ -507,23 +555,20 @@ class Activity {
 		this.#inputs.push(entry);
 	}
 
-	/** Ends the turn: its run, then the results its calls made for the reader, keyed after the row before them. */
+	/** Ends the turn: its run. */
 	endTurn(): void {
 		this.flush();
-		const results = this.#after;
-		this.#after = [];
-		if (results.length > 0) this.#results(`r:${this.#rows.at(-1)!.key}`, results, "after");
 	}
 
 	/**
-	 * A results row of `results` keyed `key`, placed after the answer or in place; the same row while each result's call
-	 * (and a script's call's id) is.
+	 * A results row of `results` keyed `key`, in place; the same row while each result's call (and a script's call's id)
+	 * is.
 	 */
-	#results(key: string, results: readonly ResultRef[], placed: "after" | "inline"): void {
+	#results(key: string, results: readonly ResultRef[]): void {
 		const inputs = results.flatMap((result) =>
 			result.kind === "call" ? [result.call] : [result.call, result.nested.toolCall],
 		);
-		this.#rows.push(this.#cache.row(key, inputs, () => ({ kind: "results", key, results, placed })));
+		this.#rows.push(this.#cache.row(key, inputs, () => ({ kind: "results", key, results })));
 	}
 
 	/** Ends the run: its row, keyed after the row before it. */
@@ -547,9 +592,6 @@ class Activity {
 		);
 	}
 }
-
-/** A script's call as code mode's result lists it, as far as the rows read it. */
-type ListedName = { readonly id: number; readonly name: string };
 
 /**
  * Each call's `CallRef`, kept per tool-call part while its result stays the same (weak: parts leave with entries).
@@ -616,8 +658,8 @@ export function goingIndex(rows: readonly Row[]): number {
 
 /** Whether `row` is a call's result shown in place while the call runs (no result committed yet). */
 function runningInPlace(row: Row): boolean {
-	// A row in place holds one call's own result.
-	return row.kind === "results" && row.placed === "inline" && row.results[0]?.call.result === undefined;
+	// A results row holds one call's own result, or a settled script's calls'.
+	return row.kind === "results" && row.results[0]?.call.result === undefined;
 }
 
 /**
@@ -643,7 +685,7 @@ export function tailRows(
 	slices: Pick<LiveSlices, "answer" | "busy" | "failure" | "compactions" | "queued" | "nested">,
 	committed: ReadonlySet<string>,
 	last: Row,
-	standalone: ReadonlySet<string>,
+	standalone: Standalone,
 	detail: Detail,
 	previous: readonly TailRow[],
 ): readonly TailRow[] {
@@ -652,7 +694,8 @@ export function tailRows(
 		for (const [parent, group] of slices.nested) {
 			for (const slot of group) {
 				const key = nestedKey(slot.callId);
-				if (standalone.has(slot.name) && !committed.has(key))
+				const args = () => ({ kind: "object", value: slot.arguments as JsonObject }) as const;
+				if (isStandalone(standalone, slot.name, args) && !committed.has(key))
 					rows.push({ kind: "live-nested", key, parent, toolCall: slot.callId });
 			}
 		}
@@ -663,6 +706,7 @@ export function tailRows(
 		rows.push({
 			kind: "compacting",
 			key: index === 0 ? afterKey("cmp", last.key) : `cmp:task:${compaction.taskId}`,
+			task: compaction.taskId,
 		});
 	}
 	const answer = slices.answer;
@@ -682,9 +726,8 @@ export function tailRows(
 	const after = answer === undefined ? undefined : afterKey("act", answerKey(answer));
 	if (slices.busy && words && (parts?.calls ?? 0) > 0 && after !== undefined && !committed.has(after))
 		rows.push({ kind: "working", key: after, after: true, state: "going" });
-	// Queued inputs show; a queued write is an entry waiting for a boundary, drawn once it is committed.
 	for (const input of slices.queued) {
-		if (input.mode !== "write") rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
+		if (showsQueuedInput(input)) rows.push({ kind: "queued", key: `q:${input.id}`, item: input.id });
 	}
 	// A stopped run shows as the "Stopped" marker of its committed answer; any other failure as a notice here.
 	if (slices.failure !== undefined && slices.failure.reason !== "aborted" && !slices.busy)
@@ -709,9 +752,13 @@ function showsWords(answer: NonNullable<LiveSlices["answer"]>, previous: readonl
 	return repairOpenEnd(answerOf(answer as unknown as AssistantMessage).text, ANSWER_TAGS).text.trim() !== "";
 }
 
-/** Whether two tail rows draw the same: the same key, a run's line in the same state, an answer in the same place. */
+/**
+ * Whether two tail rows draw the same: the same key, a run's line in the same state, an answer in the same place, a
+ * compaction's marker for the same task (the first one's key follows the row before it, not its task).
+ */
 function sameTail(row: TailRow, other: TailRow): boolean {
 	if (row.key !== other.key) return false;
+	if (row.kind === "compacting") return other.kind === "compacting" && row.task === other.task;
 	if (row.kind === "working") return other.kind === "working" && row.state === other.state;
 	if (row.kind === "streaming") return other.kind === "streaming" && row.alone === other.alone;
 	return true;

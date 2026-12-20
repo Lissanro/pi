@@ -1,30 +1,65 @@
 // The control plugin's tools for the agents (`worker.ts`, `agent-plugins.ts`; target §6), run by a real session's
 // agents on a faux model (`testHarness`) against a real server (`testServer`): a script that edited a plugin in the
 // server's user root applies it and gets the record (the plugin applied, its failure's located lines while it is
-// broken, the call then an error result with the record still its value); with This device hidden in the session the
+// broken, the call then an error result with the record still its value; a web facet importing a name its host
+// package doesn't export failing the page's build with the file, line and name); with This device hidden in the session the
 // agents hold no Work on it, and apply and restart are refused, saying so; on a server no supervisor runs, restart
 // is refused saying why (a restart would only stop it); the config tool reads the config files through their display,
 // checked; the list shows each plugin's switch and state, the switch turns a plugin off and on again, and a refused
-// switch is an error result with the refusal its value (a script gets the value); the plugin source tools install a
-// folder source and list it, behind the same Work. A supervised server's restart end to end is `agent-e2e.test.ts`'s.
+// switch is an error result with the refusal its value (a script gets the value); the errors tool reads the errors
+// pages hit (reported as a page does, one in a plugin's published script mapped to its file), the newest first, one
+// plugin's when named, and an apply of that plugin's server code alone answers it among the plugins it touched with
+// page errors (its page script stays, so do they); the plugin source tools install a
+// folder source and list it, behind the same Work; `new` makes a plugin repository in a new folder (`~/` in the server's
+// home) and installs it as a folder source, its plugin loaded, and refuses a folder that exists, a name a plugin of the
+// Pi has and a folder in a plugin root. An agent of a session on a worker of the server's runner turning off the
+// harness it runs on: its call ends interrupted (an error result, the switch its one call), is never run again once the
+// harness is back and claims nothing, and the owner's `plugin-list` says off meanwhile (last: it switches the server's
+// plugins, and switches them back). A supervised server's restart end to end is `agent-e2e.test.ts`'s.
 
 import assert from "node:assert/strict";
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import {
+	type Ctx,
+	BACKGROUND_CONTEXT as context,
+	idOf,
+	type P4Principal,
+	type SessionId,
+	sessionOf,
+	ThingsList,
+	until,
+	uuidv7,
+	withTicks,
+} from "@earendil-works/p4/v1";
 import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import { conversationKey } from "@earendil-works/p4/v1/harness";
-import { OneThing, ServerCommands } from "@earendil-works/p4/v1/server";
 import {
+	makeWorkspace,
+	OneThing,
+	type PluginListAnswer,
+	ServerCommands,
+	ServerRuntime,
+	Things,
+} from "@earendil-works/p4/v1/server";
+import { AgentConversation, AgentKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import {
+	callAnswer,
+	ids,
+	owner as machineOwner,
+	person,
 	TEST_MODEL_PROVIDER,
 	type TestHarness,
 	type TestServer,
 	testHarness,
+	testModelProvider,
 	testServer,
 	thingsStore,
+	within,
 } from "@earendil-works/p4/v1/testing";
+import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
 import {
 	defineTask,
 	fauxAssistantMessage,
@@ -32,12 +67,21 @@ import {
 	fauxToolCall,
 	ROOT_CONVERSATION_ID,
 } from "@earendil-works/p4/v1/worker";
+import { publishedFrame, reportPageErrors } from "../../../test/page-errors-report.ts";
+import { manifestOf, pluginFile } from "../../../test/support.ts";
+import { eventually } from "../../../test/until.ts";
+import { warmWorkers } from "../../../test/worker-cache.ts";
 
 /** The control plugin's folder: its worker facet is the session's. */
 const CONTROL = fileURLToPath(new URL("../", import.meta.url));
 
 /** A plugin's server facet that builds and sets up nothing. */
 const SERVER_OK = 'import { defineFacet } from "@earendil-works/p4/v1";\nexport default defineFacet(() => {});\n';
+
+/** A plugin's web facet with an error it never throws: what a page's frame names in its published script. */
+const PAGED_WEB =
+	'import { defineFacet } from "@earendil-works/p4/v1";\n' +
+	'export default defineFacet(() => { if (Math.random() > 2) throw new Error("paged: boom"); });\n';
 
 /** A server facet that does not build: a syntax error, which the build locates. */
 const SERVER_BROKEN = `${SERVER_OK}export const broken = ;\n`;
@@ -130,8 +174,9 @@ async function runs(folder: string): Promise<boolean> {
 
 /** Writes `text` as the user-root plugin `edited`'s server facet. */
 async function edit(text: string): Promise<void> {
-	await mkdir(t.userRoot, { recursive: true });
-	await writeFile(join(t.userRoot, "edited.server.ts"), text);
+	await mkdir(join(t.userRoot, "edited"), { recursive: true });
+	await writeFile(join(t.userRoot, "edited", "plugin.json"), manifestOf("edited"));
+	await writeFile(join(t.userRoot, "edited", "server.ts"), text);
 }
 
 /** Shows or hides This device in the session: hidden, the session's agents hold no Work on it. */
@@ -152,7 +197,7 @@ describe("the agents' apply, restart and config", () => {
 			plugins: string[];
 			record: { seq: number; restartNeeded: string[] };
 		};
-		assert.ok(applied.kind === "applied" && applied.plugins.includes("edited"), JSON.stringify(applied));
+		assert.ok(applied.kind === "applied" && applied.plugins.includes("edited (edited)"), JSON.stringify(applied));
 		assert.deepEqual(applied.record.restartNeeded, []);
 		assert.equal(await applyStatus(), "ok", "an apply that failed nowhere is no error");
 		await edit(SERVER_BROKEN);
@@ -164,12 +209,64 @@ describe("the agents' apply, restart and config", () => {
 		assert.ok(failed.seq > applied.record.seq);
 		const lines = failed.failed.find(({ plugin }) => plugin === "edited")?.lines ?? [];
 		assert.ok(
-			lines.some((line) => /edited\.server\.ts:\d+:\d+: /.test(line)),
+			lines.some((line) => /^server\.ts:\d+:\d+: /.test(line)),
 			`the failure's located lines: ${JSON.stringify(failed)}`,
 		);
 		assert.equal(await applyStatus(), "error", "a failed apply is an error result, its record still the value");
 		await edit(SERVER_OK);
 		await script("return await tools.pi__control__plugins__apply({});");
+	});
+
+	it("answers a web facet importing a name its host package lacks as the page's build failure, file, line and name", async () => {
+		const file = await pluginFile(t.userRoot, "fonts", "web.tsx");
+		// `defineFacet` is `/v1`'s, not `/v1/web`'s.
+		await writeFile(
+			file,
+			'import { defineFacet } from "@earendil-works/p4/v1/web";\nexport default defineFacet(() => {});\n',
+		);
+		const failed = (await script(`
+			const { record } = await tools.pi__control__plugins__apply({});
+			return { failed: record.steps.flatMap((step) => step.name !== "web" ? [] : step.hosts.flatMap((host) =>
+				host.kind === "reloaded" ? host.failed : [])) };
+		`)) as { failed: { plugin: string; lines: string[] }[] };
+		assert.deepEqual(failed.failed, [
+			{
+				plugin: "fonts",
+				lines: ['web.tsx:1:10: No matching export in "@earendil-works/p4/v1/web" for import "defineFacet"'],
+			},
+		]);
+		assert.equal(await applyStatus(), "error");
+		await rm(join(t.userRoot, "fonts"), { recursive: true });
+		await script("return await tools.pi__control__plugins__apply({});");
+	});
+
+	it("reads the errors pages hit, the newest first, one plugin's when named; an apply names the plugins it touched with some", async () => {
+		await mkdir(join(t.userRoot, "paged"), { recursive: true });
+		await writeFile(join(t.userRoot, "paged", "plugin.json"), manifestOf("paged"));
+		await writeFile(join(t.userRoot, "paged", "server.ts"), SERVER_OK);
+		await writeFile(join(t.userRoot, "paged", "web.ts"), PAGED_WEB);
+		await t.apply(context);
+		const ann = await machineOwner(t, context);
+		const leo = await person(t, { name: "Leo" }, context);
+		const frame = await publishedFrame(t, ann, ids.pluginPath("paged"), "paged: boom");
+		await reportPageErrors(t, ann, [{ message: "Error: paged: boom", frames: [frame] }], context);
+		await reportPageErrors(t, leo, [{ message: "Error: the page's own", frames: [] }], context);
+		const read = (await script(`
+			const all = await tools.pi__control__plugins__errors({});
+			const paged = await tools.pi__control__plugins__errors({ plugin: "paged" });
+			return { all: all.errors.map(({ plugin, name, owner }) => ({ plugin, name, owner })), paged: paged.errors.map(({ where }) => where) };
+		`)) as { all: unknown[]; paged: (string | null)[] };
+		assert.deepEqual(read.all, [
+			{ plugin: null, name: "Leo", owner: false },
+			{ plugin: "paged", name: ann.name, owner: true },
+		]);
+		assert.deepEqual(read.paged, ["web.ts:2:75"]);
+		// An apply of its server code alone: its page script stays, and so do its page errors.
+		await writeFile(join(t.userRoot, "paged", "server.ts"), `${SERVER_OK}// edited\nexport const edited = 1;\n`);
+		const applied = (await script("return await tools.pi__control__plugins__apply({});")) as {
+			pageErrors: { plugin: string; errors: number }[];
+		};
+		assert.deepEqual(applied.pageErrors, [{ plugin: "paged (paged)", errors: 1 }]);
 	});
 
 	it("refuses apply and restart while the agents hold no Work on This device, saying so", async () => {
@@ -184,10 +281,16 @@ describe("the agents' apply, restart and config", () => {
 					.then(() => "switched", (e) => e.message);
 				const sources = await tools.pi__control__plugins__sources({}).then(() => "listed", (e) => e.message);
 				const install = await tools.pi__control__plugins__install({ source: "npm:acme" }).then(() => "installed", (e) => e.message);
-				return { apply, restart, config, list, turned, sources, install };
-			`)) as Record<"apply" | "restart" | "config" | "list" | "turned" | "sources" | "install", string>;
+				const made = await tools.pi__control__plugins__new({ folder: "~/code/refused", name: "ana.refused", description: "D." }).then(() => "made", (e) => e.message);
+				const errors = await tools.pi__control__plugins__errors({}).then(() => "read", (e) => e.message);
+				return { apply, restart, config, list, turned, sources, install, made, errors };
+			`)) as Record<
+				"apply" | "restart" | "config" | "list" | "turned" | "sources" | "install" | "made" | "errors",
+				string
+			>;
 			for (const said of Object.values(refused))
 				assert.match(said, /need Work on This device/, "no Work on This device: refused, saying so");
+			await assert.rejects(stat(join(t.home, "code", "refused")), { code: "ENOENT" }, "nothing made");
 		} finally {
 			await showDevice(true);
 		}
@@ -209,6 +312,49 @@ describe("the agents' apply, restart and config", () => {
 		`)) as { installed: string; plugins: string[]; sources: string[]; removed: string };
 		assert.deepEqual([done.installed, done.plugins, done.sources], ["installed", ["ana.agents"], ["app"]]);
 		assert.match(done.removed, /no such plugin source is listed/);
+	});
+
+	it("makes a new plugin in a new folder and installs it as a folder source; refuses a taken folder, name or plugin root", async () => {
+		await mkdir(join(t.home, "code"), { recursive: true });
+		await mkdir(join(t.userRoot, "inner"), { recursive: true });
+		const made = (await script(`
+			const made = await tools.pi__control__plugins__new({ folder: "~/code/made", name: "ana.made", description: "Made by the agents." });
+			const listed = await tools.pi__control__plugins__list({});
+			const again = await tools.pi__control__plugins__new({ folder: "~/code/made", name: "ana.again", description: "D." }).then(() => "made", (e) => e.message);
+			const taken = await tools.pi__control__plugins__new({ folder: "~/code/other", name: "ana.made", description: "D." }).then(() => "made", (e) => e.message);
+			const root = await tools.pi__control__plugins__new({ folder: ${JSON.stringify(join(t.userRoot, "inner", "x"))}, name: "ana.inner", description: "D." }).then(() => "made", (e) => e.message);
+			const spaced = await tools.pi__control__plugins__new({ folder: "~/code/made ", name: "ana.spaced", description: "D." }).then(() => "made", (e) => e.message);
+			return {
+				kind: made.kind, folder: made.folder, files: made.files.length, install: made.install.kind,
+				rollout: made.install.rollout?.kind, failed: made.failed,
+				loaded: listed.plugins.some((plugin) => plugin.name === "ana.made" && plugin.state === "loaded"), again, taken, root, spaced,
+			};
+		`)) as Record<string, unknown>;
+		assert.deepEqual(
+			{ ...made, again: undefined, taken: undefined, root: undefined, spaced: undefined },
+			{
+				kind: "made",
+				folder: join(t.home, "code", "made"),
+				files: 14,
+				install: "installed",
+				rollout: "applied",
+				failed: false,
+				loaded: true,
+				again: undefined,
+				taken: undefined,
+				root: undefined,
+				spaced: undefined,
+			},
+		);
+		assert.equal((await lastCall("pi__control__plugins__new"))?.status, "error", "the last call, refused");
+		assert.match(String(made.again), /already exists: new makes a new folder/);
+		assert.match(String(made.taken), /ana\.made is a plugin of this Pi already/);
+		assert.match(
+			String(made.root),
+			/is in or holds the plugin root .*: new makes a plugin as a source in a folder of its own/,
+		);
+		// A trailing space would be trimmed from the source's text, naming the folder made before (Astra, must 3).
+		assert.match(String(made.spaced), /no space at the start or end of its last name/);
 	});
 
 	it("refuses a restart in a subagent's conversation: the main agent's only (scope main)", async () => {
@@ -275,6 +421,40 @@ describe("the agents' apply, restart and config", () => {
 		);
 	});
 
+	it("reads this Pi's mcp.json through its display: each server's name present, the keeper's records value-free", async () => {
+		const marker = "SECRET-MARKER-mcp";
+		await writeFile(
+			join(t.dataDir, "mcp.json"),
+			JSON.stringify({
+				mcpServers: {
+					web: { url: `https://mcp.example/mcp?key=${marker}` },
+					headers: { url: "https://h.example/mcp", headers: { Authorization: `Bearer ${marker}` } },
+				},
+			}),
+		);
+		const read = (await script("return await tools.pi__control__plugins__config({ check: true });")) as {
+			files: {
+				name: string;
+				layers: { layer: string; leaves: { at: string; value?: unknown; present?: true }[] }[];
+				entries: { at: string; status: string; text: string }[];
+			}[];
+		};
+		const mcp = read.files.find(({ name }) => name === "mcp.json");
+		assert.deepEqual(mcp?.layers.find(({ layer }) => layer === "pi")?.leaves, [
+			{ at: "/mcpServers/web", present: true },
+			{ at: "/mcpServers/headers", present: true },
+		]);
+		assert.deepEqual(mcp?.entries.map(({ at, status }) => [at, status]).sort(), [
+			["/mcpServers/headers", "not-applied"],
+			["/mcpServers/web", "applied"],
+		]);
+		const text = h
+			.results()
+			.filter(({ tool }) => tool === "codemode")
+			.at(-1)!.text;
+		assert.doesNotMatch(`${text}${JSON.stringify(read)}`, new RegExp(marker), "no value in the answer or its text");
+	});
+
 	it("refuses a restart where no supervisor runs the server, saying why", async () => {
 		const said = (await script(`
 			return { restart: await tools.pi__control__plugins__restart({}).then(() => "restarted", (e) => e.message) };
@@ -331,3 +511,88 @@ describe("the agents' list and switch", () => {
 		assert.equal(await runs("acme-files"), true, "nothing written for a refused switch");
 	});
 });
+
+describe("an agent turning off the harness it runs on", () => {
+	it("ends its call interrupted, never run again and claiming nothing; the owner's plugin-list says off", async () => {
+		const runtime = (await t.host.registry(ServerRuntime, context)).value;
+		const by = await machineOwner(t, context);
+		const pi = (await thingsStore(t.host, context)).pi;
+		const code =
+			'return await tools.pi__control__plugins__switch({ plugins: ["pi.harness"], on: false, others: "leave" });';
+		const script = [callAnswer("codemode", { code }), "Back."];
+		const provider = await testModelProvider(t, { workspace: pi, by, script, name: "Own path" }, context);
+		const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
+		// A session of its own: its worker a process of the server's runner, running the harness's worker facet.
+		const session = await t.host.root(async (ctx) => {
+			const made = await makeWorkspace(
+				await ctx.get(Things, {}),
+				SessionWorkspace,
+				{ workspace: pi, name: "Own path", input: { model }, by: { kind: "person", person: by.person } },
+				ctx,
+			);
+			return sessionOf(made.workspace);
+		}, context);
+		await warmWorkers(runtime.cacheDir);
+		const harness = async () =>
+			(await ownersList()).plugins.find(({ name }) => name === "pi.harness")?.state ?? "not listed";
+		try {
+			await onMain(session, async (feed, ctx) => {
+				const request = { parts: ["Turn the harness off."], whenBusy: "steer" as const, requestId: uuidv7() };
+				await withTicks(feed, "send")!.submit(request, ctx);
+			});
+			assert.equal(await eventually(harness, (state) => state === "off"), "off", "the owner's list says off");
+		} finally {
+			await runtime.plugins.change({ kind: "switch", request: { plugins: ["pi.harness"], on: true } }, context);
+		}
+		// The run goes on on the next worker: the call's result, then the model's next answer.
+		const entries = await onMain(session, async (feed, ctx) => {
+			// The feed's view is Durable's shape, sent as `unknown()`: typed here as Durable's.
+			const of = (view: unknown) => ((view as ConversationView | null)?.entries ?? []) as readonly EntryRecord[];
+			const back = (all: readonly EntryRecord[]) => all.some((entry) => textOf(entry) === "Back.");
+			return of(await until(withTicks(feed, "read")!.view, (view) => back(of(view)), within("the run's end", ctx)));
+		});
+		const result = entries.map(({ model }) => model?.[0]).find((message) => message?.role === "toolResult");
+		assert.ok(result?.role === "toolResult" && result.isError, "the call ended as an error result");
+		// Code mode's result lists its script's calls in its details (the transcript's cards read them alike).
+		const calls = (result.details as { calls?: { name: string; status: string; error?: string }[] }).calls ?? [];
+		assert.deepEqual(
+			calls.map(({ name, status, error }) => [name, status, /was interrupted/.test(error ?? "")]),
+			[["pi__control__plugins__switch", "error", true]],
+			"one call, interrupted: never run again",
+		);
+		assert.doesNotMatch(JSON.stringify(result.content), /pi\.harness {2}off|delivered/, "it claims nothing");
+		assert.equal(await harness(), "loaded", "on again after the run: the switch never run again");
+	});
+});
+
+/** The owner's `pi-roam plugin list`: the server's `plugin-list` command's answer. */
+async function ownersList(): Promise<PluginListAnswer> {
+	const list = (await t.host.registry(ServerCommands, context)).value.get("plugin-list")!;
+	// The control plugin's answer to its own command.
+	return (await list.run(context, {})) as PluginListAnswer;
+}
+
+/** An entry's assistant text: its message's text parts, joined. */
+function textOf(entry: EntryRecord): string {
+	const message = entry.model?.[0];
+	if (message?.role !== "assistant") return "";
+	return message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+}
+
+/** Runs `fn` with session `session`'s main conversation, as the machine's owner over a link signed in as them. */
+async function onMain<T>(
+	session: SessionId,
+	fn: (feed: Awaited<ReturnType<typeof mainOf>>, ctx: Ctx<P4Principal>) => Promise<T>,
+): Promise<T> {
+	const client = await t.client(await machineOwner(t, context), context);
+	return client.root(async (ctx) => fn(await mainOf(session, ctx), ctx), context);
+}
+
+/** Session `session`'s main conversation, held in `ctx`, once its agent thing names it. */
+async function mainOf(session: SessionId, ctx: Ctx<P4Principal>) {
+	const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+	const [row] = (await until(things.list, (list) => list.rows.length > 0, within("A's row", ctx))).rows;
+	const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+	const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
+	return ctx.get(AgentConversation, { session, conversation: main });
+}

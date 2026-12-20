@@ -1,4 +1,8 @@
-// The upload route (`PUT /x/pi.files/upload/<workspace>/<machine>/<path…>`): a file landed whole in a folder.
+// The upload route (`PUT /x/pi.files/upload/<workspace>/<machine>/<path…>`): a file landed whole in a folder; for a
+// person with Read alone only a new file in the place's uploads folder (a message's attachment, `Files.attach`, which
+// names one no other has), never over a file there (someone's attachment), 403 elsewhere. That last check runs right
+// before the rename: a file made there between the two is replaced, a residual race only someone with a shell on the
+// machine can win.
 // The body goes into a temp file in the target's folder, is renamed onto the target, then the folder is flushed. The
 // rename is the point of no return: before it, a loss of the hold (checked between chunks; an append under way is not
 // cut), a body cut short or any failure removes the temp file and lands nothing; after it the file has landed, and a
@@ -12,6 +16,7 @@ import {
 	type Ctx,
 	contribute,
 	type FacetHost,
+	forbidden,
 	isChordError,
 	lastName,
 	type P4Principal,
@@ -23,8 +28,11 @@ import {
 import type { MachineId } from "@earendil-works/p4/v1/environments";
 import { Http, type HttpRequest, type HttpResponse, Things } from "@earendil-works/p4/v1/server";
 import { MachineConnections, type MachineHost, type MachineKeep } from "@earendil-works/p4/v1/server/environments";
+import { uploadsFolderOn } from "./attachments.ts";
+import { inFolders } from "./contract.server.ts";
 import { FILES_UPLOAD_MAX } from "./contract.ts";
 import { FileChanges } from "./folder-listing.ts";
+import { messages } from "./messages.ts";
 import { UPLOAD_PATH } from "./own.ts";
 import { joined, must, placedIn } from "./places.ts";
 import { filesPlugin } from "./plugin.ts";
@@ -54,7 +62,7 @@ async function upload(
 ): Promise<HttpResponse> {
 	const started = await startTransfer(request.params, things, keep, ctx);
 	if (started.kind === "refused") return started.response;
-	const { at, machine, path, lost, working, release } = started.transfer;
+	const { at, workspace, machine, access, path, lost, working, release } = started.transfer;
 	// The address names the new file: its folder and its name (the router refuses `.`, `..` and `/` in a name). A full
 	// path (`startTransfer` checked it) has a folder; a root has no name to make.
 	const folder = parentPath(path)!;
@@ -65,11 +73,15 @@ async function upload(
 	}
 	try {
 		const target = await placedIn(at, folder, name, working);
-		await land(at, target, request.body(FILES_UPLOAD_MAX), lost, working);
+		if (access.kind === "read" && !inFolders([await uploadsFolderOn(at, workspace, working)], target.folder)) {
+			return { kind: "error", status: 403 };
+		}
+		await land(at, target, request.body(FILES_UPLOAD_MAX), lost, working, access.kind === "read" ? "new" : "replace");
 		await told(machine, target, ctx);
 		return { kind: "json", value: {} };
 	} catch (error) {
 		if (lost.aborted && ctx.abortSignal?.aborted !== true) return { kind: "error", status: 403 };
+		if (isChordError(error) && error.code === "forbidden") return { kind: "error", status: 403 };
 		if (isChordError(error) && error.code === "invalid") return { kind: "error", status: 404 };
 		// A body past the limit or cut short is the request's own answer (413, 400).
 		throw error;
@@ -99,10 +111,14 @@ async function told(
 	}
 }
 
+/** Whether a landing replaces a file of its name (`replace`) or is refused by one (`new`). */
+export type Onto = "replace" | "new";
+
 /**
  * Lands `body` as `target.path` in its folder on `at`, in `working` (cut by `lost`, the loss of the hold): through a
- * temp file beside it, renamed onto it once all of it came. Rejects before the rename, having removed the temp file
- * (a failed removal reported); resolves once the rename succeeded, the folder's flush done or its failure reported.
+ * temp file beside it, renamed onto it once all of it came (`onto`: over a file there, or refused by one, checked right
+ * before the rename). Rejects before the rename, having removed the temp file (a failed removal reported); resolves
+ * once the rename succeeded, the folder's flush done or its failure reported.
  */
 export async function land(
 	at: MachineHost,
@@ -110,6 +126,7 @@ export async function land(
 	body: AsyncIterable<Uint8Array>,
 	lost: AbortSignal,
 	working: Context,
+	onto: Onto = "replace",
 ): Promise<void> {
 	// A fixed length, whatever the target's name: any name up to the machine's longest fits.
 	const temp = joined(target.folder, `.p4-upload-${uuidv7()}`);
@@ -121,6 +138,7 @@ export async function land(
 		}
 		must(await at.env.flushFile(temp, working));
 		lost.throwIfAborted();
+		if (onto === "new" && (await at.env.fileInfo(target.path, working)).ok) throw taken(target.path);
 		must(await at.env.renameFile(temp, target.path, working));
 	} catch (error) {
 		// Past the request's scope: a cut request still removes what it wrote.
@@ -133,4 +151,11 @@ export async function land(
 	const flushed = await at.env.flushDir(target.folder, BACKGROUND_CONTEXT);
 	if (!flushed.ok)
 		reportError(`files: ${target.folder} was not flushed after an upload landed`, flushed.error, BACKGROUND_CONTEXT);
+}
+
+/** The refusal of a landing over a file there for a person with Read alone (someone's attachment). */
+function taken(path: string) {
+	return forbidden(`files: ${path} is there already: Read lands only a new file`, {
+		message: messages.message("viewOnly"),
+	});
 }

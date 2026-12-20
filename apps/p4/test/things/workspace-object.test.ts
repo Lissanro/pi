@@ -548,11 +548,11 @@ describe("the people calls (Share)", () => {
 });
 
 describe("moving a thing (`moveThing`, one commit)", () => {
-	/** Team and Club under Pi, the plan living in Team with Kim's row on it, Ada Editor in Pi. */
+	/** Team and Club under Pi, the plan living in Team with Kim's row on it, Ada Admin in Pi. */
 	async function moving() {
 		const team = await plain(pi, "Team");
 		const club = await plain(pi, "Club");
-		const ada = await person("Ada", pi);
+		const ada = await person("Ada", pi, "admin");
 		const kim = await person("Kim", team);
 		const plan = await board(team, "Plan");
 		await role(team, kim.party, "admin", plan);
@@ -578,7 +578,7 @@ describe("moving a thing (`moveThing`, one commit)", () => {
 		assert.deepEqual(HOOKS, []);
 	});
 
-	it("checks each end in the commit: Move here and at `from`, let in at `from`, living at `from`", async () => {
+	it("checks each end in the commit: Move here and at `from`, Share's check at `from`, living at `from`", async () => {
 		const team = await plain(pi, "Team");
 		const club = await plain(pi, "Club");
 		const ada = await person("Ada", club);
@@ -591,7 +591,13 @@ describe("moving a thing (`moveThing`, one commit)", () => {
 			await role(team, ada.party, "editor");
 			await role(team, ada.party, "none", plan);
 			await refused(ref.moveThing!({ thing: plan, from: team }, ctx), "invalid", "mayNotMove");
+			// The security review before the release: Admin of a place she made, an Editor took in what she held less on.
+			// An Editor let in on it, its Admin by a row on it, but no Share at Team: refused.
+			await role(team, ada.party, "admin", plan);
+			await refused(ref.moveThing!({ thing: plan, from: team }, ctx), "invalid", "mayNotMove");
+			// Admin at Team: Share there and Admin on it.
 			await store.unsetRole({ workspace: team, thing: plan, party: ada.party }, context);
+			await role(team, ada.party, "admin");
 			// Named from where it doesn't live: refused as such.
 			await refused(ref.moveThing!({ thing: plan, from: club }, ctx), "invalid");
 			await ref.moveThing!({ thing: plan, from: team }, ctx);
@@ -607,7 +613,7 @@ describe("moving a thing (`moveThing`, one commit)", () => {
 		const team = await plain(pi, "Team");
 		const inner = await plain(team, "Inner");
 		const club = await plain(pi, "Club");
-		const ada = await person("Ada", pi);
+		const ada = await person("Ada", pi, "admin");
 		const plan = await board(pi, "Plan");
 		await store.setSwitch({ workspace: team, item: { kind: "thing", thing: plan }, shown: false }, context);
 		// One in a sibling (a sideways move: no way down to hide it on), one here already.
@@ -1190,6 +1196,48 @@ describe("a workspace's children", () => {
 		const detaches = [children, onPath, line, archived, selection, ...lists.map((list) => list!.detach)];
 		for (const detach of detaches) detach();
 		assert.deepEqual([engine.views.held().views, engine.held().paths, engine.held().views], [0, 0, 0]);
+	});
+
+	it("says each present child's own access: Private, and how many it gives a role itself, live for every viewer", async () => {
+		const team = await level(pi, "Team");
+		const ann = await member("Ann", team);
+		const kid = await level(team, "Kid");
+		const other = await level(team, "Other");
+		const secret = await level(team, "Secret");
+		await store.setPrivate({ workspace: secret, private: true }, context);
+		// Counted at Kid: Kim and Crew. Not: Ann (the viewer), Lou's None, the owner, Bob's row above it.
+		const kim = await person("Kim", kid);
+		const crew = await store.makeGroup({ name: "Crew", managedBy: { kind: "people" } }, context);
+		await role(kid, { kind: "group", group: crew }, "viewer");
+		await role(kid, ann.party, "admin");
+		await person("Lou", kid, "none");
+		await role(kid, { kind: "person", person: (await owner()).person }, "editor");
+		await person("Bob", team);
+		// Ann present at Secret by her own row there: Private, nobody else in it.
+		await role(secret, ann.party, "editor");
+		const accessOf = (held: ExpandedHold) =>
+			held
+				.children()
+				.map(({ name, presence }) =>
+					presence.kind === "present" ? `${name}:${presence.access.private}:${presence.access.count}` : name,
+				)
+				.sort()
+				.join();
+		await expanded(ann.principal, team, async (held, ctx) => {
+			const shows = (expected: string, why: string) =>
+				until(held.ref.children, () => accessOf(held) === expected, within(why, ctx));
+			assert.equal(accessOf(held), "Kid:false:2,Other:false:0,Secret:true:0");
+			// A row at Other names someone else: Ann's row there is told all the same.
+			const zed = await person("Zed", other);
+			await shows("Kid:false:2,Other:false:1,Secret:true:0", "a row given at Other");
+			await role(kid, kim.party, "none");
+			await shows("Kid:false:1,Other:false:1,Secret:true:0", "Kim's row at Kid turned None");
+			// Zed made an owner: owners reach every place, so his row counts no more.
+			await store.setOwner({ person: zed.person, owner: true }, context);
+			await shows("Kid:false:1,Other:false:0,Secret:true:0", "Zed an owner");
+			await store.setPrivate({ workspace: kid, private: true }, context);
+			await shows("Kid:true:1,Other:false:0,Secret:true:0", "Kid made Private");
+		});
 	});
 });
 

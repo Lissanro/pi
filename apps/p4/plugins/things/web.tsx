@@ -1,12 +1,22 @@
 // The things plugin's web facet: the page's components behind `/v1/web`'s tokens (target §18, §21) and the views of
 // persons and groups (target §10).
 
-import { defineFacet, GroupView, PersonView, Translations } from "@earendil-works/p4/v1";
+import {
+	defineFacet,
+	GroupView,
+	PersonView,
+	PublicOrigin,
+	Question,
+	type RequestId,
+	Translations,
+} from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	AddThing,
 	AppCannotShow,
+	ChatBubbleIcon,
 	CheckRow,
+	ChoiceForm,
 	ChoiceRow,
 	Components,
 	ConfirmPopover,
@@ -22,30 +32,45 @@ import {
 	MoveDialog,
 	NotAvailable,
 	PageView,
+	PersonAddIcon,
 	PersonDetails,
 	PickerShell,
 	PickRow,
 	PrivateChoice,
+	pageHold,
 	personView,
+	RequestCard,
+	RequestSheet,
 	RowHeading,
 	RowList,
 	RowNote,
 	RowSheet,
+	requestForm,
 	SearchField,
 	Settings,
+	ShapesIcon,
 	Share,
 	SheetFrame,
 	SwitchRow,
 	TextRow,
 	TitleRow,
+	useHeld,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
-import { FromLabel, PersonName } from "@earendil-works/p4/v1/web/kit";
-import type { ComponentProps } from "react";
+import { AskRole, FromLabel, PersonName, ThingRequestAnswer, ThingRequestForm } from "@earendil-works/p4/v1/web/kit";
+import { type ComponentProps, useState } from "react";
 import { AddThing as AddThingView } from "./add-thing.tsx";
 import { AppCannotShowView } from "./app-cannot-show.tsx";
 import { ConfirmPopover as ConfirmPopoverView } from "./confirm-popover.tsx";
-import { TargetCommands } from "./contract.web.ts";
+import {
+	QrCode,
+	RequestBrowser,
+	SettingsDetailSheet,
+	TargetCommands,
+	ThingSettingsPane,
+	TitledPage,
+	WorkspaceSettingsPane,
+} from "./contract.web.ts";
 import { ErrorLine as ErrorLineView } from "./error-line.tsx";
 import { FromLabel as FromLabelView } from "./from-label.tsx";
 import { GroupScreen } from "./group-view.tsx";
@@ -60,28 +85,45 @@ import { PersonDetails as PersonDetailsView, PersonName as PersonNameView } from
 import { PersonScreen } from "./person-view.tsx";
 import { PickerShell as PickerShellView } from "./picker-shell.tsx";
 import { PrivateChoice as PrivateChoiceView } from "./private-choice.tsx";
+import { composePublicAddressParts, PublicAddressParts } from "./public-address-parts.ts";
+import { QrImage } from "./qr-image.tsx";
+import { QuestionDrafts, QuestionForm } from "./question-form.tsx";
+import { MakeDescription, MakeForm, RoleDescription, RoleForm } from "./request-actions.tsx";
+import { ChoiceFormView, RequestCardView, RequestSheetView } from "./request-card.tsx";
 import { ConfirmSheet as ConfirmSheetView, RowSheetView } from "./row-sheet.tsx";
 import * as rows from "./rows.tsx";
 import { Settings as SettingsView } from "./settings-view.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { FramedSheet } from "./sheet-frame.tsx";
+import { FramedSheet, RequestFrame, SettingsDetailFrame } from "./sheet-frame.tsx";
 import { TargetCommandsView, targetCommands } from "./target-commands.tsx";
+import { ThingSettingsPaneView } from "./thing-settings.tsx";
 import { TitleRow as TitleRowView } from "./title-row.tsx";
-import { HereRowsView } from "./workspace-settings.tsx";
+import { TitledPageView } from "./titled-page.tsx";
+import { HereRowsView, WorkspaceSettingsPaneView } from "./workspace-settings.tsx";
 
-export default defineFacet((_host, self) => {
+export default defineFacet((host, self) => {
+	host.serve(PublicAddressParts, { compose: composePublicAddressParts });
 	// Its pages' own texts; the things layer's are the base's.
 	self.contribute(Translations, page.translations);
 	self.contribute(Components, [
+		componentOf(ChoiceForm, ChoiceFormView),
+		componentOf(RequestCard, RequestCardView),
+		componentOf(RequestSheet, RequestSheetView),
 		componentOf(SheetFrame, FramedSheet),
+		componentOf(SettingsDetailSheet, SettingsDetailFrame),
+		componentOf(RequestBrowser, RequestBrowserView),
 		componentOf(RowSheet, RowSheetView),
 		componentOf(ConfirmSheet, ConfirmSheetView),
 		componentOf(ConfirmPopover, ConfirmPopoverView),
 		componentOf(Settings, SettingsView),
+		componentOf(TitledPage, TitledPageView),
+		componentOf(WorkspaceSettingsPane, WorkspaceSettingsPaneView),
+		componentOf(ThingSettingsPane, ThingSettingsPaneView),
 		componentOf(AppCannotShow, AppCannotShowView),
 		componentOf(AddThing, AddThingView),
 		componentOf(PrivateChoice, PrivateChoiceView),
 		componentOf(ManageDialog, ManageDialogView),
+		componentOf(QrCode, QrImage),
 		componentOf(FromLabel, FromLabelView),
 		// One Share: the Settings faces' rows, in the sheet every other way in opens.
 		componentOf(Share, ShareSheetRows),
@@ -112,8 +154,46 @@ export default defineFacet((_host, self) => {
 	]);
 	personView(self, { id: PersonView, title: page.message("personView"), component: PersonScreen });
 	groupView(self, { id: GroupView, title: page.message("groupView"), component: GroupScreen });
+	pageHold(self, PublicOriginHold);
 	targetCommands(self);
+	requestForm(self, Question, QuestionForm, {
+		title: page.message("questionCard"),
+		icon: ChatBubbleIcon,
+		keepDraft: true,
+	});
+	requestForm(self, AskRole, RoleForm, {
+		title: page.message("roleLabel"),
+		description: RoleDescription,
+		icon: PersonAddIcon,
+		keepDraft: true,
+	});
+	// The Make call takes the kind's input. Only its name and kind survive in the stored answer.
+	requestForm(self, { ...ThingRequestForm, answer: ThingRequestAnswer }, MakeForm, {
+		title: page.message("make"),
+		description: MakeDescription,
+		icon: ShapesIcon,
+		keepDraft: true,
+	});
 });
+
+/** Keep unsent Question answers while browsing the requests, without holding the other requests or their forms. */
+function RequestBrowserView(props: ComponentProps<typeof RequestBrowser>) {
+	const [drafts] = useState(() => new Map<RequestId, string>());
+	return (
+		<QuestionDrafts.Provider value={drafts}>
+			<RequestFrame {...props} />
+		</QuestionDrafts.Provider>
+	);
+}
+
+/** A hold reading no member. */
+const NO_READ = [] as const;
+
+/** Hold Copy link's origin from the first wave. Only its readers (`usePublicHref`) render when it changes. */
+function PublicOriginHold(): null {
+	useHeld(PublicOrigin, {}, NO_READ);
+	return null;
+}
 
 /** `Share`: the Settings faces' Share rows, without their heading. */
 function ShareSheetRows(props: ComponentProps<typeof Share>) {

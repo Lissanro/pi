@@ -60,7 +60,7 @@ function* rolesOf(r: ListReads, person: PersonId): Generator<PersonRoleRow> {
  * Where a role row at `at` is set, as the owners read it: a live workspace, or a live thing at the workspace it lives in,
  * with that place's name; `undefined` for a place archived or gone (the row gives nothing there now).
  */
-function placeOf(
+export function placeOf(
 	r: ListReads,
 	at: ThingOrWorkspaceId,
 ): Pick<PersonRoleRow, "workspace" | "place" | "thing"> | undefined {

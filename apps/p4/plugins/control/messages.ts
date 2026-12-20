@@ -8,7 +8,10 @@ export const messages = controlPlugin.messages({
 		noWork:
 			"Applying, restarting, switching plugins and changing plugin sources need Work on This device for this session's agents.",
 		notStartable: (problems: string) =>
-			`Not restarted: the server would not start on the checkout as it is, so it keeps running.\n${problems}`,
+			`Not restarted: the server would not start on the checkout as it is; it keeps running. ${problems}`,
+		olderBase:
+			"Not restarted: the server runs an older base than its control plugin; it keeps running. Restart it once " +
+			"from a terminal on its machine with pi-roam restart.",
 		policyRefuses: (problems: string) =>
 			`Not restarted: the device policy has a problem the start would refuse, so it keeps running.\n${problems}`,
 		cardApplying: "Applying plugin changes",
@@ -29,6 +32,11 @@ export const messages = controlPlugin.messages({
 		cardListed: "Listed the plugins",
 		cardListFailed: "Listing the plugins failed",
 		cardLists: (count: number) => (count === 1 ? "Listed the plugins" : `Listed the plugins ${count} times`),
+		cardErrorsReading: "Reading the page errors",
+		cardErrorsRead: "Read the page errors",
+		cardErrorsFailed: "Reading the page errors failed",
+		cardErrorsReads: (count: number) =>
+			count === 1 ? "Read the page errors" : `Read the page errors ${count} times`,
 		cardTurningOn: (plugin: string, count: number) =>
 			count === 1 ? `Turning on ${plugin}` : `Turning on ${count} plugins`,
 		cardTurningOff: (plugin: string, count: number) =>
@@ -69,5 +77,58 @@ export const messages = controlPlugin.messages({
 		cardRetryFailed: "Retry failed",
 		cardRetries: (count: number) =>
 			count === 1 ? "Retried a plugin source" : `Retried plugin sources ${count} times`,
+		cardInstallingSource: (source: string) => `Installing ${source}`,
+		cardInstalledSource: (source: string) => `Installed ${source}`,
+		cardRemovingSource: (source: string) => `Removing ${source}`,
+		cardRemovedSource: (source: string) => `Removed ${source}`,
+		cardUpdatingSource: (source: string) => `Updating ${source}`,
+		cardUpdatedSource: (source: string) => `Updated ${source}`,
+		cardRetryingSource: (source: string) => `Retrying ${source}`,
+		cardRetriedSource: (source: string) => `Retried ${source}`,
+		cardMaking: "Making a new plugin",
+		cardMade: "Made a new plugin",
+		cardMakeFailed: "Making the plugin failed",
+		cardMakes: (count: number) => (count === 1 ? "Made a new plugin" : `Made ${count} new plugins`),
+		itemPluginChanges: "Plugin changes",
+		itemServer: "The server",
+		itemApplied: "Applied",
+		itemRestarted: "Restarted",
+		itemOn: "On",
+		itemOff: "Off",
+		itemInstalled: "Installed",
+		itemRemoved: "Removed",
+		itemUpdated: "Updated",
+		itemRetried: "Retried",
+		itemAllSources: "Every plugin source",
+		itemSource: "A plugin source",
+		itemWorking: "Working on it",
+		itemFailed: "Failed",
+		itemPlugins: "Plugins",
+		itemOpenPlugins: "Open Plugins",
+		// Its tools kind's title in Settings (`switchesPage`).
+		toolsTitle: "Plugin tools",
+		// Its tools kind's Settings (`switchesPage`): the note, what hiding it means, a row per switch.
+		toolsNote:
+			"Agents load changed plugins, restart the server, turn plugins on and off, and install, update or create them: they change what runs on this Pi.",
+		toolsHidden: "Disabled here: agents here and below get no plugin tools.",
+		toolApply: "Apply plugin changes",
+		toolApplyLine: "Loads changed plugins on the server and in every session.",
+		toolRestart: "Restart the server",
+		toolRestartLine: "Every session's work pauses for a moment.",
+		toolConfig: "Read the config files",
+		toolErrors: "Read page errors",
+		toolErrorsLine: "What people's pages hit, with who sent it.",
+		toolList: "List plugins",
+		toolSwitch: "Turn plugins on and off",
+		toolSources: "List plugin sources",
+		toolCheckUpdates: "Check for updates",
+		toolInstall: "Install plugins",
+		toolInstallLine: "Their server code runs with access to all of Pi.",
+		toolRemove: "Remove plugin sources",
+		toolRemoveLine: "Their plugins stop; their data stays.",
+		toolUpdate: "Update plugins",
+		toolRetry: "Retry a failed install",
+		toolNew: "Create a plugin",
+		toolNewLine: "In a new folder on the server's machine.",
 	},
 });

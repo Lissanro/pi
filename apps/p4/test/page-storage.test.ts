@@ -62,6 +62,8 @@ async function page(
 	const forgot: string[] = [];
 	const element = (type: unknown, props: Record<string, unknown>) => ({ type, props });
 	const modules: Record<string, unknown> = {
+		// No apply here: the page's reload state never changes (its errors' keys start over at one).
+		"@earendil-works/chord": { reloadState: () => ({ subscribe: () => {}, read: () => ({ applying: false }) }) },
 		"@earendil-works/chord/web": {
 			startPage: (options: { canRetry: () => Promise<boolean>; render: (host: object) => void }) => {
 				retry = options.canRetry;
@@ -76,6 +78,20 @@ async function page(
 		"../api/v1/web/code-colors.ts": { CodeTokenizerContext: "CodeTokenizerContext" },
 		"./page-facet.ts": { pageFacet: () => ({}) },
 		"./page-plugins.ts": { pagePluginReports: () => ({ failed: () => {}, started: () => {} }) },
+		// The page's error collector sends nothing here; page-errors-collector.test.ts covers it.
+		"./page-errors.ts": {
+			PageErrorCollector: class {
+				connect() {}
+			},
+			sendOnHost: () => () => {},
+		},
+		"../api/v1/shared/report-sink.ts": { setReportSink: () => {} },
+		// No Chord host here to hold OffPlugins; quiet-reports.test.tsx covers that subscription.
+		"./quiet-reports.ts": {
+			QuietReports: class {
+				started() {}
+			},
+		},
 		"./web-modules.ts": { WEB_MODULES: {} },
 		"./signed-out.tsx": { SignedOut: "SignedOut" },
 		"./too-old.tsx": { TooOld: "TooOld" },
@@ -118,7 +134,7 @@ async function page(
 		},
 		// A browser with the Navigation API (the page's entry checks for it), and no service workers (the page
 		// registers its own where they exist: nothing for its sign-out to read).
-		window: { navigation: {} },
+		window: { navigation: {}, addEventListener: () => {} },
 		navigator: {},
 		fetch: () => reply.promise,
 		location: { reload: () => void loads.again++ },
@@ -264,9 +280,9 @@ async function signedIn(name: string, look: Look, fn: (page: OpenedPage) => Prom
 }
 
 /**
- * What a page runs before its own scripts to see its own sign-in checks (the page's `fetch` of `/_p4/signed-in`, which
- * the browser's resource timing leaves out, and `Browser` follows no network events): each one's bearer token and the
- * status it was answered, kept in the tab's `sessionStorage` (`CHECKS`) across the page's loads.
+ * What a page runs before its own scripts to see its own sign-in checks (the page's `fetch` of `/_pi-roam/signed-in`,
+ * which the browser's resource timing leaves out, and `Browser` follows no network events): each one's bearer token and
+ * the status it was answered, kept in the tab's `sessionStorage` (`CHECKS`) across the page's loads.
  */
 const SIGNED_IN_CHECKS = `const realFetch = window.fetch.bind(window);
 window.fetch = async (input, init) => {
@@ -306,7 +322,7 @@ function revoke(page: OpenedPage, signIn: SignInId): Promise<boolean> {
 	);
 }
 
-/** What `/_p4/signed-in` answers for `token`. */
+/** What `/_pi-roam/signed-in` answers for `token`. */
 async function signedInStatus(page: OpenedPage, token: string): Promise<number> {
 	const response = await fetch(`${page.origin}${SIGNED_IN_PATH}`, { headers: { Authorization: `Bearer ${token}` } });
 	await response.body?.cancel();

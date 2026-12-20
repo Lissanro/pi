@@ -1,7 +1,7 @@
-// The contents report of a packaged Pi.app and its diff against an earlier one (ERNDL-1089): what a build holds, file
-// by file, checked against the release's rules, and what changed since the signed build before it.
+// The contents report of a packaged Pi Roam.app and its diff against an earlier one (ERNDL-1089): what a build holds,
+// file by file, checked against the release's rules, and what changed since the signed build before it.
 //
-//   node scripts/contents.ts report <Pi.app> <out> [--dmg <Pi.dmg>] [--zip <Pi.zip>] [--lock <file>]
+//   node scripts/contents.ts report <Pi Roam.app> <out> [--dmg <Pi-Roam.dmg>] [--zip <Pi-Roam.zip>] [--lock <file>]
 //   node scripts/contents.ts diff <previous out> <out>
 //
 // `report` writes into <out>, which must not exist:
@@ -14,7 +14,8 @@
 //   report.json    the build (runtime/build.json), the app's team, the totals and each component's, failures, notices
 //   summary.md     all of it for people
 // It fails (exit 1, after writing everything) on native code that no list pins (the app's executable,
-// scripts/pins/payload-code.txt, the files of scripts/pins/pi-env-daemons.txt and scripts/pins/sparkle-files.txt) or
+// scripts/pins/payload-code.txt, pi-env's daemons (one per system in its bin/, which sign-app.sh checks against the
+// run's own build of them) and the files of scripts/pins/sparkle-files.txt) or
 // that lipo cannot read. sign-app.sh refuses unlisted Mach-O files in the payload already; ELF and PE files anywhere,
 // and Mach-O files outside the payload and Sparkle, only this sees. Sizes and file counts are tracked, not limited: the
 // diff says how each component moved. It notes the third-party packages at versions the checkout's lock does not hold,
@@ -148,7 +149,7 @@ const SCRIPTS = dirname(fileURLToPath(import.meta.url));
 
 const RUNTIME = "Contents/Resources/runtime/";
 
-const NODE_MODULES = `${RUNTIME}p4/node_modules/`;
+const NODE_MODULES = `${RUNTIME}pi-roam/node_modules/`;
 
 const PI_ENV = `${NODE_MODULES}@earendil-works/pi-env/`;
 
@@ -195,7 +196,7 @@ async function report(app: string, out: string, options: ReportOptions): Promise
 		});
 		if (kind === "mach-o" || kind === "elf" || kind === "pe") {
 			natives.push(...nativeOf(path, full, kind, bytes, failures));
-			if (!pinned.has(path)) failures.push(`${path} is native code (${kind}) that no list pins`);
+			if (!pinned.has(path) && !isDaemon(path)) failures.push(`${path} is native code (${kind}) that no list pins`);
 		}
 	}
 	const total = totalsOf(entries);
@@ -209,7 +210,7 @@ async function report(app: string, out: string, options: ReportOptions): Promise
 	const result: Report = {
 		format: FORMAT,
 		build: await buildOf(app, entries),
-		team: natives.find(({ path }) => path === "Contents/MacOS/Pi")?.team ?? "-",
+		team: natives.find(({ path }) => path === "Contents/MacOS/Pi Roam")?.team ?? "-",
 		dmgBytes: options.dmg === undefined ? null : (await stat(options.dmg)).size,
 		zipBytes: options.zip === undefined ? null : (await stat(options.zip)).size,
 		total,
@@ -223,8 +224,9 @@ async function report(app: string, out: string, options: ReportOptions): Promise
 	await writeFile(join(out, "native.tsv"), tsv(natives, NATIVE_COLUMNS));
 	await writeFile(join(out, "report.json"), `${JSON.stringify(result, null, "\t")}\n`);
 	await writeFile(join(out, "summary.md"), summary(result, entries, packages, natives, drift));
-	for (const failure of failures) console.log(`::error title=Pi.app's contents::${failure}`);
-	for (const notice of notices) console.log(`::notice title=Pi.app's contents::${notice} (summary.md lists them)`);
+	for (const failure of failures) console.log(`::error title=Pi Roam.app's contents::${failure}`);
+	for (const notice of notices)
+		console.log(`::notice title=Pi Roam.app's contents::${notice} (summary.md lists them)`);
 	console.log(`contents: ${total.files} files, ${mb(total.bytes)}; ${failures.length} failures`);
 	return failures.length > 0 ? 1 : 0;
 }
@@ -247,21 +249,24 @@ function byBytes(a: string, b: string): number {
 	return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-/** The paths in the app of the native code the release's lists pin. */
+/** The paths in the app of the native code the release's lists pin (pi-env's daemons apart: `isDaemon`). */
 async function pinnedNatives(): Promise<Set<string>> {
-	const pinned = new Set(["Contents/MacOS/Pi"]);
+	const pinned = new Set(["Contents/MacOS/Pi Roam"]);
 	for (const line of await listLines("payload-code.txt")) pinned.add(RUNTIME + line.split("\t")[0]);
-	// `<sha256> <mode> <path>` for files; `folder …`, `link …` and `version …` lines name none.
-	for (const [list, prefix] of [
-		["pi-env-daemons.txt", PI_ENV],
-		["sparkle-files.txt", "Contents/Frameworks/"],
-	] as const) {
-		for (const line of await listLines(list)) {
-			const match = /^[0-9a-f]{64} \d+ (.+)$/.exec(line);
-			if (match !== null) pinned.add(prefix + match[1]);
-		}
+	// `<sha256> <mode> <path>` for files; `folder …` and `link …` lines name none.
+	for (const line of await listLines("sparkle-files.txt")) {
+		const match = /^[0-9a-f]{64} \d+ (.+)$/.exec(line);
+		if (match !== null) pinned.add(`Contents/Frameworks/${match[1]}`);
 	}
 	return pinned;
+}
+
+/** A daemon's path in pi-env's bin/. */
+const DAEMON = /^pi-env-(linux|android|darwin|windows)-(x64|arm64)\/pi-env(\.exe)?$/;
+
+/** Whether `path` is one of pi-env's daemons, `bin/pi-env-<system>/pi-env[.exe]`: sign-app.sh checked each. */
+function isDaemon(path: string): boolean {
+	return path.startsWith(`${PI_ENV}bin/`) && DAEMON.test(path.slice(`${PI_ENV}bin/`.length));
 }
 
 /** A list of scripts/pins/ without its comments and blank lines. */
@@ -305,11 +310,12 @@ const THIN_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe]);
 const FAT_MAGICS = new Set([0xcafebabe, 0xcafebabf]);
 
 function kindOf(path: string, bytes: Buffer): Kind {
-	const magic = bytes.length >= 8 ? bytes.readUInt32BE(0) : 0;
+	const magic = bytes.length >= 4 ? bytes.readUInt32BE(0) : 0;
 	if (THIN_MAGICS.has(magic)) return "mach-o";
-	// Java's class files share the universal magic; their next word is a version (45 or more), a universal file's its
-	// slice count.
-	if (FAT_MAGICS.has(magic) && bytes.readUInt32BE(4) < 45) return "mach-o";
+	// The rule of scripts/mach-o-files.sh, which signing uses: 1 to 24 architectures after the universal magic, which
+	// Java's class files share (their next word is a version, 45 or more).
+	const architectures = bytes.length >= 8 ? bytes.readUInt32BE(4) : 0;
+	if (FAT_MAGICS.has(magic) && architectures >= 1 && architectures <= 24) return "mach-o";
 	if (magic === 0x7f454c46) return "elf";
 	if (magic === 0x0061736d) return "wasm";
 	if (isPe(bytes)) return "pe";
@@ -588,10 +594,10 @@ function summary(
 	natives: readonly NativeCode[],
 	drift: readonly Package[],
 ): string {
-	const lines = [`## Pi.app ${result.build.commit}`, ""];
+	const lines = [`## Pi Roam.app ${result.build.commit}`, ""];
 	const sizes = [`${result.total.files} files`, `${mb(result.total.bytes)} uncompressed`];
-	if (result.dmgBytes !== null) sizes.push(`Pi.dmg ${mb(result.dmgBytes)}`);
-	if (result.zipBytes !== null) sizes.push(`Pi.zip ${mb(result.zipBytes)}`);
+	if (result.dmgBytes !== null) sizes.push(`Pi-Roam.dmg ${mb(result.dmgBytes)}`);
+	if (result.zipBytes !== null) sizes.push(`Pi-Roam.zip ${mb(result.zipBytes)}`);
 	lines.push(`${sizes.join(", ")}; signed by team ${result.team}; Node ${result.build.node}.`, "");
 	if (result.failures.length > 0) {
 		lines.push("**Failed:**", "", ...result.failures.map((failure) => `- ${failure}`), "");
@@ -703,8 +709,8 @@ async function diff(previous: string, current: string): Promise<void> {
 	}
 	table.push(row("total", before.report.total, after.report.total));
 	for (const [name, was, now] of [
-		["Pi.dmg", before.report.dmgBytes, after.report.dmgBytes],
-		["Pi.zip", before.report.zipBytes, after.report.zipBytes],
+		["Pi-Roam.dmg", before.report.dmgBytes, after.report.dmgBytes],
+		["Pi-Roam.zip", before.report.zipBytes, after.report.zipBytes],
 	] as const) {
 		if (was !== null && now !== null) table.push(`| ${name} | ${mb(was)} | ${mb(now)} | ${deltaMb(now - was)} |`);
 	}
@@ -737,7 +743,8 @@ async function diff(previous: string, current: string): Promise<void> {
 		...sections,
 	];
 	await writeFile(join(current, "diff.md"), `${text.join("\n")}\n`);
-	for (const warning of ordered) console.log(`::warning title=Pi.app changed since ${from.slice(0, 9)}::${warning}`);
+	for (const warning of ordered)
+		console.log(`::warning title=Pi Roam.app changed since ${from.slice(0, 9)}::${warning}`);
 	console.log(`contents: diff against ${from.slice(0, 9)}: ${ordered.length} warnings`);
 }
 
@@ -987,7 +994,7 @@ try {
 		await diff(first, second);
 	} else {
 		console.error(
-			"usage: contents.ts report <Pi.app> <out> [--dmg <file>] [--zip <file>] [--lock <file>]\n" +
+			"usage: contents.ts report <Pi Roam.app> <out> [--dmg <file>] [--zip <file>] [--lock <file>]\n" +
 				"       contents.ts diff <previous out> <out>",
 		);
 		process.exitCode = 2;
@@ -996,6 +1003,8 @@ try {
 	// One line: a message may quote a path, and a line break in it would start a workflow command of its own. A report
 	// that cannot be made fails the job; a diff that cannot be made is contents.sh's warning.
 	const message = oneLine(error instanceof Error ? error.message : String(error));
-	console.log(command === "report" ? `::error title=Pi.app's contents::contents: ${message}` : `contents: ${message}`);
+	console.log(
+		command === "report" ? `::error title=Pi Roam.app's contents::contents: ${message}` : `contents: ${message}`,
+	);
 	process.exitCode = 1;
 }

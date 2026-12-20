@@ -10,7 +10,9 @@ import { useManagedThings, useWorkspace } from "@earendil-works/p4/v1/web";
 import { CodingRailSections, type RailModel, type RailRow, RailRowView } from "@earendil-works/p4/v1/web/coding";
 
 export default defineFacet((_host, self) => {
-	self.contribute(CodingRailSections, [{ id: "p4-test-deep-pins.pinned", order: 30, section: DeepPins }]);
+	self.contribute(CodingRailSections, [
+		{ slot: "body", part: "p4-test-deep-pins.pinned", order: 30, component: DeepPins },
+	]);
 });
 
 /** What it reads of a level: its children. */
@@ -85,6 +87,7 @@ function thingRow(row: ManagedRow, path: readonly WorkspaceId[]): RailRow {
 		name: row.name,
 		from: row.from,
 		letIn: row.letIn,
+		shares: row.shares,
 		fixed: row.fixed,
 		kept: row.kept !== null,
 		hidden: row.hidden,
@@ -101,5 +104,6 @@ function sessionRow(child: ChildRow, path: readonly WorkspaceId[]): RailRow {
 		name: child.name,
 		path: [...path, child.workspace],
 		presence: child.presence,
+		access: child.presence.kind === "present" ? child.presence.access : undefined,
 	};
 }

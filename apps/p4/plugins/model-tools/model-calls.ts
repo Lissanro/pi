@@ -11,8 +11,8 @@
 //
 // `generate_images` runs only where the conversation works on a machine (`api.env`), and never again after a restart
 // (its replay is unsafe: a restart answers `interrupted`, so no image is paid for twice). Its images also land in the
-// session's uploads folder (`~/.pi/p4/uploads/<session>`, as a composer's uploads), each under a name no other takes,
-// their paths answered beside the blocks.
+// session's folder in the machine's uploads folder (`<uploads>/<session>`, as a composer's uploads), each under a name
+// no other takes, their paths answered beside the blocks.
 
 import {
 	agentTool,
@@ -33,17 +33,21 @@ import {
 	unknown,
 } from "@earendil-works/p4/v1";
 import { ModelId, ProviderId, TypedModelType, TypedProviderRows } from "@earendil-works/p4/v1/providers";
-import type { ImageContent, ImagesOutputContent, Usage } from "@earendil-works/p4/v1/worker";
+import type { ExecutionEnv, ImageContent, ImagesOutputContent, ToolOutcome, Usage } from "@earendil-works/p4/v1/worker";
 import { answered, type CodeModeTool, defineTool } from "@earendil-works/p4/v1/worker/harness";
 import type { TypedModelAccess } from "@earendil-works/p4/v1/worker/providers";
 import { ModelToolsKind } from "./contract.ts";
 import { savedImages } from "./image-files.ts";
 import { modelToolsPlugin } from "./plugin.ts";
 
-/** What the tools read of the session: its image and classifier models, and its id (the uploads folder's name). */
+/**
+ * What the tools read of the session: its image and classifier models, its id (its folder's name in the uploads
+ * folder), and the uploads folder on the machine of an environment (`MachineUploads`).
+ */
 export type ModelCallSource = {
 	readonly typed: () => TypedModelAccess | undefined;
 	readonly session: string;
+	readonly uploads: (env: ExecutionEnv, context: Context) => Promise<string>;
 };
 
 /** The model tools' tools over `source`, each by the switch that gives it (`models` by either). */
@@ -175,6 +179,17 @@ const Generated = obj({
 	errorMessage: opt(str()),
 });
 
+/**
+ * A generation's subject, for a script's list of its calls: the images it wrote (`{ images: [{ path, mimeType }] }`,
+ * from its answer; none for one that failed or was stopped), so its card shows them after the script settled.
+ */
+function writtenImages(_args: object, outcome: ToolOutcome | undefined): JsonObject {
+	const answer = outcome?.structuredOutput;
+	// The tool's own answer (`Generated`), as Durable kept it.
+	const images = answer !== null && typeof answer === "object" && !Array.isArray(answer) ? answer.images : undefined;
+	return Array.isArray(images) ? { images } : {};
+}
+
 /** `generate_images`: an image model's images for a prompt, shown by a script and written to the session's machine. */
 function imagesTool(source: ModelCallSource) {
 	return defineTool({
@@ -197,6 +212,7 @@ function imagesTool(source: ModelCallSource) {
 			name: opt(described(str({ min: 1, max: 100, pattern: NAME_PATTERN }), "The files' name, without extension.")),
 		}),
 		structuredOutputSchema: Generated,
+		subject: writtenImages,
 		execute: async ({ provider, model, input, aspectRatio, size, name }, api, context) => {
 			const env = api.env;
 			if (env === undefined) throw noMachine();
@@ -212,8 +228,15 @@ function imagesTool(source: ModelCallSource) {
 			);
 			const pictures = result.output.filter(isImage);
 			const images =
-				result.stopReason === "stop"
-					? await savedImages(env, source.session, name ?? "image", pictures, context)
+				result.stopReason === "stop" && pictures.length > 0
+					? await savedImages(
+							env,
+							await source.uploads(env, context),
+							source.session,
+							name ?? "image",
+							pictures,
+							context,
+						)
 					: [];
 			return ended(result, {
 				provider,

@@ -4,6 +4,7 @@
 
 import type { ThingId, WorkspaceId } from "@earendil-works/p4/v1";
 import {
+	CheckRow,
 	ErrorLine,
 	type MakeProps,
 	type OverriddenStart,
@@ -21,7 +22,6 @@ import { ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/provide
 import { useState } from "react";
 import { FIRST_DEFAULTS, type SessionDefaults, SessionDefaultsKind } from "./contract.ts";
 import { LocationPickerView } from "./location-picker.tsx";
-import { LocationWords } from "./location-words.tsx";
 import { messages } from "./messages.ts";
 import { useNearestDefaults } from "./nearest-defaults.ts";
 
@@ -103,6 +103,7 @@ function MakeForm({
 		<div data-sessions-defaults-source={source}>
 			<DefaultsRows
 				onChange={(changed) => setDefaults({ ...defaults, ...changed })}
+				row={CheckRow}
 				value={defaults}
 				workspace={workspace}
 			/>
@@ -116,8 +117,8 @@ export const DEFAULTS = ["defaults"] as const;
 /**
  * The Settings part: the defaults' rows (see `DefaultsRows`), shown to a reader (Read) and changed by a caller with
  * Edit at once, each row only its own field (`setFields`: another editor's change to the others stays), unless the
- * screen showing them writes elsewhere (`readOnly`: defaults from above). The folder picker offers This device's home
- * or a folder on a machine. No Save.
+ * screen showing them writes elsewhere (`readOnly`: defaults from above). The folder picker offers a new scratch folder
+ * for each session or a folder on a machine. No Save.
  */
 export function DefaultsSettings({
 	workspace,
@@ -151,11 +152,13 @@ function DefaultsRows({
 	value,
 	onChange,
 	disabled = false,
+	row: Row = SwitchRow,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly value: SessionDefaults;
 	readonly onChange: ((changed: Partial<SessionDefaults>) => void) | undefined;
 	readonly disabled?: boolean;
+	readonly row?: typeof CheckRow;
 }) {
 	const held = useSessionModels(workspace, "new");
 	const models = held.kind === "ready" ? held.rows : undefined;
@@ -173,20 +176,17 @@ function DefaultsRows({
 				/>
 				<ValueRow
 					control={
-						onChange === undefined ? (
-							<LocationWords look="row" value={value.location} workspace={workspace} />
-						) : (
-							<LocationPickerView
-								look="row"
-								onChange={(location) => onChange({ location })}
-								value={value.location}
-								workspace={workspace}
-							/>
-						)
+						<LocationPickerView
+							look="row"
+							onChange={onChange === undefined ? undefined : (location) => onChange({ location })}
+							takes="choice"
+							value={value.location}
+							workspace={workspace}
+						/>
 					}
 					label={t("folderRow")}
 				/>
-				<SwitchRow
+				<Row
 					checked={value.shared}
 					data={{ "data-sessions-shared": "" }}
 					disabled={disabled}

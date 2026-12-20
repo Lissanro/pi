@@ -18,6 +18,7 @@ export const catalog = {
 		unknownError: "Etwas ist schiefgelaufen.",
 		notReachable: "Dies ist von hier aus nicht erreichbar.",
 		tickPresent: "Anwesend",
+		tickRequest: "Anfragen",
 		tickMake: "Erstellen",
 		tickMove: "Verschieben",
 		tickHide: "Deaktivieren",
@@ -25,6 +26,19 @@ export const catalog = {
 		tickShare: "Teilen",
 		tickSetHome: "Startseite für alle festlegen",
 		tickChange: "Gruppe verwalten",
+		requestPlaceUnavailable: "Der Arbeitsbereich ist nicht verfügbar.",
+		requestAskerUnavailable: "Die anfragende Person ist nicht mehr verfügbar.",
+		requestTypeUnavailable: "Dieser Anfragetyp ist nicht verfügbar.",
+		requestLifetime: "Die Anfrage kann nicht so lange offen bleiben.",
+		requestRecipients: "Mindestens eine der ausgewählten Personen darf diese Anfrage nicht beantworten.",
+		requestNobody: "Niemand darf diese Anfrage beantworten.",
+		requestQuorum: "Diese Anfrage benötigt mehr Antworten, als es Empfänger gibt.",
+		requestSettled: "Diese Anfrage ist bereits abgeschlossen.",
+		requestExpired: "Diese Anfrage ist abgelaufen.",
+		requestNotReadable: "Diese Anfrage ist nicht mehr verfügbar.",
+		requestInputInvalid: "Die Angaben zur Anfrage sind ungültig.",
+		requestAnswerInvalid: "Die Antwort ist ungültig.",
+		requestChooseAnswer: "Wähle eine der angebotenen Antworten.",
 		notOffered:
 			"Diese Person kann hier nicht hinzugefügt werden: Weise ihr zuerst eine Rolle an einem gemeinsamen Ort zu oder lade sie ein.",
 		groupNotOffered:
@@ -56,8 +70,10 @@ export const catalog = {
 		stillMaking: "Dies wird noch eingerichtet. Versuche es gleich noch einmal.",
 		restoreFromNearest:
 			"Stelle dies vom nächsten übergeordneten Arbeitsbereich wieder her, der nicht archiviert ist.",
-		mayNotMove: "Zum Verschieben benötigst du das Recht Verschieben hier und am bisherigen Ort.",
-		mayNotMoveWorkspace: "Zum Verschieben benötigst du das Recht Verschieben am bisherigen und am neuen Ort.",
+		mayNotMove:
+			"Zum Verschieben benötigst du das Recht Verschieben hier und am bisherigen Ort sowie die Rolle Admin dafür.",
+		mayNotMoveWorkspace:
+			"Zum Verschieben benötigst du das Recht Verschieben am bisherigen und am neuen Ort sowie die Rolle Admin dafür.",
 		notMovedHere: "Dieser Typ von Arbeitsbereich kann nicht hierher verschoben werden.",
 		moveIntoItself:
 			"Ein Arbeitsbereich kann nicht in sich selbst oder in einen untergeordneten Arbeitsbereich verschoben werden.",
@@ -126,6 +142,19 @@ export const catalog = {
 		policyNoSuchField: "Diese Art hat kein solches Feld.",
 		policyFieldInvalid: "Kein gültiger Wert für dieses Feld.",
 		policyNoLock: "Diese Art nimmt Werte, aber keine Sperre.",
+		policyNotAThing: 'Kein Name eines Dings: Schreibe "<kind>:<key>" oder "<kind>".',
+		policyFieldOverridden: (by: string): string =>
+			by === "admin"
+				? "Stattdessen durch die Geräterichtlinie gesetzt."
+				: by === "organization"
+					? "Stattdessen durch die Richtlinie deiner Organisation gesetzt."
+					: "Stattdessen in pi.json gesetzt.",
+		policyPushUnanswered: "Die Übernahme wurde nicht abgeschlossen.",
+		policyPushFailed: "Die Übernahme ist fehlgeschlagen. Sie wird erneut versucht.",
+		policyLockWaiting: (seed: string): string => `Wartet auf ${seed}`,
+		policyLockFieldFailed: (field: string): string => `${field} kann nicht angewendet werden`,
+		policyLockNotHeld: "Der Speicher hält den festgelegten Wert nicht.",
+		policyLockFailed: "Es konnte nicht angewendet werden.",
 		policyNeedsRuns: (field: string): string =>
 			`Bei dieser Art lässt sich nur das Anlegen verbieten: nichts zu ${field === "deny" ? "verbieten" : "erlauben"}, daher ist sie nicht verfügbar.`,
 		policyKept: (by: string) =>

@@ -3,7 +3,8 @@
 // `onAdded`, the sheet closed, its maker's Admin row on the new thing; a paste past the search's wire bound stops at
 // it; Back closes the sheet first; an `onAdded` navigating to the thing made stays there; More lists the model
 // providers as one row, its kinds a step of their own (back to the list, a kind's make step back to the step), the
-// search finding a kind by name. Its steps in Team (a place): a Session picked the moment its row shows goes to the
+// search finding a kind by name; narrowed to the model providers, "Model providers" (their one plugin) heads them, not
+// Things, and neither there nor in their step does a row name it. Its steps in Team (a place): a Session picked the moment its row shows goes to the
 // start screen; on a phone a drawer; a blank name holds Make with its line and the name stops at its bound; `opens`:
 // what was made opens in the sheet's entry (Back lands where the person was), a make answered after Back opens nothing.
 // In a session (its workspace kind folds configuration): Document and Board recommended, configuration kinds under
@@ -15,9 +16,19 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { QUERY_MAX } from "@earendil-works/p4/v1";
+import { AgentToolsV1 } from "@earendil-works/p4/v1/harness";
 import { BROWSER_SKIP, ids, type PageWorld, PHONE, pageWorld } from "@earendil-works/p4/v1/testing";
 import { TRACK_TRAVERSALS, TRAVERSALS_SETTLED } from "../../../test/held-traversals.ts";
-import { EVERY_ROLE, gatedFrames, gateFrames, onPages, releaseFrames, THINGS_PROBE } from "../../../test/page-tools.ts";
+import {
+	EVERY_ROLE,
+	gatedFrames,
+	gateFrames,
+	heldFrames,
+	onPages,
+	PAINTED,
+	releaseFrames,
+	THINGS_PROBE,
+} from "../../../test/page-tools.ts";
 import { eventually } from "../../../test/until.ts";
 
 describe("the add dialog", { skip: BROWSER_SKIP }, () => {
@@ -72,16 +83,16 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 				const step = `[data-things-interface-step="${PROVIDER}"]`;
 				await w.shows(`${step} [data-things-make="${ANTHROPIC}"]`);
 				assert.ok((await listed(w, step, "data-things-make")).length > 1);
+				// Its kinds all come from the providers plugin: no row names it.
+				assert.equal(await browser.text(`${step} [data-things-make="${ANTHROPIC}"]`), "Anthropic");
 				await browser.click(`${step} [data-things-make="${ANTHROPIC}"]`);
 				await w.shows(`[data-things-make-step="${ANTHROPIC}"]`);
-				assert.equal(await browser.text("[data-things-make-back]"), "Model provider");
+				await w.shows(`[data-things-make-back][aria-label="Back to Model provider"]`);
+				await w.shows(`[data-things-make-name-open][aria-label="Rename: Anthropic"]`);
 				// Its sign-in's rows shown first: the centred dialog grows as they come, moving its back control.
 				await w.shows(`[data-things-make-step="${ANTHROPIC}"] [data-providers-method-item]`);
-				await browser.settled("[data-things-make-back]");
-				await browser.click("[data-things-make-back]");
-				await w.shows(step);
-				await browser.settled("[data-things-interface-back]");
-				await browser.click("[data-things-interface-back]");
+				await w.shows("[data-things-make-go]:disabled");
+				await backThroughGroup(w, PROVIDER);
 				await w.shows(row);
 				// The search still finds a kind by its own name.
 				await browser.type("[data-things-add-query]", "anthropic");
@@ -95,6 +106,22 @@ describe("the add dialog", { skip: BROWSER_SKIP }, () => {
 			}
 		});
 	}
+
+	it("narrowed to the model providers, heads them with their plugin's title, no row naming it", async () => {
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
+		try {
+			const { browser } = w.page;
+			await w.probe("add", { of: "providers" });
+			const anthropic = `[data-things-things] [data-things-make="${ANTHROPIC}"]`;
+			await w.shows(anthropic);
+			assert.ok((await listed(w, "[data-things-things]", "data-things-make")).length > 1);
+			assert.equal(await browser.text("[data-things-things] h4"), "Model providers");
+			assert.equal(await browser.text(anthropic), "Anthropic");
+			assert.deepEqual(browser.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
 
 	it("a paste past the search's wire bound stops at it: the dialog stays usable, nothing refused", async () => {
 		const w = await pageWorld({ plugins: [THINGS_PROBE] });
@@ -164,9 +191,26 @@ const PLACE = "pi.test-places.place";
 const PROVIDER = "pi.providers.model-provider";
 const ANTHROPIC = "pi.providers.anthropic";
 const TOOLS = "pi.tools.coding";
+const AGENT_TOOLS = `[data-things-interface="${AgentToolsV1.name}"]`;
 const BOARD = "pi.canvas.board";
 const WIDGET = "pi.html-widgets.widget";
 const DOCUMENT = "pi.markdown-documents.document";
+
+/** Back from a make step returns to its group, not straight to the top-level list. */
+async function backThroughGroup(w: PageWorld, group: string) {
+	const { browser } = w.page;
+	await browser.settled("[data-things-make-back]");
+	await browser.click("[data-things-make-back]");
+	await browser.wait('document.querySelector("[data-things-make-step]") === null');
+	assert.equal(
+		await browser.evaluate('document.querySelector("[data-things-interface-step]")?.dataset.thingsInterfaceStep'),
+		group,
+		"Back returns to the group that offered the kind",
+	);
+	await w.shows('[data-things-interface-back][aria-label="Back to All kinds"]');
+	await browser.settled("[data-things-interface-back]");
+	await browser.click("[data-things-interface-back]");
+}
 
 /** The kinds a part of the open sheet or menu lists, in order (`part`: its selector). */
 function listed(w: PageWorld, part: string, attribute: string): Promise<readonly string[]> {
@@ -230,6 +274,7 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 			const { browser } = w.page;
 			await w.probe("add-start", { start: PLACE });
 			await w.shows("[data-things-make-name-open]");
+			assert.ok(await w.gone("[data-things-make-back]"), "a direct start has no earlier step");
 			// Pressed once the sheet's open has put the focus on its close button (coming after the press, it would take
 			// the focus from the field, which then closes).
 			await browser.wait(`document.activeElement?.hasAttribute("data-sheet-close") === true`);
@@ -270,6 +315,32 @@ describe("the add sheet's steps", { skip: BROWSER_SKIP }, () => {
 			await browser.back();
 			await browser.wait(`location.href === ${JSON.stringify(start)}`);
 			assert.ok(await w.gone("[data-sheet-frame]"));
+		} finally {
+			await w.close();
+		}
+	});
+
+	it("one Document pick sends one make even when resizing replaces the frame", async () => {
+		const w = await pageWorld({ plugins: [THINGS_PROBE] });
+		try {
+			const { browser } = w.page;
+			await w.recordFrames();
+			await w.probe("add");
+			const pick = `[data-things-recommended] [data-things-make="${DOCUMENT}"]`;
+			await w.shows(pick);
+			await gateFrames(w.page, DOCUMENT);
+			await browser.click(pick);
+			await gatedFrames(w.page);
+			await browser.size(PHONE);
+			await w.shows('[data-sheet-frame="drawer"] [data-things-make-step]');
+			// Give the new step's effects a turn while the first call is still held.
+			await browser.evaluate(PAINTED);
+			const calls = (await heldFrames(w.page)).filter((frame) => frame.kind === "call");
+			assert.equal(calls.length, 1, "one pick, one make");
+			await releaseFrames(w.page);
+			await browser.wait('document.querySelector("[data-added]").textContent !== ""');
+			assert.equal((await w.store((store, ctx) => store.madeBy(w.party, ids.kind(DOCUMENT), ctx))).length, 1);
+			assert.deepEqual(browser.errors, []);
 		} finally {
 			await w.close();
 		}
@@ -324,7 +395,7 @@ describe("the add sheet in a session", { skip: BROWSER_SKIP }, () => {
 				// document is, never configuration.
 				const fold = `${sheet} [data-things-configuration-fold]`;
 				await w.shows(`${fold}[data-things-configuration-fold="folded"][aria-expanded="false"]`);
-				assert.ok(await w.gone(`${sheet} [data-things-make="${TOOLS}"]`), "coding tools folded away");
+				assert.ok(await w.gone(`${sheet} ${AGENT_TOOLS}`), "agent tools folded away");
 				await w.shows(`${sheet} [data-things-things] [data-things-make="${WIDGET}"]`);
 				assert.deepEqual(
 					await listed(w, `${sheet} [data-things-things]`, "data-things-make"),
@@ -339,7 +410,7 @@ describe("the add sheet in a session", { skip: BROWSER_SKIP }, () => {
 				);
 				assert.equal(count, 3, "the document, board and widget drawn, the configuration folded");
 				await browser.click(fold);
-				const tools = `${sheet} [data-things-configuration] [data-things-make="${TOOLS}"]`;
+				const tools = `${sheet} [data-things-configuration] ${AGENT_TOOLS}`;
 				await w.shows(tools);
 				await w.shows(`${fold}[data-things-configuration-fold="open"][aria-expanded="true"]`);
 				assert.ok(await w.gone(`${tools}[data-things-configuration-mark]`), "no mark inside the fold");
@@ -347,11 +418,21 @@ describe("the add sheet in a session", { skip: BROWSER_SKIP }, () => {
 					await w.gone(`${sheet} [data-things-configuration] [data-things-make="${WIDGET}"]`),
 					"the widget not in the fold",
 				);
-				// A kind's make step and back: the fold still open.
+				// Through Agent tools to a kind's make step and back: the fold still open.
 				await browser.click(tools);
-				await w.shows(`[data-things-make-step="${TOOLS}"]`);
-				await browser.settled("[data-things-make-back]");
-				await browser.click("[data-things-make-back]");
+				await browser.click(`[data-things-interface-step="${AgentToolsV1.name}"] [data-things-make="${TOOLS}"]`);
+				// As with sign-in, wait for the form to load before aiming at the centred dialog's Back button.
+				await w.shows(`[data-things-make-step="${TOOLS}"] [data-things-make-go]:enabled`);
+				assert.ok(
+					await browser.evaluate(`(() => {
+						const frame = document.querySelector("[data-sheet-frame]");
+						const make = frame.querySelector("[data-things-make-go]");
+						const foot = make.parentElement;
+						return foot.offsetWidth === frame.clientWidth && make.offsetWidth < foot.offsetWidth;
+					})()`),
+					"the Make footer spans the sheet, its button stays inset",
+				);
+				await backThroughGroup(w, AgentToolsV1.name);
 				await w.shows(tools);
 				// The search ignores the fold: the matching kind in Things, marked; the fold's row gone.
 				await browser.type("[data-things-add-query]", "coding");
@@ -371,9 +452,11 @@ describe("the add sheet in a session", { skip: BROWSER_SKIP }, () => {
 		const w = await pageWorld({ plugins: [THINGS_PROBE] });
 		try {
 			await w.probe("add");
-			await w.shows(`[data-things-things] [data-things-make="${TOOLS}"]`);
+			await w.shows(`[data-things-things] ${AGENT_TOOLS}`);
 			assert.ok(await w.gone("[data-things-configuration-fold]"));
 			assert.ok(await w.gone("[data-things-configuration-mark]"));
+			await w.page.browser.click(AGENT_TOOLS);
+			await w.shows(`[data-things-make="${TOOLS}"]`);
 		} finally {
 			await w.close();
 		}

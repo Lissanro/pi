@@ -32,6 +32,27 @@
 	scrollbar-width: none;
 }
 
+.clear {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
+	min-block-size: var(--semantic-dimension-size-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+@media (hover: hover) {
+	.clear:hover {
+		color: var(--semantic-color-text-primary);
+	}
+}
+
+@media (width < 48rem) {
+	.clear {
+		min-block-size: var(--semantic-dimension-size-large);
+		min-inline-size: var(--semantic-dimension-size-x-large);
+	}
+}
+
 .group {
 	display: flex;
 	align-items: center;
@@ -159,6 +180,8 @@
 }
 
 .text {
+	/* A text's every line, past its box's height (its foreignObject draws overflowing content). */
+	overflow: visible;
 	font-family: var(--semantic-font-family-ui);
 	white-space: pre-wrap;
 	overflow-wrap: anywhere;
@@ -265,4 +288,14 @@
 .sentWhat {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+}
+
+/* A text item's shared editor, over the item: the base's editor in the item's colour and size. */
+.shared {
+	position: absolute;
+	pointer-events: auto;
+	outline: 1px dashed var(--semantic-color-focus-ring);
+	background: var(--semantic-color-background-canvas);
+	font-family: var(--semantic-font-family-ui);
+	line-height: 1.25;
 }

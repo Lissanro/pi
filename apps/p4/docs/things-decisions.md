@@ -101,7 +101,7 @@ not yet agreed; OPEN = undecided. Supersedes the overnight story ((scratch notes
 23. DECIDED: whoever brings a thing into a workspace accepts that everyone there may use it as its kind's first rows
     allow; only whoever has Set up edits ticks; "only for me" = link it into a workspace only you are in.
 24. DECIDED: Files and Terminals are their own things (one each in Pi); a machine keeps Work here (agents) and Manage.
-    Location is per conversation ({ machine, folder }), moved with the agents' `pi__sessions__session__edit` (its `location`; was `pi__sessions__agent__move`) (checked: machine visible here,
+    Location is per conversation ({ machine, folder }), moved with the agents' `pi__sessions__session__configure` (its `location`; was `pi__sessions__agent__move`) (checked: machine visible here,
     Work here) or by a person with Manage. Panes open from a workspace action bar (a registry kinds contribute to) at
     the conversation's location. One terminal, many viewers, each with their own handle.
 25. PROPOSED: a stream (terminal bytes, a download) holds its own reference as the person and closes when it is denied
@@ -2177,7 +2177,8 @@ builds it.
        blocks are lexed again as text arrives: the last, and the one before it while the last one's first line is
        incomplete (`#` alone is a heading, `#12959` continues the paragraph above). A reference link whose definition
        comes later resolves once the answer is committed.
-     - **Only rows near the viewport:** those within 1.5 viewports each way, between two spacers; a row's height
+     - **Only rows near the viewport** (superseded 2026-12-20, Mario: a plain list, no estimates; `sessions.md`, "The
+       list"): those within 1.5 viewports each way, between two spacers; a row's height
        measured in the commit that draws it, before the rows are placed again (a row far taller than its estimate
        drawn above the viewport moves the scroll position by the difference, the browser's anchoring: placed against
        the estimate, the range dropped the row and took it back within one commit until React gave up), its changes
@@ -3578,6 +3579,14 @@ builds it.
      - **Stored:** `pi.things.things` version 2 adds `keptBy` (`""`: nobody), `keptLayer`, `keptFile` and index
        `by_keeper` (keeper, file, thing), no data step; `ThingsStore` 19, `Things` 8, the lists 3, `Locate` and its
        source 5.
+     - **The keeper's loop** (`keepThingsFrom`): every verdict of a pass (keep, hold, refuse, wait, off, remove) is
+       decided from one read of the file's state and the keeper's rows before anything is written, so a pass never
+       acts on half a file; a key no layer names is removed only when every layer was read whole or is absent. Its
+       declarations (what policy judges) are withdrawn per id the moment a state no longer lets that entry win as
+       prepared, never per file, so an unrelated edit withdraws nothing; only a pass's new preparation brings one back.
+       The make commits the value the keeper prepared (placed once). A pass wakes on the file's generation, its kinds'
+       registrations (a hot reload's too), a restore's end, device policy's part for its kinds, and the keeper's own
+       dependencies.
 
 ## Device policy's restrictions in the things layer (ERNDL-1845, 2026-12-16)
 
@@ -3595,12 +3604,16 @@ builds it.
        implementing it (a third party's kind can't escape it by declaring no `restrict`) when the interface's owner
        lets policy restrict it (`thingInterface`'s `restrict`: model providers and machines, not key vaults); a seeded
        kind is never restricted (This device implements the machines' interface and exists whatever the policy).
+       Whether an interface may be restricted is read from its owner's registration, as the set of interfaces policy
+       may not restrict, not from each implementing kind's facts: an interface whose owner isn't registered (its plugin
+       reloading or off) binds meanwhile (fail closed, as a kind no plugin registers is held back), and an entry on an
+       unrestrictable interface is reported not applied whatever implements it.
      - **What a thing runs is a fact of its row, with a durable mark** (`runsState`, `runs`, `runsMark`): the owner marks
        before it writes and settles from its committed value after; the thing is closed for everyone from the mark's
        commit to the settle's. A second mark replaces a leftover one, so the row never reopens; a settle of an older
        token is dropped. Older rows start unjudged and a pass through the kind's `recover` hook settles them.
      - **Fail closed:** a restricting layer that can't be read with nothing held blocks every kind a restriction could
-       govern (restrictable, or of an interface policy may restrict: a key vault stays open); an entry that can't be
+       govern (restrictable, or of any interface but an unrestrictable one: a key vault stays open); an entry that can't be
        applied blocks its kind; no installed policy refuses `unavailable`.
      - **Stored:** `pi.things.things` version 3 adds `runsState` (unjudged by default), `runs`, `runsMark` and indexes
        `pending_runs` (state, kind, archived, thing) and `by_kind`, no data step; `ThingsStore` 20, `Things` 9, the
@@ -3609,3 +3622,60 @@ builds it.
      - **Cost:** a row's judgement is memoized per row, snapshot and registration (a lock's part, two map reads, on
        every call); a policy change re-judges the changed kinds' and things' rows by key, nothing else; an unchanged
        kind keeps its merged policy's object across installs, so listeners compare slices by identity.
+
+## A seeded kind's values and locks from the config files (ERNDL-1844, 2026-12-16)
+
+272. DECIDED (Mario, 2026-12-15, the configuration and policy design's answers "all as recommended", on [ERNDL-1844
+     Policy: values and locks](https://linear.app/earendil/issue/ERNDL-1844); target §4 "Device policy: a seeded kind's
+     values and locks"): **a seeded kind's thing takes values from `pi.json`, pushed per field when the file's field
+     changes, and a layer may lock them: a check at every store write's commit, the seed gated until the store reads
+     the locked values.**
+     - **Problem:** seeded switches and defaults lived only in the store: a Nix user couldn't declare "bash off", an
+       admin couldn't fix the `mcp.json` switches off, and a project's Override here turned bash back on.
+     - **Pushed on change, per field** (not once, not per entry): a person's later change stands until that field
+       changes in the file. The record (`PolicyPushed`) keeps the file value last pushed, so a field is pushed again
+       only when the file's differs; a record names what was pushed (B pushed, file now A: pushed again). It is cleared
+       before `apply` (a crash in between pushes again: the one at-least-once window) and written on `apply`'s answer
+       alone, never read back. Fields no layer names any more lose their records at the install that drops them; no
+       generation is stored (the config reader counts per process), a removal boundary lives in memory.
+     - **A lock is a value check at the commit** (`checkLocks` in each value field's store write, server code's
+       included), binding only the seeded thing: a write leaving the field as it is or writing the locked value passes.
+       It holds the same while the lock is requested (`gates`) and in force (`locked`), so nothing divergent lands
+       between a push's read and its settle. Not a check in `apply` alone: any writer (a page, an agent, another
+       plugin's server code) goes through the store.
+     - **The locked value is the stored form, bound before the push** (coding tools store `["write", "bash"]` for the
+       file's `["bash", "write"]`): every locked field frozen from the request until the pusher binds its converted
+       value; verified by a read, never inferred from a record or an earlier state. A whole-switch lock (a kind whose
+       lock withholds ticks) freezes every field, also those the file doesn't set.
+     - **A lock that can't apply:** the Pi's own is released (the person's file, their problem to fix); device policy's
+       or the organization's holds the seed closed (failing open would break the admin's intent). The deadline (a
+       minute from the request, the client's wait) belongs to the request, not to a wait, so a hanging push can't keep
+       a gate.
+     - **While locked:** the seed comes down everywhere (no hide, no quiet place keeps it out), other things of the
+       kind give no answer, hiding the seed is refused, the withheld ticks (`lock.withholds`, declared and checked at
+       registration) leave every rung's set while in force; server code keeps every tick.
+     - **Stored:** `pi.things.policy-pushed` version 1 (new: an older store opens with it empty, so its first start
+       pushes every entry once); `ThingsStore` 23 (its pushers' members).
+
+## Moving needs Share on what moves (2026-12-18)
+
+273. DECIDED (Armin, on the security review before the release): **a move needs Share's check on what moves**, beside
+     Move at both ends: `moveWorkspace` Share in the moved workspace, `moveThing` Share at `from` and Admin on the
+     thing as seen from there (`moveWorkspaceCheck`, `moveCheck`; `MovePreview`'s admission too). Supersedes the "let
+     in on the thing" rule of `moveThing`, which Share's check covers.
+     - **Problem:** a move decides who gets what moves, and the maker of a place is its Admin. An Editor at A made
+       project B in A (Admin of B as its maker), then moved a session S of A into B: the check asked only Move at A
+       and at B, and B's Admin row came down to S, past Private. A Private session they didn't see, its transcript,
+       its agent and its roles became theirs; a thing moved the same way gave them its Admin ticks (a model
+       provider's Configure). A session's agents, Editors with Move, could do it under a prompt injection.
+     - **Why Share:** moving changes who gets it as sharing does, so who may share it moves it; one sentence to
+       explain, the check Share already has. Rejected: refusing a move that raises the mover's own rung (compare the
+       rung before and after: Private, hidden-from-above, rows on things and capped rungs from above each a case to get
+       right, and a refusal hard to explain: "you may move this to X but not to Y"); it also left an Editor free to
+       carry a colleague's session out of a shared project.
+     - **The cost:** an Editor moves only what they may share (what they made, or were given Admin on); a session's
+       agents, Editors in it, no longer move their own session or what they made in it (they make it where it
+       belongs). Archive and Remove keep needing only Move above.
+     - **The page:** Move is offered only where Share's check holds: a place's own Share (`usePlaceActs`' `moveTo`,
+       the rail's and the Settings' Move), a thing row's `shares` (`RailRow.shares`, the row sheet, the thing's
+       Settings); a bare row never offers Move.

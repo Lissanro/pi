@@ -1,13 +1,13 @@
 /*
  * The person's own modal route (me-modal-route.tsx). On a desktop a modal of one size whatever its section, so moving
  * between sections never resizes it: as wide as the navigation and a medium content column beside it (the settings'
- * four columns, the keys editor's commands and keys), as tall as a long section wants, and never more than the window
+ * rows, the keys editor's commands and keys), as tall as a long section wants, and never more than the window
  * less the viewport's margins; the head and the groups of sections in a side navigation at its start, on the surface
  * and set off by a hairline, Sign out at its foot over a hairline; the chosen section beside it under a one-line head
  * (its heading, the close button), scrolling within the modal; a sheet opened over it dims it. On a phone a sheet at the
  * window's height on the page's own colour, in pages, its bar's buttons touch targets. Two kinds of line: the frame's
- * (the modal's edge, the navigation's, the line over Sign out) run edge to edge; the rows' run between rows only, where
- * the rows' text does. Elanor's tokens only.
+ * (the modal's edge, the navigation's, the line over Sign out) run edge to edge; the phone's rows are the kit's, with
+ * its lines, as a Settings face's. Elanor's tokens only.
  */
 .modal.modal {
 	/* The section's inset: its rows' text starts where its heading's does, a row's fill reaching past it. */
@@ -154,34 +154,6 @@
 }
 
 /*
- * The phone's list of sections (the kit's rows, which draw a line over a list and under each row, as on a Settings
- * face): a grouped list instead, its lines between rows only, none under a heading or after the last row, each where
- * the rows' text starts and ends (a row's padding in from its box).
- */
-:is(.group, .groups) > ul {
-	border-block-start: 0;
-}
-
-:is(.group, .groups) > ul > li {
-	border-block-end: 0;
-}
-
-:is(.group, .groups) > ul > li + li::before {
-	position: absolute;
-	inset-block-start: 0;
-	inset-inline: var(--semantic-dimension-space-padding-small);
-	border-block-start: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
-	content: "";
-	pointer-events: none;
-}
-
-/* A row's fill (hovered, focused) takes the place of the lines at its edges. */
-:is(.group, .groups) > ul > li:has(> :is(a, button):is(:hover, :focus-visible))::before,
-:is(.group, .groups) > ul > li:has(> :is(a, button):is(:hover, :focus-visible)) + li::before {
-	visibility: hidden;
-}
-
-/*
  * The phone's sheet: the window's height below the window's own controls in an app (as the things plugin's sheet
  * frame's drawer, whose module the chrome can't share), the page's colour (it is the screen while open).
  */
@@ -201,7 +173,7 @@
 	overflow-x: clip;
 }
 
-/* The bar: Back at the start, the page's title in the middle, the close button at the end, each button 48 px. */
+/* The bar: Back at the start, the page's title in the middle, and a matching inset at the end. */
 .sheetBar {
 	display: grid;
 	flex: none;
@@ -224,15 +196,20 @@
 	white-space: nowrap;
 }
 
-.sheetClose {
-	grid-column: 3;
-}
-
-/* The list's page: the head, the groups of sections, then Sign out, the gap between groups of rows. */
+/*
+ * The list's page: the head, the groups of sections, then Sign out. No gap of its own: each group's heading brings the
+ * room above it (the kit's), and Sign out, a list of no heading, as much room above it.
+ */
 .groups {
 	display: flex;
 	flex-direction: column;
-	gap: var(--semantic-dimension-space-flow-medium);
+}
+
+.phoneSignOut {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	padding-block-start: var(--semantic-dimension-space-padding-xxx-large);
 }
 
 /* The head's initial where the rows' icons start. */

@@ -17,7 +17,7 @@ import {
 	str,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { ListedFolder, ListedMachine } from "./listed-location.ts";
+import { ListedFolder, ListedMachine, LookWithin } from "./listed-location.ts";
 import { LookStatus } from "./look-status.ts";
 import { promptPlugin } from "./plugin.ts";
 
@@ -78,8 +78,9 @@ export const SkillOrder = ordered(SkillRow, { key: ["source", "path"], order: ["
 export const SkippedOrder = ordered(SkippedRow, { key: ["source", "path"], order: ["position"] });
 
 /**
- * The skills at `machine`'s `folder` (`""`: the machine's home), for a person with Use on the machine at `workspace` or
- * a session's agents with Work there, else denied with the machine rule's message.
+ * The skills at `machine`'s `folder` (`""`: the machine's home), for a person with Use on the machine at `workspace` (or
+ * Read, with `folder` in the place's folders) or a session's agents with Work there, else denied with the words of the
+ * rule that refused.
  */
 export const SkillsList = promptPlugin.remote("skills-list", {
 	// `skills` and `skipped` are lists, how the look stands `status`; a folder or path in either system's spelling
@@ -88,6 +89,6 @@ export const SkillsList = promptPlugin.remote("skills-list", {
 	params: { workspace: WorkspaceId, machine: ListedMachine, folder: ListedFolder },
 	hostAddress: () => Server(),
 	// The machine's kind, from the server's answer: which connector reaches it.
-	admission: obj({ kind: KindName }),
+	admission: obj({ kind: KindName, within: LookWithin }),
 	state: { status: LookStatus, skills: listOf(SkillRow), skipped: listOf(SkippedRow) },
 });

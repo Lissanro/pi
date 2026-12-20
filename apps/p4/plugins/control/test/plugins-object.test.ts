@@ -5,7 +5,7 @@
 // and answers the record's number; `supervised` is the base's, and `restart()` restarts a supervised server after its
 // answer and is refused on one no supervisor would start again, and on a checkout the server would not start on (the
 // base's start check), saying each problem; the chip's status and each plugin's state are served, the lists told row
-// by row, the plugin folders a window at a time (`more` grows it, and a later holder gets the grown window); one listed
+// by row (the errors pages hit among them), the plugin folders a window at a time (`more` grows it, and a later holder gets the grown window); one listed
 // plugin's details, texts and topics are read through the base's reader at its row's location (an unknown row, or a
 // topic it doesn't list, refused).
 
@@ -21,6 +21,7 @@ import {
 	type HostFailures,
 	isChordError,
 	type P4Principal,
+	type PageError,
 	type PluginMarks,
 	type PluginRow,
 	type PluginsPolicy,
@@ -31,9 +32,11 @@ import {
 	type ApplyResult,
 	type DiscoveryRows,
 	type OwedState,
+	type PageErrorsView,
 	type PluginRows,
 	ServerRuntime,
 	type StartCheck,
+	type SwitchProjection,
 } from "@earendil-works/p4/v1/server";
 import { ids, owner as machineOwner, person, standInConfig, within } from "@earendil-works/p4/v1/testing";
 import { FollowedValue } from "../../../test/followed.ts";
@@ -52,6 +55,24 @@ const recordOf = (seq: number): ApplyRecord => ({
 	restartNeeded: [],
 	comparison: { kind: "compared" },
 });
+
+/** An error pages hit in plugin `a`. */
+const PAGE_ERROR: PageError = {
+	id: 1,
+	plugin: ids.pluginPath("a"),
+	kind: "render",
+	message: "TypeError: x",
+	where: "web.tsx:1:2",
+	component: "A",
+	stack: ["at A (a/web.tsx:1:2)"],
+	count: 1,
+	pages: 1,
+	first: ids.epochMs(1),
+	last: ids.epochMs(1),
+	by: { kind: "person", person: ids.person("ann") },
+	name: "Ann",
+	owner: true,
+};
 
 /** A plugin folder with a README, a CHANGELOG and topics, which the rows point at. */
 let folder: string;
@@ -105,7 +126,9 @@ function base(supervised = false, check: StartCheck = { kind: "ready" }) {
 		discovery: new FollowedValue<DiscoveryRows>({ plugins: [rowOf("a")], problems: [] }),
 		applied: new FollowedValue<AppliedIdentity>({ kinds: {} }),
 		owed: new FollowedValue<OwedState>({ plugins: {}, repositories: [] }),
+		projection: new FollowedValue<SwitchProjection>([]),
 		failures: new FollowedValue<HostFailures[]>([{ host: { kind: "server" }, failed: [] }]),
+		pageErrors: new FollowedValue<PageErrorsView>({ errors: [], dropped: 0 }),
 		lastApply: new FollowedValue<ApplyRecord | null>(null),
 		policy: new FollowedValue<PluginsPolicy>({ ownFolder: { on: true, origin: null }, change: { kind: "same" } }),
 	};
@@ -125,8 +148,10 @@ function base(supervised = false, check: StartCheck = { kind: "ready" }) {
 			marks: values.marks.attach,
 			discovery: values.discovery.attach,
 			failures: values.failures.attach,
+			pageErrors: values.pageErrors.attach,
 			applied: values.applied.attach,
 			owed: values.owed.attach,
+			projection: values.projection.attach,
 			lastApply: values.lastApply.attach,
 			policy: values.policy.attach,
 			recordBases: () => void asked.recordBases++,
@@ -217,14 +242,18 @@ describe("pi.control.plugins", () => {
 		await w.host.root(
 			async (ctx) => {
 				const ref = await ctx.get(ControlPlugins, {});
-				// The lists' values only while a list is watched; the discovery once, for the plugin sources' rows (each
-				// source's plugins: their object is live from the start).
+				// The lists' values only while a list is watched; the discovery and what is owed for `toApply` (over every
+				// row), the discovery once more for the plugin sources' rows (each source's plugins: their object is live
+				// from the start).
 				assert.deepEqual(observers(), {
 					marks: 1,
-					discovery: 1,
+					discovery: 2,
 					failures: 1,
+					pageErrors: 0,
 					applied: 0,
-					owed: 0,
+					owed: 1,
+					// The details' switches, from the start.
+					projection: 1,
 					lastApply: 1,
 					policy: 1,
 				});
@@ -262,6 +291,11 @@ describe("pi.control.plugins", () => {
 					{ plugin: "a", hostKey: "server", host: { kind: "server" }, lines: ["a: broken"] },
 				]);
 				assert.deepEqual(ref.plugins.value.rows[0]?.state, { kind: "failed", changedSince: true });
+				// The errors pages hit, a row each, while watched; a plugin with some stays loaded (it runs).
+				(await ref.pageErrors.watch(ctx)).start(async () => {});
+				b.values.pageErrors.set({ errors: [PAGE_ERROR], dropped: 0 });
+				await until(ref.pageErrors, (list) => list.rows.length === 1, within("the page error", ctx));
+				assert.deepEqual(ref.pageErrors.value.rows, [PAGE_ERROR]);
 				await until(ref.status, (status) => status.kind === "failed", within("the chip's failure", ctx));
 				assert.deepEqual(ref.status.value, { kind: "failed", count: 1 });
 				// The device policy over plugins, followed: a problem in its file is the chip's, below a failure.

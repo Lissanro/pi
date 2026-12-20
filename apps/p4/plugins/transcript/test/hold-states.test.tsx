@@ -25,8 +25,6 @@ import { useSessionAgent } from "@earendil-works/p4/v1/web/sessions";
 import { waitFor } from "@testing-library/dom";
 import type { StepsSpot } from "../contract.web.ts";
 import { ConversationModels } from "../conversation-model.ts";
-import { RowEstimator } from "../list/estimate.ts";
-import { KeptHeights } from "../list/heights.ts";
 import { FRAMES } from "../live-store.ts";
 import { messages } from "../messages.ts";
 import { SessionComposerView } from "../session-composer.tsx";
@@ -64,19 +62,24 @@ function sessionPage(serve: readonly StandIn[] = [], agentTicks: readonly string
 					},
 				],
 			},
-			// `ErrorLine`, the things plugin's; the transcript's own catalogs, which a host's words may come from.
-			builtIns: ["things", "transcript"],
+			// `ErrorLine`, the transcript's catalogs for a host's words, and the registry its detail picker joins.
+			builtIns: ["things", "transcript", "preferences"],
 			serve,
 		},
 		context,
 	);
 }
 
+/** The refusal belongs on the screen, never in the page's error reports. */
+async function closeChecked(page: PageStandIns | undefined): Promise<void> {
+	if (page === undefined) return;
+	await page.close(context);
+	assert.deepEqual(page.errors, []);
+}
+
 /** The transcript's parts, as its page facet makes them. */
 const transcriptParts = () => ({
 	models: new ConversationModels(FRAMES),
-	heights: new KeptHeights(),
-	estimator: new RowEstimator(),
 	visits: new Map(),
 });
 
@@ -87,7 +90,7 @@ describe("a conversation's hold that failed", () => {
 		page = await sessionPage();
 	});
 
-	afterEach(() => page.close(context));
+	afterEach(() => closeChecked(page));
 
 	it("the transcript says why, not that the reader can't read it", async () => {
 		const parts = transcriptParts();
@@ -126,6 +129,8 @@ function feed(admit: Admit<typeof AgentConversation, P4Principal>): StandIn {
 						calls.answer({ contract: AgentConversation.name, params, method: "take", args }, ctx),
 					compact: (args, ctx) =>
 						calls.answer({ contract: AgentConversation.name, params, method: "compact", args }, ctx),
+					cancelCompaction: (args, ctx) =>
+						calls.answer({ contract: AgentConversation.name, params, method: "cancelCompaction", args }, ctx),
 					abort: (ctx) =>
 						calls.answer({ contract: AgentConversation.name, params, method: "abort", args: undefined }, ctx),
 				}),
@@ -145,7 +150,7 @@ describe("a conversation's hold refused with words", () => {
 		page = await sessionPage([feed(() => constant(deny("no access to this conversation", words)))]);
 	});
 
-	afterEach(() => page.close(context));
+	afterEach(() => closeChecked(page));
 
 	it("the transcript says the host's words", async () => {
 		page.render(
@@ -178,7 +183,7 @@ const AGENT_READ = ["settings", "model", "main"] as const;
 describe("the session's composer: Send on the feed, the agent thing held", () => {
 	let page: PageStandIns | undefined;
 
-	afterEach(() => page?.close(context));
+	afterEach(() => closeChecked(page));
 
 	/** The composer of the conversation, the agent thing let in with `agentTicks`. */
 	async function composer(agentTicks: readonly string[], failing?: string) {

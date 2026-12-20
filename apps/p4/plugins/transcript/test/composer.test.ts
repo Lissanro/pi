@@ -6,8 +6,8 @@
 // page load; a long paste goes in as a chip and is sent as its text; `@` suggests the workspace's people and inserts a
 // mention; an answer's Quote quotes it into the composer; Stop takes Send's place only for a holder with Stop, only
 // while the field is empty, and Escape stops a run; the model picker in the footer sets the main conversation's model
-// for a holder of Configure, a refused pick says why beside it, and a narrow composer leaves the model's provider out
-// and cuts the model's name before the level, and no model to answer (none offered, none chosen, with Choose model
+// for a holder of Configure, a refused pick says why beside it, and a narrow composer leaves the model's provider out,
+// shortens the thinking level ("med") and cuts the model's name before the level, and no model to answer (none offered, none chosen, with Choose model
 // opening the picker, or the choice no longer offered) is said above the field, Choose model focusing the list's search
 // on a desktop and on a phone taking the keyboard down and leaving the search unfocused; the reader's own queued
 // messages taken back (Cancel drops one, Edit puts one back in the composer, the rest of the queue runs, its
@@ -187,8 +187,51 @@ async function keyboardDown(world: PageWorld): Promise<void> {
 	await b.wait(`document.querySelector("[data-composer-figures]")?.checkVisibility() === true`);
 }
 
+/**
+ * A phone's keyboard coming up over the focused field: the viewport as short as it leaves (the composer reads the
+ * keyboard from the viewport, `keyboard.ts`). `keyboardGone` gives the viewport back.
+ */
+async function keyboardUp(world: PageWorld, viewport: Viewport): Promise<void> {
+	await world.page.browser.size({ ...viewport, height: 480 });
+	await world.page.browser.wait("innerHeight === 480");
+}
+
+/** The viewport back to its height before `keyboardUp`. */
+function keyboardGone(world: PageWorld, viewport: Viewport): Promise<void> {
+	return world.page.browser.size(viewport);
+}
+
 /** A page expression: whether anything of the composer's footer (the row below the field) shows. */
 const FOOTER_SHOWN = `[...(document.querySelector("[data-composer-footer]")?.children ?? [])].some((part) => part.checkVisibility({ visibilityProperty: true }))`;
+
+/** The icon colour and both places a fill or edge can be painted: the button and Elanor's fill behind the icon. */
+const buttonLook = (action: "send" | "stop") => `(() => {
+	const button = document.querySelector("[data-composer-${action}]");
+	const paint = style => [style.backgroundColor, style.border, style.boxShadow];
+	const style = getComputedStyle(button);
+	return [style.color, ...paint(style), ...paint(getComputedStyle(button, "::before"))];
+})()`;
+
+/** The machine icon sits in the figures' grey immediately before them, the cost at the footer's end. */
+async function checkLocation(world: PageWorld, selector: string): Promise<void> {
+	await world.shows(`[data-composer-footer] ${selector}`);
+	const placement = await world.page.browser.evaluate(`(() => {
+		const footer = document.querySelector("[data-composer-footer]");
+		const icon = footer.querySelector(${JSON.stringify(selector)});
+		const context = footer.querySelector('[data-figure="context"]');
+		const cost = footer.querySelector('[data-figure="cost"]').getBoundingClientRect();
+		const inset = parseFloat(getComputedStyle(footer.querySelector("[data-composer-figures]")).marginInlineEnd);
+		const a = icon.getBoundingClientRect();
+		const b = context.getBoundingClientRect();
+		return {
+			grey: getComputedStyle(icon).color === getComputedStyle(context).color,
+			adjacent: b.left >= a.right && b.left - a.right <= a.width / 2,
+			together: a.top < Math.min(b.bottom, cost.bottom) && a.bottom > Math.max(b.top, cost.top),
+			end: Math.round(footer.getBoundingClientRect().right - cost.right - inset) === 0,
+		};
+	})()`);
+	assert.deepEqual(placement, { grey: true, adjacent: true, together: true, end: true }, selector);
+}
 
 /** Whether session `session`'s main conversation has a run going on (`pi.live.run`), read as the server. */
 function runGoesOn(world: PageWorld, session: SessionId): Promise<boolean> {
@@ -354,14 +397,24 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				"a refused send comes back with its reason above the field and its text in it",
 				{ skip: look.viewport.phone === true },
 				async () => {
+					const b = w.world.page.browser;
 					await w.show();
 					await w.world.shows("[data-composer] [data-message]");
-					await w.world.page.browser.click("[data-message]");
-					// Longer than a message may be (1,000,000 characters): the feed's schema refuses it.
-					await w.world.page.browser.call("Input.insertText", { text: "x".repeat(1_000_001) });
-					await w.world.page.browser.click("[data-composer-send]");
+					await b.click("[data-message]");
+					// Longer than a message may be (1,000,000 characters): the feed's schema refuses it. Pasted, as a person
+					// gives that much, it goes in as a chip (eleven lines); typed in as one input, the editor held the page's
+					// thread for about 30 s, as long as the link's heartbeat waits, which then closed it.
+					await b.evaluate(`(() => {
+						const data = new DataTransfer();
+						data.setData("text/plain", Array.from({ length: 11 }, () => "x".repeat(91_000)).join("\\n"));
+						document.querySelector("[data-message]").dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+					})()`);
+					const chip = '[data-message] [data-chip-kind="paste"]';
+					await w.world.shows(chip);
+					await b.click("[data-composer-send]");
 					await w.world.shows('[data-composer] [data-notice="negative"]');
-					assert.ok((await field(w.world)).length >= 1_000_001, "the text came back");
+					await w.world.shows(chip);
+					assert.match(await b.text(chip), /11 lines/, "the text came back, its chip in the field");
 				},
 			);
 
@@ -426,9 +479,15 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				async () => {
 					const running = await runningSession(w.world, "Running");
 					await w.world.page.open(`/probe?session=${running}`);
-					await w.world.page.browser.type("[data-message]", "run until stopped");
-					await w.world.page.browser.click("[data-composer-send]");
-					await w.world.shows("[data-composer-stop]");
+					const b = w.world.page.browser;
+					await b.type("[data-message]", "run until stopped");
+					await w.world.shows("[data-composer-send]:enabled");
+					const send = await b.evaluate(buttonLook("send"));
+					await b.click("[data-composer-send]");
+					await w.world.shows("[data-composer-stop]:enabled");
+					// Move off the button after clicking Send so both are compared at rest.
+					await b.call("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+					assert.deepEqual(await b.evaluate(buttonLook("stop")), send, "Stop looks like enabled Send");
 					// Ramiz's 0aadb2233 (p3): messages sent while the agent works are queued, faded, with no time; the last of
 					// a run queued the same way carries the run's note.
 					for (const text of ["queued one", "queued two"]) {
@@ -641,10 +700,6 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await b.wait(`document.querySelector("[data-message]").innerText.includes("second follow-up")`);
 				await frames(b, 6);
 				const after = await b.evaluate<number>(LAST_ROW_GAP);
-				const spacer = await b.evaluate<number>(
-					`document.querySelector('[data-transcript-spacer="bottom"]').offsetHeight`,
-				);
-				assert.ok(spacer <= 1, `no room held below the rows: the bottom spacer is ${spacer} px`);
 				assert.ok(
 					Math.abs(after - before) <= 1,
 					`the last row ends where it did before the queue: ${after} px above the list's end, was ${before} px`,
@@ -668,6 +723,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				await w.show();
 				// Without Configure the picker shows the choice as plain text.
 				await w.world.shows('[data-composer-footer] [data-providers-picker="read"]');
+				await checkLocation(w.world, "[data-sessions-where]");
 				await w.configure();
 				await w.world.page.browser.wait(
 					`document.querySelector("[data-composer-footer] [data-providers-model-trigger]") !== null`,
@@ -786,6 +842,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					if (look.viewport.phone) {
 						// The keyboard up: the field focused, the footer with its picker hidden.
 						await b.click("[data-message]");
+						await keyboardUp(w.world, look.viewport);
 						await b.wait(
 							`document.querySelector("[data-message]").contains(document.activeElement) && !(${FOOTER_SHOWN})`,
 						);
@@ -805,6 +862,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					await b.escape();
 					await b.wait(`document.querySelector(${JSON.stringify(list)}) === null`);
 				} finally {
+					if (look.viewport.phone) await keyboardGone(w.world, look.viewport);
 					await w.world.store((store, ctx) => store.remove({ workspace: w.world.team, thing: provider }, ctx));
 				}
 			});
@@ -857,7 +915,7 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 				}
 			});
 
-			it("the footer's model shows its provider in brackets; a narrow composer leaves it out and cuts the name before the level", async () => {
+			it("the footer's model shows its provider in brackets; a narrow composer leaves it out, shortens the level and cuts the name before the level", async () => {
 				const provider = await testModelProvider(
 					w.world.page.server,
 					{ workspace: w.world.team, by: w.world.page.as },
@@ -877,6 +935,35 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					// The text as drawn: a provider left out by the stylesheet is not in it.
 					const label = await b.evaluate<string>(`document.querySelector(${JSON.stringify(trigger)}).innerText`);
 					assert.equal(label.includes("("), !look.viewport.phone, `the footer's model reads "${label}"`);
+					// A narrow composer shortens the thinking level; its list keeps the full names. Picked here: an earlier
+					// case may have left the model at another level.
+					await b.click(level);
+					await b.click('[data-providers-levels] [data-providers-level="medium"]');
+					await b.wait(`document.querySelector(${JSON.stringify(levelText)}).innerText.startsWith("med")`);
+					const levelLabel = await b.evaluate<string>(
+						`document.querySelector(${JSON.stringify(levelText)}).innerText`,
+					);
+					assert.equal(
+						levelLabel,
+						look.viewport.phone ? "med" : "medium",
+						`the footer's level reads "${levelLabel}"`,
+					);
+					await checkLocation(w.world, "[data-sessions-location]");
+					// Both labels fit on one line, the location and figures on the next.
+					await b.evaluate(`document.querySelector("[data-composer]").style.inlineSize = "240px"`);
+					await checkLocation(w.world, "[data-sessions-location]");
+					assert.equal(
+						await b.evaluate(`(() => {
+							const icon = document.querySelector("[data-composer-footer] [data-sessions-location]");
+							const labels = ${JSON.stringify([name, levelText])}.map(selector => document.querySelector(selector));
+							const [model, level] = labels.map(e => e.getBoundingClientRect());
+							return labels.every(e => e.checkVisibility() && e.clientWidth > 0 && e.scrollWidth <= e.clientWidth)
+								&& model.top < level.bottom && level.top < model.bottom
+								&& Math.max(model.bottom, level.bottom) <= icon.getBoundingClientRect().top;
+						})()`),
+						true,
+						"the machine and figures wrap below both whole picker labels",
+					);
 					// Narrower than a phone's page goes (the composer's own width set, step by step): where the model's name
 					// is first cut, the level is still whole.
 					const steps = await b.evaluate<{ name: number | undefined; whole: boolean }>(

@@ -55,9 +55,10 @@
 	font: var(--semantic-typography-ui-secondary);
 }
 
-/* The Plugins app: the page below the title bar, as home's. */
+/* The Plugins app: the page below the title bar, as home's, inset from the window's sides (a phone's too). */
 .app {
 	padding-block: var(--semantic-dimension-space-padding-large);
+	padding-inline: var(--semantic-dimension-space-padding-medium);
 }
 
 .problem {
@@ -109,7 +110,28 @@
 
 /* A plugin's view: "‹ Plugins" at the column's start. */
 .up {
+	--semantic-color-background-fill-ghost-hover: var(--semantic-color-background-fill-ghost-neutral-hover);
+	--semantic-color-background-fill-ghost-active: var(--semantic-color-background-fill-ghost-neutral-active);
 	align-self: flex-start;
+	max-inline-size: 100%;
+	white-space: normal;
+	overflow-wrap: anywhere;
+	text-align: start;
+	min-block-size: var(--semantic-dimension-size-small);
+	color: var(--semantic-color-text-secondary);
+	font: var(--semantic-typography-ui-secondary);
+}
+
+@media (hover: hover) {
+	.up:hover {
+		color: var(--semantic-color-text-primary);
+	}
+}
+
+@media (width < 48rem) {
+	.up {
+		min-block-size: var(--semantic-dimension-size-large);
+	}
 }
 
 /* A plugin's README, Changelog or topic, rendered: selectable, at the rows' inset. */

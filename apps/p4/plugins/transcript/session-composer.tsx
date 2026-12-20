@@ -1,11 +1,12 @@
 // The composer wired to a conversation (`SessionComposer`, target §18), with its model picker, where it works (a computer
-// icon, its tooltip saying where; a press moves it with Configure) and figures.
+// icon, its tooltip saying where; a press moves it with Configure) and figures in its footer row (`ComposerFooterView`).
 // Nothing for a reader without Send (no disabled composer). On an archived subagent, a send by a reader with Archive
 // restores it first; a reader without Archive gets no composer there. Its model choice, the subagent's name and whether
 // it is archived are the conversation's own (`ConversationChoice`), so another conversation's activity renders it not.
 //
 // A pick and a send go out at once, unordered against each other: the session's settings reach the worker eventually,
-// so a send right after a pick may still go to the previous model.
+// so a send right after a pick may still go to the previous model. A send goes after the messages handed into its
+// conversation still on their way (`handed-sends.tsx`: a new session's first message).
 //
 // `/compact [instructions]` sent by a reader with Configure compacts the conversation's context instead of reaching the
 // agent (pi's built-in command); Compact context… in the command menu does the same. Both run through the composer's
@@ -25,9 +26,17 @@ import {
 	type AgentKind,
 	ConversationChoice,
 	type SendPart,
-	type WhenBusy,
 } from "@earendil-works/p4/v1/sessions";
-import { type Access, ErrorLine, type Held, useAction, useHeld, useMe, useMessages } from "@earendil-works/p4/v1/web";
+import {
+	type Access,
+	ErrorLine,
+	type Held,
+	useAction,
+	useHeld,
+	useHost,
+	useMe,
+	useMessages,
+} from "@earendil-works/p4/v1/web";
 import {
 	ModelCommands,
 	ModelPicker,
@@ -51,11 +60,15 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { DecideChatMode, useChatMode } from "./chat-mode.tsx";
 import { compactAsked } from "./compact-command.ts";
+import { ComposerFooterImpl } from "./composer-footer.tsx";
 import {
 	Composer,
+	ComposerFooterView,
 	type ComposerHandle,
 	type ComposerProps,
+	type SendHow,
 	type SessionComposerHandle,
 	type SessionComposerProps,
 } from "./contract.web.ts";
@@ -63,6 +76,7 @@ import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { conversationDraft } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
+import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
 import { type ModelSetter, useModelChoice } from "./model-choice.ts";
@@ -152,11 +166,24 @@ function Wired(
 		return <StateNotice action={action} key={noModel} live={answering} text={noModel} />;
 	}, [restores, unoffered, noModel, answering, choosable, t]);
 	const field = useRef<ComposerHandle>(null);
+	// A fill asked before the field shows (it waits for the holds above): kept, then made once the field's handle comes.
+	const pendingFill = useRef<string | undefined>(undefined);
+	const onField = useCallback((handle: ComposerHandle | null) => {
+		field.current = handle;
+		const text = pendingFill.current;
+		if (handle === null || text === undefined) return;
+		pendingFill.current = undefined;
+		handle.fill(text);
+	}, []);
 	useImperativeHandle(
 		props.ref,
 		(): SessionComposerHandle => ({
 			quote: (quote) => field.current?.quote(quote),
 			insert: (value) => field.current?.insert(value),
+			fill: (text) => {
+				if (field.current === null) pendingFill.current = text;
+				else field.current.fill(text);
+			},
 			// Read when asked: the field's handle answers it only while files can attach there.
 			get attach() {
 				return field.current?.attach;
@@ -168,23 +195,27 @@ function Wired(
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
-			<>
-				<FooterPicker
-					models={shownModels}
-					onChange={setter === undefined ? undefined : choice.choose}
-					picker={picker}
-					session={session}
-					value={choice.chosen ?? null}
-				/>
-				<SessionLocation conversation={conversation} look="icon" session={session} />
-				<ConversationFigures model={model} size={size} />
-			</>
+			<ComposerFooterView
+				BuiltIn={ComposerFooterImpl}
+				figures={<ConversationFigures model={model} size={size} />}
+				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
+				pickers={
+					<FooterPicker
+						models={shownModels}
+						onChange={setter === undefined ? undefined : choice.choose}
+						picker={picker}
+						session={session}
+						value={choice.chosen ?? null}
+					/>
+				}
+			/>
 		),
 		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
 	// one is out reaches the worker, which refuses it. One function while Configure stays.
+	const host = useHost();
 	const compactor = feed.can.configure;
 	const { overlap: compacting } = useAction(compactor);
 	const compact = useMemo<Compacting | undefined>(
@@ -192,7 +223,7 @@ function Wired(
 		[compactor, compacting],
 	);
 	const send = useCallback(
-		async (parts: readonly SendPart[], whenBusy: WhenBusy, ctx: Context) => {
+		async (parts: readonly SendPart[], { whenBusy, to }: SendHow, ctx: Context) => {
 			// Without Configure the text goes to the agent as typed.
 			const asked = compactAsked(parts);
 			if (asked !== undefined && compact !== undefined) {
@@ -203,10 +234,12 @@ function Wired(
 			}
 			// An archived subagent is restored before it gets the message (a refused restore sends nothing).
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
+			// After the messages handed into this conversation before it (a new session's first one, on its way).
+			await handedOut(host, session, conversation, ctx);
 			// The send's request id (the worker drops a repeat of it), no stored id.
-			return sender.submit({ parts: [...parts], whenBusy, requestId: uuidv7() }, ctx);
+			return sender.submit({ parts: [...parts], whenBusy, to, requestId: uuidv7() }, ctx);
 		},
-		[sender, restore, conversation, compact],
+		[sender, restore, conversation, compact, host, session],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.
@@ -227,9 +260,16 @@ function Wired(
 	);
 	useCompactContext(compact, setRefused);
 	const reader = useMe();
+	const person = reader?.kind === "person" ? reader.person : undefined;
 	// The reader's own queued messages a Stop withdrew come back into this draft.
 	const draft = conversationDraft(session, conversation);
-	useTakenBack(session, conversation, sender, reader?.kind === "person" ? reader.person : undefined, draft);
+	useTakenBack(session, conversation, sender, person, draft);
+	// Chat mode, the reader's own: in the main conversation only (a subagent's has a name), where people talk.
+	const mode = useChatMode(session, person);
+	const main = known !== undefined && known.name === null;
+	const chat = main ? mode : undefined;
+	// A subagent's composer names it.
+	const placeholder = name === undefined ? undefined : t("placeholderTo", name);
 	// Where the composer goes, a refused or failed agent thing or choice says so (the transcript's hold is ready).
 	const missing = hold.kind === "ready" ? own : hold;
 	if (missing?.kind === "failed") return <ErrorLine text={missing.error} />;
@@ -242,6 +282,9 @@ function Wired(
 				<ModelCommands models={shownModels} onChange={choice.choose} value={choice.chosen ?? null} />
 			)}
 			<MakeDefaultCommand models={shownModels} value={choice.chosen} workspace={session} />
+			{main && mode === undefined && person !== undefined ? (
+				<DecideChatMode person={person} session={session} />
+			) : null}
 			{configure === undefined ? null : (
 				<LocationCommand conversation={conversation} kind="conversation" session={session} />
 			)}
@@ -253,9 +296,10 @@ function Wired(
 				stop={busy ? stop : undefined}
 				footer={footer}
 				notice={notice}
-				placeholder={name === undefined ? undefined : t("placeholderTo", name)}
+				placeholder={chat?.on === true ? t("placeholderChat") : placeholder}
+				chat={chat}
 				header={header}
-				ref={field}
+				ref={onField}
 			/>
 		</>
 	);
