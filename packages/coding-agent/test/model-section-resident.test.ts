@@ -65,6 +65,34 @@ describe("model section resident identity", () => {
 		}
 	});
 
+	test("an explicit model switch probes immediately for the footer", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/GLM-5.2-744b.gguf" }] });
+		try {
+			await harness.session.setModel({
+				...harness.getModel(),
+				id: "declared-next",
+				name: "Declared Next",
+				baseUrl: "http://localhost:5000",
+			});
+			expect(stub.urls.length).toBeGreaterThan(0);
+			expect(harness.session.residentModelName).toBe("GLM-5.2-744b");
+
+			// A catalog that cannot determine the next resident must not leave the previous name displayed.
+			stub.set({ data: [{ id: "hosted-a" }, { id: "hosted-b" }] });
+			await harness.session.setModel({
+				...harness.getModel(),
+				id: "declared-other",
+				baseUrl: "http://localhost:5000",
+			});
+			expect(harness.session.residentModelName).toBeUndefined();
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
 	test("a swapped substrate is named by the next request, and an unchanged one stays byte-identical", async () => {
 		const harness = await createHarness();
 		await selfHostedModel(harness);

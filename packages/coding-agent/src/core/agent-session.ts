@@ -144,7 +144,13 @@ import {
 	parseMessageEditsAndSwipesWithSources,
 } from "./message-edit.ts";
 import { type BashExecutionMessage, bashExecutionToText, type CustomMessage, convertToLlm } from "./messages.ts";
-import { catalogIdMatches, isSelfHostedBaseUrl, probeModelCatalog, residentDisplayName } from "./model-catalog.ts";
+import {
+	catalogIdMatches,
+	isSelfHostedBaseUrl,
+	type ModelCatalogProbe,
+	probeModelCatalog,
+	residentDisplayName,
+} from "./model-catalog.ts";
 import { ModelRegistry } from "./model-registry.ts";
 import type { ModelRuntime } from "./model-runtime.ts";
 import { NestedToolCallRunner } from "./nested-tool-calls.ts";
@@ -2030,16 +2036,31 @@ export class AgentSession {
 			await new Promise<void>((resolve) => setTimeout(resolve, RESIDENT_MODEL_RETRY_DELAY_MS));
 			probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal));
 		}
-		if (probe.kind !== "resident") {
-			// Undetermined, or a server without a catalog endpoint: the declared model names the request.
-			this._residentModelIdentity = undefined;
-			section.resident = undefined;
-			return renderModelSection(section);
-		}
-		const id = probe.ids.find((candidate) => catalogIdMatches(candidate, model.id)) ?? probe.ids[0]!;
-		this._residentModelIdentity = residentDisplayName(id);
-		section.resident = this._residentModelIdentity;
+		this._applyResidentModelProbe(probe);
 		return renderModelSection(section);
+	}
+
+	/** Apply one catalog observation to the footer and the model section's live resident value. */
+	private _applyResidentModelProbe(probe: ModelCatalogProbe): void {
+		const section = this._baseSystemPromptOptions.model;
+		if (probe.kind !== "resident") {
+			this._residentModelIdentity = undefined;
+			if (section) section.resident = undefined;
+			return;
+		}
+		const id = probe.ids.find((candidate) => catalogIdMatches(candidate, this.agent.state.model.id)) ?? probe.ids[0]!;
+		this._residentModelIdentity = residentDisplayName(id);
+		if (section) section.resident = this._residentModelIdentity;
+	}
+
+	/** Observe an explicit model switch immediately; request probes handle retryable loading separately. */
+	private async _refreshResidentModel(): Promise<void> {
+		const model = this.model;
+		if (!model || isVirtualModel(model) || !isSelfHostedBaseUrl(model.baseUrl)) {
+			this._applyResidentModelProbe({ kind: "undetermined" });
+			return;
+		}
+		this._applyResidentModelProbe(await probeModelCatalog(model.baseUrl, this._catalogSignal(undefined)));
 	}
 
 	private _catalogSignal(signal: AbortSignal | undefined): AbortSignal {
@@ -5099,6 +5120,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(model);
 		this.agent.state.model = model;
 		this._refreshPromptModelOptions();
+		await this._refreshResidentModel();
 		this.sessionManager.appendModelChange(model.provider, model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(model.provider, model.id);
@@ -5163,6 +5185,7 @@ export class AgentSession {
 		// Apply model
 		this.agent.state.model = next.model;
 		this._refreshPromptModelOptions();
+		await this._refreshResidentModel();
 		this.sessionManager.appendModelChange(next.model.provider, next.model.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(next.model.provider, next.model.id);
@@ -5195,6 +5218,7 @@ export class AgentSession {
 		const thinkingLevel = this._getThinkingLevelForModelSwitch(nextModel);
 		this.agent.state.model = nextModel;
 		this._refreshPromptModelOptions();
+		await this._refreshResidentModel();
 		this.sessionManager.appendModelChange(nextModel.provider, nextModel.id);
 		if (options.persist) {
 			this.settingsManager.setDefaultModelAndProvider(nextModel.provider, nextModel.id);
