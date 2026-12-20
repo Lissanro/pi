@@ -77,7 +77,10 @@ async function refreshProvider(
 	});
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
+});
 
 describe("remote catalog provider", () => {
 	it("parses keyed catalogs, sends version headers, observes the refresh TTL, and supports forced refreshes", async () => {
@@ -245,6 +248,7 @@ describe("remote catalog provider", () => {
 	});
 
 	it("keeps a discovered model available when the next scoped catalog request times out", async () => {
+		vi.stubEnv("PI_DISABLE_CLOUD_PROVIDERS", "0");
 		const runtime = await ModelRuntime.create({
 			credentials: new InMemoryCredentialStore(),
 			modelsStore: new InMemoryModelsStore(),

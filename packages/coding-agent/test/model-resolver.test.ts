@@ -691,6 +691,8 @@ describe("resolveCliModel", () => {
 });
 
 describe("default model selection", () => {
+	afterEach(() => vi.unstubAllEnvs());
+
 	test("openai defaults track current models", () => {
 		expect(defaultModelPerProvider.openai).toBe("gpt-6.2-sol");
 		expect(defaultModelPerProvider["openai-codex"]).toBe("gpt-6.2-sol");
@@ -748,6 +750,7 @@ describe("default model selection", () => {
 	}
 
 	test("keeps Copilot available when registration rebuilds a recommendation overlay", async () => {
+		vi.stubEnv("PI_DISABLE_CLOUD_PROVIDERS", "0");
 		const id = "github-copilot";
 		const recommended = getBuiltinModels(id).find((model) => model.id !== defaultModelPerProvider[id])!;
 		const credentials = AuthStorage.inMemory();
@@ -784,6 +787,7 @@ describe("default model selection", () => {
 	test.each(["restricted", "allowed"])(
 		"checks the %s recommendation against the credential-filtered snapshot",
 		async (recommended) => {
+			vi.stubEnv("PI_DISABLE_CLOUD_PROVIDERS", "0");
 			const credentials = AuthStorage.inMemory({ gateway: { type: "api_key", key: "limited" } });
 			const runtime = await gatewayRuntime(credentials);
 			const models = ["first", "restricted", "allowed"].map((id) => ({ ...mockModels[0], provider: "gateway", id }));
