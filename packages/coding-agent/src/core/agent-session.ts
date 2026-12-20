@@ -135,6 +135,7 @@ import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extens
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import {
 	editBlockToMessage,
+	editedPartialRaw,
 	formatMessageContent,
 	formatMessageForEdit,
 	formatMessageForSwipe,
@@ -3161,6 +3162,18 @@ export class AgentSession {
 	 * its raw tokens. A previous failed edit can leave the latest version with no raw state; the
 	 * original stream is still in the session history and is the continuation source to reconstruct.
 	 */
+	private _rawToolCallSource(call: ToolCall): ToolCall | undefined {
+		for (const entry of this.sessionManager.getEntries()) {
+			if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+			const source = entry.message.content.find(
+				(candidate): candidate is ToolCall =>
+					candidate.type === "toolCall" && candidate.id === call.id && candidate.raw !== undefined,
+			);
+			if (source) return source;
+		}
+		return undefined;
+	}
+
 	private _withRawToolCallSources(
 		baseAssistant?: Pick<AssistantMessage, "api" | "provider" | "model" | "usage" | "timestamp"> & {
 			content?: AssistantMessage["content"];
@@ -3169,17 +3182,24 @@ export class AgentSession {
 		if (!baseAssistant?.content) return baseAssistant;
 		const content = baseAssistant.content.map((messageContent) => {
 			if (messageContent.type !== "toolCall" || messageContent.raw !== undefined) return messageContent;
-			for (const entry of this.sessionManager.getEntries()) {
-				if (entry.type !== "message" || entry.message.role !== "assistant") continue;
-				const source = entry.message.content.find(
-					(candidate): candidate is ToolCall =>
-						candidate.type === "toolCall" && candidate.id === messageContent.id && candidate.raw !== undefined,
-				);
-				if (source) return source;
-			}
-			return messageContent;
+			return this._rawToolCallSource(messageContent) ?? messageContent;
 		});
 		return { ...baseAssistant, content };
+	}
+
+	/** Recover a pre-existing raw-less partial without changing its edited arguments or entry identity. */
+	private _recoverRawToolCalls(message: AssistantMessage): AssistantMessage {
+		let recovered = false;
+		const content = message.content.map((block) => {
+			if (block.type !== "toolCall" || block.raw !== undefined) return block;
+			const source = this._rawToolCallSource(block);
+			if (!source) return block;
+			const raw = editedPartialRaw(source, block);
+			if (raw === undefined) return block;
+			recovered = true;
+			return { ...block, raw };
+		});
+		return recovered ? { ...message, content } : message;
 	}
 
 	/**
@@ -6832,10 +6852,14 @@ export class AgentSession {
 	 */
 	private _detectPrefillCandidate(): AgentMessage | undefined {
 		const last = this._continuationTail();
-		if (!last || !this._canPrefillContinue(last)) {
-			return undefined;
+		if (!last) return undefined;
+		const recovered = last.role === "assistant" ? this._recoverRawToolCalls(last) : last;
+		if (!this._canPrefillContinue(recovered)) return undefined;
+		if (recovered !== last) {
+			const entryId = this._findPersistedMessageEntryId(last);
+			if (entryId) this._entryIdsByMessage.set(recovered, entryId);
 		}
-		return last;
+		return recovered;
 	}
 
 	/**

@@ -980,7 +980,7 @@ function formatToolResultBlock(result: ToolResultMessage): string {
  * Build a `Message` from a parsed edit block and optional base assistant fields.
  * For new assistant messages (negative ids) baseAssistant must be provided.
  */
-function editedPartialRaw(original: ToolCall | undefined, edited: EditableToolCall): string | undefined {
+export function editedPartialRaw(original: ToolCall | undefined, edited: EditableToolCall): string | undefined {
 	if (!original?.raw) return undefined;
 	let raw = original.raw;
 	for (const [name, value] of Object.entries(edited.arguments)) {

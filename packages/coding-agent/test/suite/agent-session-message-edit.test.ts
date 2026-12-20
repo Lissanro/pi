@@ -747,6 +747,66 @@ describe("AgentSession.applyMessageEdits", () => {
 		await harness.session.continue();
 	});
 
+	it("recovers raw tokens for an existing raw-less partial version", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		const completeRaw =
+			"<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha</parameter></function></tool_call>";
+		const partialRaw = "<tool_call><function=write><parameter=path>/tmp/example.txt<parameter=content>alpha beta";
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					{
+						...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha" }, { id: "tc1" }),
+						raw: completeRaw,
+					},
+				],
+				{ stopReason: "toolUse" },
+			),
+			(context, options) => {
+				expect(options?.returnPrefill).toBe(true);
+				const last = context.messages.at(-1);
+				expect(last?.role).toBe("assistant");
+				if (last?.role !== "assistant" || !Array.isArray(last.content)) throw new Error("expected a prefill");
+				expect(last.content.find((block) => block.type === "toolCall")?.raw).toBe(partialRaw);
+				return fauxAssistantMessage(
+					[
+						{
+							...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha beta done" }, { id: "tc1" }),
+							raw: `${partialRaw} done</parameter></function></tool_call>`,
+						},
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+		]);
+		await harness.session.prompt("write");
+		const originalEntry = harness.sessionManager
+			.getBranch()
+			.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+		if (!originalEntry || originalEntry.type !== "message" || originalEntry.message.role !== "assistant") {
+			throw new Error("expected the original assistant entry");
+		}
+		if (!originalEntry.parentId) throw new Error("expected the original parent entry");
+		const partialWithoutRaw = {
+			...originalEntry.message,
+			stopReason: "aborted" as const,
+			content: originalEntry.message.content.map((content) => {
+				if (content.type !== "toolCall") return content;
+				const { raw: _raw, ...call } = content;
+				return { ...call, arguments: { ...call.arguments, content: "alpha beta" } };
+			}),
+		};
+		harness.sessionManager.branch(originalEntry.parentId);
+		harness.sessionManager.appendMessage(partialWithoutRaw);
+		harness.session.agent.state.messages = harness.sessionManager.buildSessionContext().messages;
+
+		await harness.session.continue();
+	});
+
 	it("marks an edited partial call done and continues with a fresh response", async () => {
 		const harness = await createHarness();
 		harnesses.push(harness);
