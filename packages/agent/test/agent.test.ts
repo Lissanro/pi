@@ -1355,6 +1355,73 @@ describe("Agent", () => {
 			expect(last.errorMessage).toContain("Prefill echo mismatch: tool call 0 name");
 		});
 
+		it("rejects an exact raw tool-call echo with no continuation tokens", async () => {
+			const bashTool: AgentTool = {
+				name: "bash",
+				label: "Bash",
+				description: "Run a command",
+				parameters: obj({ command: str() }),
+				async execute() {
+					return { content: [{ type: "text", text: "ok" }], details: {}, terminate: true };
+				},
+			};
+			const agent = new Agent({
+				initialState: { model: createCompletionsModel(), tools: [bashTool] },
+				streamFn: () => {
+					const stream = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						const message = createAssistantToolUseMessage([
+							{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw-" },
+						]);
+						stream.push({ type: "start", partial: message });
+						stream.push({ type: "done", reason: "toolUse", message });
+					});
+					return stream;
+				},
+			});
+			const prefill = {
+				...createAssistantToolUseMessage([
+					{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "l" }, raw: "<raw-" },
+				]),
+				stopReason: "aborted" as const,
+			};
+			agent.state.messages = [{ role: "user", content: "Hello", timestamp: Date.now() }];
+
+			await agent.continue(prefill);
+			const last = agent.state.messages.at(-1) as AssistantMessage;
+			expect(last.stopReason).toBe("error");
+			expect(last.errorMessage).toContain("Prefill echo mismatch");
+		});
+
+		it("rejects raw tool-call tokens that differ from the edited prefill", async () => {
+			const agent = new Agent({
+				initialState: { model: createCompletionsModel() },
+				streamFn: () => {
+					const stream = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						const message = createAssistantToolUseMessage([
+							{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "ls" }, raw: "<raw-old>" },
+						]);
+						stream.push({ type: "start", partial: message });
+						stream.push({ type: "done", reason: "toolUse", message });
+					});
+					return stream;
+				},
+			});
+			const prefill = {
+				...createAssistantToolUseMessage([
+					{ type: "toolCall", id: "tc-1", name: "bash", arguments: { command: "l" }, raw: "<raw-new>" },
+				]),
+				stopReason: "aborted" as const,
+			};
+			agent.state.messages = [{ role: "user", content: "Hello", timestamp: Date.now() }];
+
+			await agent.continue(prefill);
+			const last = agent.state.messages.at(-1) as AssistantMessage;
+			expect(last.stopReason).toBe("error");
+			expect(last.errorMessage).toContain("raw tokens do not match");
+		});
+
 		it("accepts a completed call name when the interrupted prefill had not received one", async () => {
 			const bashTool: AgentTool = {
 				name: "bash",

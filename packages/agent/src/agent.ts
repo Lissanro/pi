@@ -242,6 +242,7 @@ export function prefillEchoComplete(
 		if (prefillTc.raw !== undefined && prefillTc.raw.length > 0) {
 			if (partialTc.raw === undefined || partialTc.raw.length < prefillTc.raw.length) return false;
 			if (!partialTc.raw.startsWith(prefillTc.raw)) return false;
+			if (partialTc.raw.length === prefillTc.raw.length && prefill.stopReason !== "toolUse") return false;
 		}
 	}
 	return true;
@@ -610,6 +611,13 @@ export class Agent {
 				}
 				if (!partialTc.raw.startsWith(prefillTc.raw)) {
 					throw new Error(`Prefill echo mismatch: tool call ${i} raw tokens do not match the prefill.`);
+				}
+				// An exact partial-call echo contains no new tokens; a completed no-op call is a mismatch.
+				if (partialTc.raw.length === prefillTc.raw.length && prefill.stopReason !== "toolUse") {
+					if (partial.stopReason === "toolUse") {
+						throw new Error(`Prefill echo mismatch: tool call ${i} raw tokens have no continuation.`);
+					}
+					return;
 				}
 			}
 		}

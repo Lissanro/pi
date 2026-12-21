@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	editedPartialRaw,
 	formatMessageContent,
 	formatMessageForEdit,
 	isMessageEdit,
@@ -90,6 +91,73 @@ describe("message edit XML format", () => {
 				],
 			},
 		]);
+	});
+
+	it("substitutes edited strings inside complex tool arguments", () => {
+		const original = {
+			...fauxToolCall(
+				"edit",
+				{ path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "Three servers" }] },
+				{ id: "edit-1" },
+			),
+			raw: 'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "Three servers"}]',
+		};
+		const edited = {
+			...original,
+			arguments: { path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "3 servers" }] },
+		};
+		expect(editedPartialRaw(original, edited)).toBe(
+			'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "3 servers',
+		);
+	});
+
+	it("truncates GLM closing markers after an edited partial argument", () => {
+		const original = {
+			...fauxToolCall("write", { path: "/tmp/example.txt", content: "alpha beta" }, { id: "write-1" }),
+			raw: "write<arg_key>content</arg_key><arg_value>alpha beta</arg_value><|close|>tools<|sep|>",
+		};
+		const edited = { ...original, arguments: { ...original.arguments, content: "alpha" } };
+		expect(editedPartialRaw(original, edited)).toBe("write<arg_key>content</arg_key><arg_value>alpha");
+	});
+
+	it("truncates JSON and GLM closing markers after a complex edited argument", () => {
+		const original = {
+			...fauxToolCall(
+				"edit",
+				{ path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "Three servers" }] },
+				{ id: "edit-1" },
+			),
+			raw: 'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "Three servers"}]<|close|>tools<|sep|>',
+		};
+		const edited = {
+			...original,
+			arguments: { path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "3 servers" }] },
+		};
+		expect(editedPartialRaw(original, edited)).toBe(
+			'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "3 servers',
+		);
+	});
+
+	it("refuses raw continuation for unsupported structural argument edits", () => {
+		const original = {
+			...fauxToolCall(
+				"edit",
+				{ path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "one" }] },
+				{ id: "edit-1" },
+			),
+			raw: 'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "one"}]',
+		};
+		const edited = {
+			...original,
+			arguments: {
+				path: "/tmp/example.txt",
+				edits: [
+					{ oldText: "alpha", newText: "one" },
+					{ oldText: "beta", newText: "two" },
+				],
+			},
+		};
+		expect(editedPartialRaw(original, edited)).toBeUndefined();
 	});
 
 	it("formats an aborted assistant message with aborted=true", () => {
@@ -610,6 +678,56 @@ describe("AgentSession.applyMessageEdits", () => {
 		]);
 		await harness.session.prompt("write");
 		const edited = `<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_content>alpha beta</pi_tool_call_content></pi_tool_call></pi_edit>`;
+		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
+		await harness.session.continue();
+	});
+
+	it("continues an edited nested tool argument from its edited raw text", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		const originalRaw = 'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "Three servers"}]';
+		const editedRaw = 'edit<arg_key>edits</arg_key><arg_value>[{"oldText": "alpha", "newText": "3 servers"';
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					{
+						...fauxToolCall(
+							"edit",
+							{ path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "Three servers" }] },
+							{ id: "edit-1" },
+						),
+						raw: originalRaw,
+					},
+				],
+				{ stopReason: "aborted" },
+			),
+			(context, options) => {
+				expect(options?.returnPrefill).toBe(true);
+				const last = context.messages.at(-1);
+				expect(last?.role).toBe("assistant");
+				if (last?.role !== "assistant" || !Array.isArray(last.content)) throw new Error("expected a prefill");
+				expect(last.content.find((block) => block.type === "toolCall")?.raw).toBe(editedRaw);
+				return fauxAssistantMessage(
+					[
+						{
+							...fauxToolCall(
+								"edit",
+								{ path: "/tmp/example.txt", edits: [{ oldText: "alpha", newText: "3 servers done" }] },
+								{ id: "edit-1" },
+							),
+							raw: `${editedRaw} done"}]`,
+						},
+					],
+					{ stopReason: "toolUse" },
+				);
+			},
+		]);
+		await harness.session.prompt("edit");
+		const edited =
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="edit-1" name="edit" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_edits type="json">[{"oldText":"alpha","newText":"3 servers"}]</pi_tool_call_edits></pi_tool_call></pi_edit>';
 		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
 		await harness.session.continue();
 	});

@@ -980,22 +980,97 @@ function formatToolResultBlock(result: ToolResultMessage): string {
  * Build a `Message` from a parsed edit block and optional base assistant fields.
  * For new assistant messages (negative ids) baseAssistant must be provided.
  */
+function jsonStringContent(value: string): string {
+	return JSON.stringify(value).slice(1, -1);
+}
+
+/** Substitute changed string leaves in a JSON argument, rejecting edits that cannot be represented in raw. */
+function replaceEditedJsonStrings(
+	raw: string,
+	before: JsonValue | undefined,
+	value: JsonValue | undefined,
+): string | undefined {
+	let current = raw;
+	let cursor = 0;
+	let changed = false;
+	const visit = (previous: JsonValue | undefined, next: JsonValue | undefined): boolean => {
+		if (previous === next) return true;
+		if (typeof previous === "string" && typeof next === "string") {
+			const encodedBefore = jsonStringContent(previous);
+			const encodedNext = jsonStringContent(next);
+			if (encodedBefore.length === 0) return false;
+			const index = current.indexOf(encodedBefore, cursor);
+			if (index < 0) return false;
+			current = current.slice(0, index) + encodedNext + current.slice(index + encodedBefore.length);
+			cursor = index + encodedNext.length;
+			changed = true;
+			return true;
+		}
+		if (Array.isArray(previous) && Array.isArray(next)) {
+			if (previous.length !== next.length) return false;
+			return previous.every((entry, index) => visit(entry, next[index]));
+		}
+		if (
+			previous &&
+			next &&
+			typeof previous === "object" &&
+			typeof next === "object" &&
+			!Array.isArray(previous) &&
+			!Array.isArray(next)
+		) {
+			const previousKeys = Object.keys(previous);
+			const nextKeys = Object.keys(next);
+			if (previousKeys.length !== nextKeys.length || previousKeys.some((key) => !Object.hasOwn(next, key)))
+				return false;
+			const previousValues = Object.values(previous);
+			const nextValues = Object.values(next);
+			return previousKeys.every((key, index) => visit(previousValues[index], nextValues[nextKeys.indexOf(key)]));
+		}
+		return false;
+	};
+	if (!visit(before, value)) return undefined;
+	return changed ? current : raw;
+}
+
+/** The last string leaf of an argument, used as the continuation cut point. */
+function lastJsonString(value: JsonValue | undefined): string | undefined {
+	if (typeof value === "string") return value;
+	if (Array.isArray(value)) return lastJsonString(value.at(-1));
+	if (value && typeof value === "object") return lastJsonString(Object.values(value).at(-1));
+	return undefined;
+}
+
 export function editedPartialRaw(original: ToolCall | undefined, edited: EditableToolCall): string | undefined {
 	if (!original?.raw) return undefined;
 	let raw = original.raw;
 	for (const [name, value] of Object.entries(edited.arguments)) {
 		const before = original.arguments[name];
 		if (before === value) continue;
-		if (typeof before !== "string" || typeof value !== "string" || !raw.includes(before)) return raw;
-		raw = raw.replace(before, value);
+		if (typeof before === "string" && typeof value === "string") {
+			if (before.length === 0) return undefined;
+			const index = raw.indexOf(before);
+			if (index < 0) return undefined;
+			raw = raw.slice(0, index) + value + raw.slice(index + before.length);
+		} else {
+			const replaced = replaceEditedJsonStrings(raw, before, value);
+			if (replaced === undefined) return undefined;
+			raw = replaced;
+		}
 	}
-	// A completed call carries closing tags after its last argument. Partial means the stream
-	// stops at the edited argument's ending, so those tags are removed before prefill continuation.
-	const last = Object.values(edited.arguments).at(-1);
-	if (typeof last === "string") {
-		const end = raw.lastIndexOf(last);
-		const suffix = end >= 0 ? raw.slice(end + last.length) : "";
-		if (end >= 0 && /^(?:\s*<\/[^>]+>)+\s*$/u.test(suffix)) raw = raw.slice(0, end + last.length);
+	// Partial continuation stops after the last edited string. JSON, XML, and GLM closers all
+	// belong after that point in a completed call and must not make it look complete again.
+	const lastArgument = Object.values(edited.arguments).at(-1);
+	const last = lastJsonString(lastArgument);
+	if (last) {
+		const needle = typeof lastArgument === "string" ? last : jsonStringContent(last);
+		const end = raw.lastIndexOf(needle);
+		if (end >= 0) {
+			const suffix = raw.slice(end + needle.length);
+			const tail = suffix.replace(/<\/[^>]+>|<\|[^>]*\|>(?:argument|call|tools)<\|[^>]*\|>|<\|[^>]*\|>/g, "").trim();
+			if ([...tail].every((char) => char === '"' || char === "]" || char === "}")) {
+				raw = raw.slice(0, end + needle.length);
+			}
+		}
 	}
 	return raw;
 }
