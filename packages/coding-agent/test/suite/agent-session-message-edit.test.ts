@@ -72,6 +72,31 @@ describe("message edit XML format", () => {
 		);
 	});
 
+	it("renders complex tool arguments as literal nested fields and round-trips them", () => {
+		const args = {
+			path: "/tmp/example.txt",
+			edits: [
+				{ oldText: 'alpha\n"quoted"', newText: "3 servers\nnext" },
+				{ oldText: "beta", newText: "two" },
+			],
+		};
+		const message = fauxAssistantMessage([fauxToolCall("edit", args, { id: "edit-1" })], { stopReason: "aborted" });
+		const xml = formatMessageForEdit(0, message)!;
+		expect(xml).toContain(
+			'<pi_tool_call_edits type="array"><pi_tool_call_item type="object"><pi_tool_call_oldText>alpha\n"quoted"</pi_tool_call_oldText><pi_tool_call_newText>3 servers\nnext</pi_tool_call_newText></pi_tool_call_item><pi_tool_call_item type="object"><pi_tool_call_oldText>beta</pi_tool_call_oldText><pi_tool_call_newText>two</pi_tool_call_newText></pi_tool_call_item></pi_tool_call_edits>',
+		);
+		expect(xml).not.toContain('\\"');
+		expect(xml).not.toContain("\\n");
+		expect(parseMessageEdits(xml)).toEqual([
+			{
+				id: 0,
+				role: "assistant",
+				aborted: "true",
+				content: [{ type: "toolCall", id: "edit-1", name: "edit", arguments: args }],
+			},
+		]);
+	});
+
 	it("keeps edited arguments when an interrupted tool call's JSON is unfinished", () => {
 		const edited =
 			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="tc1" name="write">{"path":"/tmp/example.txt","content":"draft\\nmore</pi_tool_call></pi_edit>';
@@ -727,7 +752,7 @@ describe("AgentSession.applyMessageEdits", () => {
 		]);
 		await harness.session.prompt("edit");
 		const edited =
-			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="edit-1" name="edit" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_edits type="json">[{"oldText":"alpha","newText":"3 servers"}]</pi_tool_call_edits></pi_tool_call></pi_edit>';
+			'<pi_edit id="0" role="assistant" aborted="true"><pi_tool_call id="edit-1" name="edit" state="partial"><pi_tool_call_path>/tmp/example.txt</pi_tool_call_path><pi_tool_call_edits type="array"><pi_tool_call_item type="object"><pi_tool_call_oldText>alpha</pi_tool_call_oldText><pi_tool_call_newText>3 servers</pi_tool_call_newText></pi_tool_call_item></pi_tool_call_edits></pi_tool_call></pi_edit>';
 		expect(harness.session.applyMessageEdits(edited)).toEqual({ edited: 0, added: 0, versioned: 1, swiped: 0 });
 		await harness.session.continue();
 	});

@@ -502,6 +502,24 @@ function argumentClosingHasValidFollower(text: string, closeEnd: number): boolea
 	);
 }
 
+/** Find the first context-valid closing tag for a nested structured field. */
+function findFirstArgumentClosingTag(
+	text: string,
+	fromPos: number,
+	tagName: string,
+): { start: number; end: number } | undefined {
+	let pos = fromPos;
+	while (pos < text.length) {
+		const tag = findNextTag(text, pos);
+		if (!tag) break;
+		if (tag.name === tagName && tag.isClosing && argumentClosingHasValidFollower(text, tag.end)) {
+			return tag;
+		}
+		pos = tag.end;
+	}
+	return undefined;
+}
+
 /** Find the last context-valid closing tag for a `pi_tool_call_<field>` body. */
 function findLastArgumentClosingTag(
 	text: string,
@@ -537,6 +555,45 @@ function parseToolCallArgumentValue(
 	} catch {
 		return { error: `<pi_tool_call_${field}> expects ${type}, but its body is not a valid ${type} value` };
 	}
+}
+
+/** Parse a nested literal field, reconstructing arrays and objects without a JSON escape blob. */
+function parseStructuredToolCallValue(
+	field: string,
+	type: string | undefined,
+	text: string,
+): { value?: JsonValue; error?: string } {
+	if (type === "null") {
+		return text.trim()
+			? { error: `<pi_tool_call_${field}> expects null, but its body is not empty` }
+			: { value: null };
+	}
+	if (type !== "array" && type !== "object") return parseToolCallArgumentValue(field, type, text);
+	const items: JsonValue[] = [];
+	const fields: JsonObject = {};
+	let pos = 0;
+	while (pos < text.length) {
+		const open = findNextTag(text, pos);
+		if (!open) break;
+		if (text.slice(pos, open.start).trim()) return { error: "unexpected literal text between tool argument fields" };
+		if (open.isClosing || !open.name.startsWith("pi_tool_call_")) {
+			pos = open.end;
+			continue;
+		}
+		if (type === "array" && open.name !== "pi_tool_call_item") {
+			return { error: `<pi_tool_call_${field}> expects array items, not <${open.name}>` };
+		}
+		const close = findFirstArgumentClosingTag(text, open.end, open.name);
+		if (!close) return { error: `<${open.name}> has no context-valid closing tag` };
+		const nested = open.name.slice("pi_tool_call_".length);
+		const parsed = parseStructuredToolCallValue(nested, open.attributes.type, text.slice(open.end, close.start));
+		if (parsed.error) return { error: parsed.error };
+		if (type === "array") items.push(parsed.value!);
+		else fields[nested] = parsed.value!;
+		pos = close.end;
+	}
+	if (text.slice(pos).trim()) return { error: "unexpected literal text between tool argument fields" };
+	return { value: type === "array" ? items : fields };
 }
 
 /**
@@ -580,7 +637,7 @@ function parseToolCallBody(
 				break;
 			}
 			const text = inner.slice(open.end, close.start);
-			const parsed = parseToolCallArgumentValue(field, open.attributes.type, text);
+			const parsed = parseStructuredToolCallValue(field, open.attributes.type, text);
 			if (parsed.error) {
 				parseError = parsed.error;
 				break;
@@ -900,6 +957,30 @@ function formatUserMessageContent(message: UserMessage): string {
 	return inner;
 }
 
+function structuredTagNamesSafe(value: JsonValue): boolean {
+	if (Array.isArray(value)) return value.every(structuredTagNamesSafe);
+	if (value !== null && typeof value === "object") {
+		return Object.entries(value).every(([name, entry]) => /^[\w:-]+$/.test(name) && structuredTagNamesSafe(entry));
+	}
+	return true;
+}
+
+/** Format a structured argument with literal nested fields instead of an escaped JSON blob. */
+function formatStructuredToolCallValue(tag: string, value: JsonValue): string {
+	if (typeof value === "string") return `<${tag}>${value}</${tag}>`;
+	if (value === null) return `<${tag} type="null"></${tag}>`;
+	if (typeof value === "number" || typeof value === "boolean") {
+		const type = typeof value === "number" ? "number" : "boolean";
+		return `<${tag} type="${type}">${JSON.stringify(value)}</${tag}>`;
+	}
+	if (Array.isArray(value)) {
+		return `<${tag} type="array">${value.map((entry) => formatStructuredToolCallValue("pi_tool_call_item", entry)).join("")}</${tag}>`;
+	}
+	return `<${tag} type="object">${Object.entries(value)
+		.map(([name, entry]) => formatStructuredToolCallValue(`pi_tool_call_${name}`, entry))
+		.join("")}</${tag}>`;
+}
+
 /** Format a tool call body as literal argument fields; only unsafe field names use legacy JSON. */
 function formatToolCallBody(block: ToolCall): string {
 	const entries = Object.entries(block.arguments);
@@ -909,11 +990,10 @@ function formatToolCallBody(block: ToolCall): string {
 	let inner = "";
 	for (const [name, value] of entries) {
 		const tag = `pi_tool_call_${name}`;
-		if (typeof value === "string") {
-			inner += `<${tag}>${value}</${tag}>`;
+		if (structuredTagNamesSafe(value)) {
+			inner += formatStructuredToolCallValue(tag, value);
 		} else {
-			const type = typeof value === "number" ? "number" : typeof value === "boolean" ? "boolean" : "json";
-			inner += `<${tag} type="${type}">${JSON.stringify(value)}</${tag}>`;
+			inner += `<${tag} type="json">${JSON.stringify(value)}</${tag}>`;
 		}
 	}
 	return inner;

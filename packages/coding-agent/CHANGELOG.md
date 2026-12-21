@@ -35,6 +35,7 @@
 
 ### Fixed
 
+- Fixed `/edit` rendering complex tool arguments as an escaped JSON blob: arrays and objects now render as nested literal `pi_tool_call_` fields and parse back exactly, with legacy `type="json"` accepted for compatibility
 - Fixed edited tool calls continuing with stale arguments or completing immediately: nested JSON string edits now update raw prefixes, unsupported structural edits fail closed, and JSON, XML, and GLM closing markers truncate at the edit point
 - Fixed prefill echo accepting an exact partial tool-call echo with no new tokens, which could execute a truncated call; a completed no-op echo now fails before tool execution
 - Fixed `/continue` failing prefill capture after swipe branching: cached message-entry mappings are now accepted only when the entry is on the active branch, so a valid candidate falls back to its current entry instead of a superseded off-branch id
