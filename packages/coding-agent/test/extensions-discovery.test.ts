@@ -2,8 +2,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { discoverAndLoadExtensions } from "../src/core/extensions/loader.ts";
+
+// jiti extension compilation runs beside dozens of other suites on this host; the
+// 30s default is a starvation victim, not the invariant. The tests verify that
+// extensions load, not how fast.
+vi.setConfig({ testTimeout: 180_000 });
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 

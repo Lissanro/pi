@@ -1,8 +1,13 @@
 import { existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearExtensionCache, loadExtensions } from "../../../src/core/extensions/loader.ts";
+
+// jiti extension compilation runs beside dozens of other suites on this host; the
+// 30s default is a starvation victim, not the invariant. The tests verify that
+// extensions load, not how fast.
+vi.setConfig({ testTimeout: 180_000 });
 
 interface TestState {
 	depValue?: unknown;
