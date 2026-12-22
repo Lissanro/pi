@@ -1,5 +1,5 @@
-# Checks a signed bundle of the Windows app of p4 (apps/p4-windows) and its channel's file on both architectures, as
-# installed: the check both pi-roam-windows-ci.yml (test-signed) and pi-roam-windows-release.yml (signed by Earendil
+# Checks a signed bundle of the Windows app of Pi Roam (apps/roam-windows) and its channel's file on both architectures,
+# as installed: the check both pi-roam-windows-ci.yml (test-signed) and pi-roam-windows-release.yml (signed by Earendil
 # Inc., before it publishes) run, called by them as a job (ERNDL-1710).
 #
 #   verify  on windows-2025 (x64) and windows-11-arm (ARM64): the downloads checked by the SHA-256 their signing job
@@ -69,7 +69,7 @@ env:
 defaults:
   run:
     shell: powershell
-    working-directory: apps/p4-windows
+    working-directory: apps/roam-windows
 
 jobs:
   verify:
@@ -94,8 +94,8 @@ jobs:
         with:
           ref: ${{ inputs.sha }}
           sparse-checkout: |
-            apps/p4-windows
-            apps/p4/plugins/host-bridge/spec/fixture
+            apps/roam-windows
+            apps/roam/plugins/host-bridge/spec/fixture
           persist-credentials: false
 
       - name: Download the bundle

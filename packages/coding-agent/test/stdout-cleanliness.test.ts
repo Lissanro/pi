@@ -37,6 +37,23 @@ async function runCli(args: string[]): Promise<{ stdout: string; stderr: string;
 	mkdirSync(agentDir, { recursive: true });
 	mkdirSync(projectConfigDir, { recursive: true });
 
+	// A configured extension makes discovery observable without a real gateway.
+	mkdirSync(join(agentDir, "extensions"));
+	writeFileSync(
+		join(agentDir, "extensions", "gateway.js"),
+		`export default function (pi) {
+			const models = [{ id: "cached-model", name: "Cached", reasoning: false, input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 1000, maxTokens: 100 }];
+			pi.registerProvider("gateway", {
+				api: "openai-completions", baseUrl: "https://gateway.example/v1", apiKey: "test-key", models,
+				getDefaultModelId: () => "cached-model",
+				async refreshModels({ allowNetwork }) {
+					if (allowNetwork) console.error("unexpected model discovery");
+					return models;
+				},
+			});
+		}`,
+	);
 	const fakeNpmPath = join(tempRoot, "fake-npm.mjs");
 	writeFileSync(
 		fakeNpmPath,
@@ -87,9 +104,6 @@ async function runCli(args: string[]): Promise<{ stdout: string; stderr: string;
 }
 
 describe("stdout cleanliness in non-interactive modes", () => {
-	// The trusted-chatter tests expect the fake npm install to run at startup;
-	// offline mode (PI_OFFLINE=1) correctly skips package installs.
-	const offline = process.env.PI_OFFLINE === "1";
 	it("prints --version to stdout when stdout is redirected", async () => {
 		const result = await runCli(["--version"]);
 
@@ -104,24 +118,29 @@ describe("stdout cleanliness in non-interactive modes", () => {
 		expect(result.code).toBe(0);
 		expect(result.stdout).toContain("Usage:");
 		expect(result.stderr).not.toContain("Usage:");
+		expect(result.stderr).not.toContain("unexpected model discovery");
 		expect(result.stderr).not.toContain("changed 1 package in 471ms");
 		expect(result.stderr).not.toContain("found 0 vulnerabilities");
 	});
 
-	it.skipIf(offline)(
-		"keeps stdout empty for --mode json --help while routing trusted startup chatter to stderr",
-		async () => {
-			const result = await runCli(["--mode", "json", "--help", "--approve"]);
+	it("lists cached models without discovering the account default", async () => {
+		const result = await runCli(["--list-models"]);
+		expect(result.stdout).toContain("cached-model");
+		expect(result.code).toBe(0);
+		expect(result.stderr).not.toContain("unexpected model discovery");
+	});
 
-			expect(result.code).toBe(0);
-			expect(result.stdout).toBe("");
-			expect(result.stderr).toContain("changed 1 package in 471ms");
-			expect(result.stderr).toContain("found 0 vulnerabilities");
-			expect(result.stderr).toContain("Usage:");
-		},
-	);
+	it("keeps stdout empty for --mode json --help while routing trusted startup chatter to stderr", async () => {
+		const result = await runCli(["--mode", "json", "--help", "--approve"]);
 
-	it.skipIf(offline)("keeps stdout empty for -p --help while routing trusted startup chatter to stderr", async () => {
+		expect(result.code).toBe(0);
+		expect(result.stdout).toBe("");
+		expect(result.stderr).toContain("changed 1 package in 471ms");
+		expect(result.stderr).toContain("found 0 vulnerabilities");
+		expect(result.stderr).toContain("Usage:");
+	});
+
+	it("keeps stdout empty for -p --help while routing trusted startup chatter to stderr", async () => {
 		const result = await runCli(["-p", "--help", "--approve"]);
 
 		expect(result.code).toBe(0);
