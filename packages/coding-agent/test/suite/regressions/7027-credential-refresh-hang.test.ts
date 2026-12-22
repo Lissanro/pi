@@ -130,9 +130,13 @@ describe("post-login model discovery", () => {
 		vi.useRealTimers();
 		harness?.cleanup();
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 	});
 
 	async function startLogin(initialIds: string[] = [], providerId = "radius") {
+		// The radius provider is registry-driven: local-only mode hides it, so opt in
+		// before the runtime is created. No real network is used; refresh is mocked.
+		vi.stubEnv("PI_DISABLE_CLOUD_PROVIDERS", "0");
 		harness = await createHarness();
 		vi.useFakeTimers();
 		const session = harness.session;
