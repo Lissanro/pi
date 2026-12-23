@@ -31,7 +31,7 @@ function repo(t) {
 	write("README.md", "readme\n");
 	write("CONTRIBUTING.md", "contributing\n");
 	write(".gitignore", "node_modules\n");
-	git("add", ".");
+	git("add", "README.md", "CONTRIBUTING.md", ".gitignore");
 	git("commit", "--quiet", "-m", "base");
 	mkdirSync(join(dir, "hooks"));
 	copyFileSync(hook, join(dir, "hooks", "pre-commit"));
