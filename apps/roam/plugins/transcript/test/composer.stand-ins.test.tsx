@@ -21,7 +21,7 @@ import { BACKGROUND_CONTEXT as context, sessionOf } from "@earendil-works/pi-roa
 import { AgentConversation, ConversationChoice } from "@earendil-works/pi-roam/v1/sessions";
 import { ids, PHONE, ROOT_CONVERSATION } from "@earendil-works/pi-roam/v1/testing";
 import { insertText, type StandInAnswers } from "@earendil-works/pi-roam/v1/testing/page";
-import { useHeld, useMe } from "@earendil-works/pi-roam/v1/web";
+import { Menu, navigate, useHeld, useMe } from "@earendil-works/pi-roam/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { useRef } from "react";
 import type { ConversationStandIn, ConversationTick } from "../../../test/conversation-stand-in.ts";
@@ -94,6 +94,8 @@ async function opened(
 		readonly phone?: true;
 		readonly ticks?: readonly ConversationTick[];
 		readonly again?: { readonly conversations: ConversationStandIn; readonly storage: Record<string, string> };
+		/** What the reader does on the page before its conversation shows. */
+		readonly before?: () => void;
 	} = {},
 ): Promise<TranscriptWorld> {
 	w = await transcriptWorld(
@@ -114,6 +116,7 @@ async function opened(
 		},
 		context,
 	);
+	options.before?.();
 	w.show();
 	return w;
 }
@@ -579,6 +582,108 @@ describe("the composer on page stand-ins", () => {
 		await waitFor(() => assert.ok(field().includes("edit me"), "Edit puts it back in the composer"));
 		assert.deepEqual(w!.page.errors, []);
 	});
+
+	it("coming, takes the focus, but not from text the reader selected meanwhile", async () => {
+		await opened("");
+		const message = await present("[data-composer] [data-message]");
+		await waitFor(() => assert.ok(message.contains(document.activeElement), "the field has the focus"));
+		await w!.close(context);
+		// The composer comes once the agent thing and the feed are held, a moment after the page: selecting an answer's
+		// words right away lost the selection to the field.
+		await opened("", {
+			before: () => {
+				const words = document.body.appendChild(document.createElement("p"));
+				words.textContent = "An answer's words";
+				getSelection()!.selectAllChildren(words);
+			},
+		});
+		const later = await present("[data-composer] [data-message]");
+		// The field takes the focus in its first effects: a person's next move comes after them.
+		await w!.page.user.hover(later);
+		assert.equal(String(getSelection()), "An answer's words");
+		assert.ok(!later.contains(document.activeElement), "the focus stays where it was");
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	// The person can open a row's menu before the conversation arrives (Session Settings in the coding app).
+	// Let it arrive while the menu has the focus, or just after Escape gave the focus back to its trigger.
+	for (const when of [
+		"menu open",
+		"after Escape",
+		"on the opener",
+		"on another control",
+		"typing early",
+		"pressing empty space",
+	]) {
+		it(`the arriving composer's focus with the reader ${when}`, async () => {
+			const opens = Promise.withResolvers<void>();
+			w = await transcriptWorld(
+				{
+					sessions: [{ session: deploy, name: "Deploy fix" }],
+					query: `?session=${deploy}`,
+					agentOpens: opens.promise,
+				},
+				context,
+			);
+			w.show(
+				<>
+					<button type="button" data-open-session onClick={() => navigate(`/probe?session=${deploy}&visit=2`)}>
+						Deploy fix
+					</button>
+					<button type="button" data-elsewhere>
+						Elsewhere
+					</button>
+					<Menu.Root>
+						<Menu.Trigger data-actions>Actions</Menu.Trigger>
+						<Menu.Portal>
+							<Menu.Positioner>
+								<Menu.Popup data-actions-menu>
+									<Menu.Item>Rename</Menu.Item>
+								</Menu.Popup>
+							</Menu.Positioner>
+						</Menu.Portal>
+					</Menu.Root>
+				</>,
+			);
+			try {
+				const { user } = w.page;
+				const opener = await present("[data-open-session]");
+				await user.click(opener);
+				assert.ok(document.activeElement === opener, "on the control that navigated");
+				if (when === "typing early") {
+					opener.blur();
+					await user.keyboard("hel");
+				}
+				if (when === "pressing empty space") await user.click(document.body);
+				if (when === "on another control") await user.click(await present("[data-elsewhere]"));
+				if (when === "menu open" || when === "after Escape") {
+					const trigger = await present("[data-actions]");
+					await user.click(trigger);
+					const menu = await present("[data-actions-menu]");
+					await waitFor(() => assert.ok(menu.contains(document.activeElement), "in the menu"));
+					if (when === "after Escape") {
+						await user.keyboard("{Escape}");
+						await waitFor(() => assert.ok(document.activeElement === trigger, "Escape returned the focus"));
+					}
+				}
+				const before = document.activeElement;
+				assert.ok(document.querySelector("[data-composer]") === null, "still loading");
+				opens.resolve();
+				const field = await present("[data-composer] [data-message]");
+				await user.hover(field);
+				if (when === "on the opener" || when === "typing early" || when === "pressing empty space") {
+					assert.ok(field.contains(document.activeElement), "the page handed off the focus");
+					if (when === "typing early") {
+						await user.keyboard("lo");
+						assert.equal(field.textContent, "lo", "the rest was typed into the field");
+					}
+				} else assert.ok(document.activeElement === before, "the focus stayed where the reader moved it");
+				assert.deepEqual(w.page.errors, []);
+			} finally {
+				opens.resolve();
+			}
+		});
+	}
 
 	it("a compaction's Cancel gives the focus back to the field, unless the reader moved it meanwhile", async () => {
 		await opened("");

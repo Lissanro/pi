@@ -39,6 +39,8 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { join, sep } from "node:path";
+import { hostNameOf } from "../src/api/v1/shared/host-name.ts";
+import { isListenHost } from "../src/listen-hosts.ts";
 
 const A_DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -406,9 +408,20 @@ function launchedBy(seen: Seen, folder: string): boolean {
 }
 
 /**
+ * The flags `startedOn` hands a launched server, in its order, each with whether a value is one it may have: the
+ * command's own rules (a `--public-host` as the command makes it, `hostNameOf`'s form).
+ */
+const SERVER_FLAGS: readonly (readonly [string, (value: string) => boolean])[] = [
+	["--port", (value) => /^\d+$/.test(value)],
+	["--host", isListenHost],
+	["--public-host", (value) => hostNameOf(value) === value],
+];
+
+/**
  * Whether `args` is the command line of a launched copy's supervisor whose data and state folders are `under` a run's
  * (see the file's head): `node [flags] <root>/src/supervisor.ts <data> <state> [flags] <root>/src/bin.ts server
- * [--port <n>]`, or a release's `node <root>/dist/supervisor.js <data> <state> <root>/dist/pi-roam.js server ...`.
+ * [--port <n>] [--host <address>] [--public-host <name>]` (`startedOn`'s flags, in its order), or a release's
+ * `node <root>/dist/supervisor.js <data> <state> <root>/dist/pi-roam.js server ...`.
  */
 function isCopyOf(args: readonly string[], under: (path: string) => boolean): boolean {
 	if (!/(^|[\\/])node(\.exe)?$/.test(args[0] ?? "")) return false;
@@ -423,8 +436,12 @@ function isCopyOf(args: readonly string[], under: (path: string) => boolean): bo
 	while (args[at]?.startsWith("--")) at++;
 	const server = entry.slice(0, -"supervisor.ts".length) + (release ? "pi-roam.js" : "bin.ts");
 	if (args[at] !== server || args[at + 1] !== "server") return false;
-	const port = args.slice(at + 2);
-	return port.length === 0 || (port.length === 2 && port[0] === "--port" && /^\d+$/.test(port[1]));
+	const flags = args.slice(at + 2);
+	let next = 0;
+	for (const [flag, value] of SERVER_FLAGS) {
+		if (flags[next] === flag && value(flags[next + 1] ?? "")) next += 2;
+	}
+	return next === flags.length;
 }
 
 function count(processes: number): string {

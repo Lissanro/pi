@@ -15,7 +15,8 @@ source; with no Pi running the command makes it and says to `pi-roam plugin inst
 
 ```text
 reading-list/
-  package.json      type module; @earendil-works/pi-roam as peer (^ the running version) and dev dependency; the scripts
+  package.json      description, keyword pi-roam-plugin, MIT; type module; @earendil-works/pi-roam as peer (^ the
+                    running version) and dev dependency; the scripts
   plugin.json       name, version 0.1.0, title, description: the manifest (pi:plugins §1 "The manifest")
   plugin.ts         export const readingListPlugin = plugin("acme.reading-list"): the maker of every name
   messages.ts       the texts people read, in English and German
@@ -60,7 +61,12 @@ breaks the rules of steps 1 and 8, each finding with its fix.
 
 Edit, then apply: `pi__control__plugins__apply({})`, or **Apply** on the Plugins page. A folder source is watched; an
 edit is pending until applied. Its dependencies are yours to install: Pi Roam never runs npm in your folder. After a
-change to `package.json` the row says to run `npm install` there, then restart the Pi. Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
+change to `package.json` the row says to run `npm install` there, then Apply: Apply takes your install as done once
+npm's lockfiles show it (an Apply before the install leaves it asked for, and says so) and builds the plugin with
+`node_modules` as it is (a package you didn't install fails the build, naming it); no restart. Only Apply does this, not
+turning a plugin on or off or Check again. With packages in `chord.external` (a native module) the install needs a
+restart of Pi instead: Node keeps what it loaded, and the row says so. The whole rule: Pi Roam's `docs/base.md`,
+"Plugin sources". Find the recipe for what you want by its heading in `pi:recipes` (`docs/recipes.md`),
 the shape and its rules in `pi:plugins` §1, names in `pi:names`. A whole plugin to compare against: `examples/hello` in
 Pi Roam's folder, the scaffold's output, checked and tested on every change of Pi Roam.
 
@@ -125,6 +131,13 @@ store: `pi:data` (`docs/data.md`) and the recipe "I want to change a kind after 
 - The manifest's `version` equals `package.json`'s; `CHANGELOG.md` gets a `## [<version>]` heading per release (the
   Plugins page shows the newer entries as "What's new").
 - Change the npm `name` (a scope, `@acme/reading-list`) before the first publish: it plays no role in Pi Roam.
+- The metadata people find the plugin by, which `new` fills in and `pi-roam plugin check` warns about: `description`
+  (the manifest's), `keywords` with `pi-roam-plugin` (npm's search finds every Pi Roam plugin by
+  `keywords:pi-roam-plugin`) and a `license` (MIT, yours to change). Add `"repository"` (`"github:acme/reading-list"`)
+  once the repository has a remote: `new` can't know it, and the check never asks for it. Leave out `"private": true`:
+  npm refuses to publish such a package.
+- On GitHub, give the repository the topic `pi-roam-plugin` (`gh repo edit --add-topic pi-roam-plugin`): GitHub's
+  search finds plugins by `topic:pi-roam-plugin`. A topic is the repository's setting, not a file's.
 - Elsewhere: `pi-roam plugin install npm:<name>`, or **Add plugin** on the Plugins page. A pinned source
   (`npm:<name>@1.2.0`, a git tag or commit) pins your package only: its dependencies install by their ranges at each
   install (no lockfile goes with it), so pin those exactly where a newer one must not come in.
@@ -136,10 +149,12 @@ the Pi's own root `~/.config/pi/server/<name>/plugins/` or the family root `~/.c
 machine loads it; the Pi's own copy of a name wins) is loaded by Apply, which delivers every pending edit, not only
 yours.
 
-## 10. Before Pi Roam is on npm, and against a checkout
+## 10. Against a checkout
 
-Until `@earendil-works/pi-roam` is published, `npm install` can't resolve it. Make a local release from a checkout and
-scaffold with it; the release's own command writes its version and tarballs:
+`@earendil-works/pi-roam` is on npm: the scaffold pins the running Pi Roam's version as the dev dependency, and
+`npm install` resolves it from the registry. To test a plugin against a checkout's unreleased changes instead, make a
+local release from the checkout and scaffold with it (or point an existing plugin's `file:` paths at its tarballs);
+the release's own command writes its version and tarballs:
 
 ```sh
 # once, in the checkout: every system's pi-env daemon in packages/env/bin/, from the published pi-env at the version
@@ -152,7 +167,9 @@ npm run release:roam:local -- --out ~/pi-roam-release --skip-test
 ```
 
 `--release <release folder>` writes the release's tarballs as the dev dependency and its workspace packages as `overrides`,
-so the plugin installs, checks and tests as after a publish. Never link `node_modules` to a checkout or extend a
+so the plugin installs, checks and tests as after a publish. Before you share the plugin, go back to the published
+version (`npm install --save-dev --save-exact @earendil-works/pi-roam@<version>`, the `overrides` removed): `file:`
+paths work on your machine only. Never link `node_modules` to a checkout or extend a
 checkout's `tsconfig.json` by an absolute path: that works on one machine only and tests against sources nobody else
 has.
 

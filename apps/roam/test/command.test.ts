@@ -28,6 +28,7 @@ import {
 	symlink,
 	writeFile,
 } from "node:fs/promises";
+import { request } from "node:http";
 import { createServer, type Socket } from "node:net";
 import { availableParallelism } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
@@ -68,13 +69,16 @@ import { supervisedPi } from "./supervised.ts";
 import {
 	alive,
 	envWithHome,
+	homeEnv,
 	launchPi,
 	manifestOf,
+	OTHER_ADDRESS,
 	PROBE,
 	piDirsIn,
 	pisDirsIn,
 	REQUIRED_BUILT_INS,
 	startOf,
+	statusAt,
 	temporaryHome,
 	written,
 } from "./support.ts";
@@ -84,6 +88,20 @@ const run = promisify(execFile);
 
 /** What `pi-roam` printed and its exit code. */
 type Ran = { readonly code: number; readonly out: string };
+
+/** The status of the owner link's post of `token` to `address`:`port` as the page at `https://<host>` sends it. */
+function ownerPost(address: string, port: number, host: string, token: string): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const headers = { host, origin: `https://${host}`, "content-type": "application/json" };
+		const path = "/_pi-roam/sign-in/owner/";
+		const sent = request({ host: address, port, path, method: "POST", headers }, (answer) => {
+			answer.resume();
+			resolve(String(answer.statusCode));
+		});
+		sent.on("error", reject);
+		sent.end(JSON.stringify({ token }));
+	});
+}
 
 /**
  * A temporary home for the case `t`, removed after it with every Pi the case left running stopped: `roam(...args)` runs
@@ -511,6 +529,24 @@ describe("the pi-roam command", { concurrency }, () => {
 		const after = await roam("status");
 		assert.equal(after.code, 1);
 		assert.match(after.out, /not running/);
+	});
+
+	it("gets into a Pi with `pi-roam login`: starts it, a fresh link each time, a flag wanted without a terminal", async (t) => {
+		const { roam } = await homeOf(t);
+		const link = /^Open (http:\/\/127\.0\.0\.1:\d+\/_pi-roam\/sign-in\/owner\/#\S+)$/m;
+		const stopped = await roam("logout");
+		assert.deepEqual([stopped.code, /not running/.test(stopped.out)], [1, true], "logout starts no Pi");
+		const first = await roam("login", "--link", "--port", "0");
+		assert.equal(first.code, 0, first.out);
+		const second = await roam("login", "--link");
+		assert.equal(second.code, 0, second.out);
+		assert.ok(link.exec(first.out)?.[1] !== undefined, first.out);
+		assert.notEqual(link.exec(second.out)?.[1], link.exec(first.out)?.[1]);
+		const unsaid = await roam("login");
+		assert.deepEqual([unsaid.code, /add --radius/.test(unsaid.out)], [1, true], unsaid.out);
+		assert.equal((await roam("logout")).out, "Not signed in to Radius.\n");
+		assert.equal((await roam("login", "--link", "--radius")).code, 2, "one way");
+		assert.equal((await roam("status", "--link")).code, 2, "--link is login's only");
 	});
 
 	it("keeps a named Pi's port across starts, lists the Pis and restarts one", async (t) => {
@@ -1071,6 +1107,121 @@ export default defineFacet((host) => {
 		assert.equal((await roam("status", "--wait", "1")).code, 2);
 		assert.equal((await roam("status", "--json")).code, 2);
 		assert.equal((await roam("list", "--json", "--pi", "two")).code, 2);
+		assert.equal((await roam("status", "--host", "0.0.0.0")).code, 2, "--host is a start's only");
+		assert.equal((await roam("--host", "192.168.1.5")).code, 2, "loopback or every interface, nothing between");
+		assert.equal((await roam("--host", "::")).code, 2);
+		assert.equal((await roam("status", "--public-host", "pi.example.com")).code, 2, "--public-host: a start's");
+		for (const name of ["localhost", "a.localhost:80", "127.0.0.5", "a@b", "[::1]", "pi_example.com"])
+			assert.equal((await roam("--public-host", name)).code, 2, `${name}: no host name a proxy forwards`);
+		assert.equal((await roam("--public-host", "pi.example.com:99999")).code, 2, "a port past 65535");
+	});
+
+	it("refuses a --public-host naming loopback or no address in any spelling the URL parser makes one", async (t) => {
+		const { roam } = await homeOf(t);
+		for (const name of ["127.1", "2130706433", "0x7f.0.0.1", "0", "LOCALHOST.", "A.Localhost.:8443"])
+			assert.equal((await roam("--public-host", name)).code, 2, `${name}: loopback or no address`);
+	});
+
+	it("a start admits the browser host of its public URL", async (t) => {
+		const { roam } = await homeOf(t);
+		const started = await roam("--port", "0", "--public-host", "pi.example.com:08443");
+		assert.equal(started.code, 0, started.out);
+		const port = Number(/port (\d+)/.exec(started.out)?.[1]);
+		assert.match(started.out, /^or through the proxy: https:\/\/pi\.example\.com:8443\/\S+$/m, "the link at it");
+		assert.match((await roam("status")).out, /^\s+start's hosts\s+pi\.example\.com:8443$/m);
+		// What a browser at https://pi.example.com:08443/ sends: the port as the URL parser writes it.
+		const browser = { headers: { origin: "https://pi.example.com:8443" } };
+		assert.equal(
+			await statusAt("127.0.0.1", port, "pi.example.com:8443", browser),
+			"200",
+			"the browser's host admitted",
+		);
+	});
+
+	it("starts with --host and --public-host handed to its server: every interface, the host name admitted, the owner link there too, signing in through it", async (t) => {
+		const { roam } = await homeOf(t);
+		const started = await roam("--port", "0", "--host", "0.0.0.0", "--public-host", "Pi.Example.com:443");
+		assert.equal(started.code, 0, started.out);
+		const line = /port (\d+) on every IPv4 interface \(0\.0\.0\.0\)\. Open http:\/\/127\.0\.0\.1:\d+(\/\S+)$/m.exec(
+			started.out,
+		);
+		assert.ok(line !== null, started.out);
+		const proxied = /^or through the proxy: https:\/\/pi\.example\.com(\/\S+)$/m.exec(started.out);
+		assert.equal(proxied?.[1], line[2], "one link, at either origin, on a line of its own");
+		const port = Number(line[1]);
+		const status = await roam("status");
+		assert.match(status.out, /^\s+listens on\s+0\.0\.0\.0 \(every IPv4 interface\)$/m);
+		assert.match(status.out, /^\s+start's hosts\s+pi\.example\.com$/m);
+		const address = OTHER_ADDRESS ?? "127.0.0.1";
+		assert.equal(await statusAt(address, port, "pi.example.com"), "200", "the start's host name is admitted");
+		assert.equal(await statusAt(address, port, "other.example"), "403");
+		// The owner link's token, posted as its page at the host name does: a sign-in through the proxy.
+		const token = new URL(`https://pi.example.com${line[2]}`).hash.slice(1);
+		assert.equal(await ownerPost(address, port, "pi.example.com", token), "200", "the owner link signs in there");
+		const login = await roam("login", "--link", "--public-host", "pi.example.com");
+		assert.match(login.out, /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m, "a later link there too");
+		// Asked otherwise than it runs: refused with the way to change it, the server as it was.
+		const local = await roam("--host", "127.0.0.1");
+		const refusal = /runs already on 0\.0\.0\.0, not --host 127\.0\.0\.1: pi-roam restart with them/;
+		assert.match(local.out, refusal, "a start asking for another --host is refused");
+		assert.equal(local.code, 1, local.out);
+		const another = await roam("--public-host", "other.example.com");
+		assert.equal(another.code, 1, another.out);
+		assert.match(another.out, /runs already without --public-host other\.example\.com/);
+		assert.equal((await roam()).code, 0, "a start that asks nothing of it finds it running");
+		const restarted = await roam("restart", "--port", String(port));
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.doesNotMatch(restarted.out, /every IPv4 interface|through the proxy/, "a restart without them drops them");
+	});
+
+	it("listens where pi.json's host says, --host before it, reports it against where the server listens, and holds one it doesn't take", async (t) => {
+		const { roam, configDir } = await homeOf(t);
+		await mkdir(configDir, { recursive: true, mode: 0o700 });
+		await writeFile(join(configDir, "pi.json"), '{ "host": "0.0.0.0" }');
+		const hostEntry = async () => {
+			const said = JSON.parse((await roam("config", "--json")).out) as {
+				files: { name: string; entries: { at: string; status: string }[] }[];
+			};
+			return said.files.find(({ name }) => name === "pi.json")?.entries.find(({ at }) => at === "/host")?.status;
+		};
+		const started = await roam("--port", "0");
+		assert.equal(started.code, 0, started.out);
+		assert.match(started.out, /on every IPv4 interface \(0\.0\.0\.0\)/, "pi.json's host");
+		assert.equal(await hostEntry(), "applied");
+		const restarted = await roam("restart", "--port", "0", "--host", "127.0.0.1");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.doesNotMatch(restarted.out, /every IPv4 interface/, "--host before pi.json's");
+		assert.equal(await hostEntry(), "next-start", "pi.json's host applies at the next start");
+		await roam("stop");
+		// A pi.json that doesn't validate is held, as with a bad port: the start keeps to loopback, the config says why.
+		await writeFile(join(configDir, "pi.json"), '{ "host": "192.168.1.5" }');
+		const held = await roam("--port", "0");
+		assert.equal(held.code, 0, held.out);
+		assert.doesNotMatch(held.out, /every IPv4 interface/, "a listen address it doesn't take: loopback");
+		assert.match((await roam("config")).out, /\/host/, "the config names the bad listen address");
+	});
+
+	it("prints the owner link at --public-host in the foreground too", async (t) => {
+		const env = await homeEnv(t);
+		const dataDir = join(env.HOME!, "pi");
+		const child = spawn(
+			process.execPath,
+			[...COMMAND, "server", "--dir", dataDir, "--port", "0", "--public-host", "pi.example.com"],
+			{ env, stdio: ["ignore", "pipe", "inherit"] },
+		);
+		const exited = new Promise((resolve) => child.once("exit", resolve));
+		t.after(async () => {
+			child.kill("SIGTERM");
+			await exited;
+		});
+		let out = "";
+		child.stdout.on("data", (chunk: Buffer) => {
+			out += chunk.toString();
+		});
+		await eventually(
+			() => out,
+			(text) => /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m.test(text),
+		);
 	});
 
 	it("checks a plugin's repository with `pi-roam plugin check`, no Pi asked; refuses a verb, words or flags it lacks", async (t) => {
