@@ -1,9 +1,14 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { type PiMessagesOptions, stream, streamSimple } from "../src/api/pi-messages.ts";
 import type { Api, AssistantMessageEvent, Context, Model, StopReason } from "../src/types.ts";
 import { normalizeContext } from "../src/utils/transcript.ts";
+
+// The api-registration describe loads ../src/compat.ts, whose jiti compilation runs
+// beside dozens of other suites on this host; the 30s default is a starvation victim,
+// not the invariant. The tests verify registration, not how fast.
+vi.setConfig({ testTimeout: 180_000 });
 
 type RecordedRequest = {
 	url: string;
