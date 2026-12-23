@@ -41,7 +41,6 @@
 - Fixed `Models.checkAuth()` and `getAvailable()` able to refresh an expired OAuth token, which checking must never do: for a provider with an API key and OAuth, the check read the credential a second time and could find an OAuth credential written after the first read ([#11692](https://github.com/earendil-works/pi/issues/11692))
 - Fixed Gemini models whose IDs have no version (`gemini-helium`, `gemini-pro-latest`, `gemini-robotics-er-2-preview`) getting a token budget instead of a thinking level, no tool call IDs and no strict tools on `google` and `google-vertex`; `gemini-flash-latest` and `gemini-flash-lite-latest` also lacked the tool call IDs and strict tools
 - Fixed `gemini-flash-latest` and `gemini-flash-lite-latest` taking the thinking levels and prices of the models they pointed to once (`gemini-3.5-flash`, `gemini-3.1-flash-lite`): `gemini-flash-latest` offered `minimal`, which Google rejects, and both had wrong prices (`gemini-flash-latest` at $1.50/$9 instead of $0.75/$3.75 per million tokens). The aliases now take their own models.dev entries
-- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
 
 ## [1.10.0] - 2026-12-11
 
@@ -87,8 +86,6 @@
 
 ### Fixed
 
-- Classified prefill echo mismatches as non-retryable: the endpoint could not reproduce the supplied partial, so retrying would repeat the mismatch and risk replacing the original response
-- Fixed llama-server prefill continuation for interrupted tool calls: streaming `__raw` deltas are retained on `ToolCall.raw` and sent back as `tool_calls_raw`, with trailing tool-result synthesis disabled so the partial assistant stays last. Complete calls without raw tokens still use structured `tool_calls`
 - Kept OpenAI Codex WebSocket continuation when the output token limit shrinks as the context grows, instead of resending the full history every turn ([#12444](https://github.com/earendil-works/pi/issues/12444))
 - Fixed `openai-completions` dropping signature-only `reasoning.text` deltas (such as Claude's final thinking signature chunk via OpenRouter or Bifrost) and collapsing consecutive `reasoning_details` entries with different `index` values ([#9534](https://github.com/earendil-works/pi/issues/9534), [#12615](https://github.com/earendil-works/pi/issues/12615))
 - Fixed `google-generative-ai` and `google-vertex` `MALFORMED_RESPONSE` stops (`Provider stopped with: MALFORMED_RESPONSE`) not being retried automatically ([#12622](https://github.com/earendil-works/pi/issues/12622))
@@ -1004,7 +1001,6 @@
 
 ### Added
 
-- Added `returnPrefill` to `StreamOptions`. When set, openai-completions providers send `return_prefill: true` so llama-server echoes the last assistant message (prefill) back as part of the streamed response, enabling prefill continuation. Prefills are thought/text assistant messages; tool calls are always sent as structured `tool_calls`.
 - Added provider-owned authentication and availability resolution to `Models`, including stored OAuth refresh and interactive login support through `CredentialStore`.
 - Added async non-secret credential enumeration through `CredentialStore.list()` and credential-aware `Provider.filterModels()` availability policy.
 - Added neutral auth-flow information/link events and provider-owned Amazon Bedrock and Google Vertex AI credential selection flows.

@@ -11,6 +11,24 @@ Maintenance rules:
 
 Base: upstream 1.11.0
 
+## packages/ai
+
+### [1.11.0] - 2026-12-21 era
+
+#### Fixed
+- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
+
+### [1.8.0] - 2026-12-03 era
+
+#### Fixed
+- Classified prefill echo mismatches as non-retryable: the endpoint could not reproduce the supplied partial, so retrying would repeat the mismatch and risk replacing the original response
+- Fixed llama-server prefill continuation for interrupted tool calls: streaming `__raw` deltas are retained on `ToolCall.raw` and sent back as `tool_calls_raw`, with trailing tool-result synthesis disabled so the partial assistant stays last. Complete calls without raw tokens still use structured `tool_calls`
+
+### [0.80.8] - 2026-07-16 era
+
+#### Added
+- Added `returnPrefill` to `StreamOptions`. When set, openai-completions providers send `return_prefill: true` so llama-server echoes the last assistant message (prefill) back as part of the streamed response, enabling prefill continuation. Prefills are thought/text assistant messages; tool calls are always sent as structured `tool_calls`.
+
 ## packages/coding-agent
 
 ### Unreleased (crystal)
