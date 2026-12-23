@@ -9,10 +9,6 @@
 - `AgentLoopConfig.missingToolError` (also on `Agent` and `runToolCall()`'s options): the error text of a call naming a tool the loop does not have, instead of `Tool <name> not found`, so an app can say where such a tool is
 
 
-### Fixed
-
-- Fixed prefill continuation rejecting assistant messages with tool calls. Echo verification checks raw-token prefixes and accepts a completed call name when the interrupted prefill had not received one
-
 ## [1.10.0] - 2026-12-11
 
 ## [1.9.1] - 2026-12-10
@@ -57,17 +53,7 @@
 
 ### Added
 
-- Added `Agent.continue(prefill)` for prefill continuation of an assistant message. The caller removes the prefill from the transcript and passes it to `continue()`, which sends it as the last assistant message with `returnPrefill` enabled so the provider echoes it back with newly generated tokens. Only thought/text messages qualify: an assistant message with tool calls cannot be resumed (the provider would have to re-emit a half-finished tool call), so continuing from one throws and the model re-issues the call from the recorded error result instead.
-- `agentLoopContinue` and `runAgentLoopContinue` now allow an assistant last message when `returnPrefill` is set, with provider validation. Assistant messages with tool calls are rejected.
-- `checkPrefillEcho` verifies the echo of the prefill's reasoning and content; a mismatch throws so the original partial message is restored.
-- `streamAssistantResponse` now replaces the prefill (trailing assistant) with the streamed partial instead of appending, so a subsequent tool-result turn does not send a duplicate of the prefill's tool calls to the provider.
-- Exported `prefillEchoComplete` to check whether a streamed assistant message fully contains a prefill (verified echo plus new tokens), so a failed or aborted continuation can decide whether to keep the replacement or restore the original.
-
 - Added `AgentOptions.identity` and `Agent.identity` (a pi-ai `ClientIdentity`) to set the `User-Agent` and provider attribution of agent loop requests.
-
-### Fixed
-
-- Fixed `Agent.continue(prefill)` to not throw a prefill echo mismatch when the model response itself ended in an error or abort (e.g., a connection error during the continuation). The echo check now only runs for successful responses.
 
 ## [1.3.0] - 2026-10-15
 
