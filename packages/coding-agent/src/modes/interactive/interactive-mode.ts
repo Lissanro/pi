@@ -158,7 +158,16 @@ import { hasTrustRequiringProjectResources, ProjectTrustStore } from "../../core
 import { getUsageCostBreakdown } from "../../core/usage-totals.ts";
 import { getBranchSelection } from "../../core/virtual-models.ts";
 import { addMcpServerConfig } from "../../extensions/mcp/config.ts";
-import { getChangelogPath, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../../utils/changelog.ts";
+import {
+	type ChangelogEntry,
+	type CrystalChangelogEntry,
+	getChangelogPath,
+	getCrystalChangelogPath,
+	getNewEntries,
+	normalizeChangelogLinks,
+	parseChangelog,
+	parseCrystalChangelog,
+} from "../../utils/changelog.ts";
 import { copyToClipboard, readClipboardFilePaths, readClipboardText } from "../../utils/clipboard.ts";
 import { extensionForImageMimeType, readClipboardImage } from "../../utils/clipboard-image.ts";
 import { flushStdout } from "../../utils/flush-stdout.ts";
@@ -1865,12 +1874,35 @@ export class InteractiveMode {
 			this.settingsManager.setLastChangelogVersion(VERSION);
 			return undefined;
 		}
-		if (newEntries.length > 0) {
-			this.settingsManager.setLastChangelogVersion(VERSION);
-			return newEntries.map((e) => normalizeChangelogLinks(e.content, e)).join("\n\n");
+
+		const native =
+			newEntries.length > 0 ? newEntries.map((e) => normalizeChangelogLinks(e.content, e)).join("\n\n") : undefined;
+		const crystal = this.getCrystalChangelogForDisplay(lastVersion);
+		if (!native && !crystal) {
+			return undefined;
 		}
 
-		return undefined;
+		this.settingsManager.setLastChangelogVersion(VERSION);
+		if (native && crystal) {
+			return `${native}\n\n## Pi Crystal\n\n${crystal}`;
+		}
+		return native ?? `## Pi Crystal\n\n${crystal}`;
+	}
+
+	/**
+	 * Crystal-era entries newer than the last seen version. The `[Unreleased]` block never renders at
+	 * startup: crystal changes show when the upgrade that carries them crosses a version, exactly like
+	 * the native changelog's released sections.
+	 */
+	private getCrystalChangelogForDisplay(lastVersion: string): string | undefined {
+		const entries = parseCrystalChangelog(getCrystalChangelogPath())
+			.filter((entry): entry is CrystalChangelogEntry & { version: ChangelogEntry } => entry.version !== null)
+			.map((entry) => ({ ...entry.version, content: entry.content }));
+		const newEntries = getNewEntries(entries, lastVersion) ?? [];
+		if (newEntries.length === 0) {
+			return undefined;
+		}
+		return newEntries.map((e) => normalizeChangelogLinks(e.content, e)).join("\n\n");
 	}
 
 	private getExtensionChangelogUpdates(): ExtensionChangelogUpdate[] {
@@ -9348,13 +9380,28 @@ export class InteractiveMode {
 		const changelogPath = getChangelogPath();
 		const allEntries = parseChangelog(changelogPath);
 
-		const changelogMarkdown =
+		const nativeMarkdown =
 			allEntries.length > 0
 				? allEntries
 						.reverse()
 						.map((e) => normalizeChangelogLinks(e.content, e))
 						.join("\n\n")
 				: "No changelog entries found.";
+
+		// /changelog is an explicit request for the full picture, so the crystal changelog renders after
+		// the native one, [Unreleased] block included.
+		const crystalEntries = parseCrystalChangelog(getCrystalChangelogPath());
+		const crystalMarkdown =
+			crystalEntries.length > 0
+				? `## Pi Crystal\n\n${crystalEntries
+						.map(
+							(e) =>
+								`${e.version ? `## [${e.version.major}.${e.version.minor}.${e.version.patch}]` : "## [Unreleased]"}\n\n${e.content}`,
+						)
+						.join("\n\n")}`
+				: "";
+
+		const changelogMarkdown = crystalMarkdown ? `${nativeMarkdown}\n\n${crystalMarkdown}` : nativeMarkdown;
 
 		this.chatContainer.addChild(new Spacer(1));
 		this.chatContainer.addChild(new DynamicBorder());

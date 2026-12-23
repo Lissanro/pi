@@ -485,6 +485,11 @@ export function getChangelogPath(): string {
 	return resolve(join(getPackageDir(), "CHANGELOG.md"));
 }
 
+/** Get path to CRYSTAL-CHANGELOG.md */
+export function getCrystalChangelogPath(): string {
+	return resolve(join(getPackageDir(), "CRYSTAL-CHANGELOG.md"));
+}
+
 /**
  * Get path to built-in interactive assets directory.
  * - For Bun binary: assets/ next to executable

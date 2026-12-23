@@ -1,37 +1,19 @@
 # Pi Crystal changelog
 
-Crystal-specific changes versus upstream mainline, organized by the upstream version whose era each change landed in. Upstream's own changes are documented in each package's CHANGELOG.md, which this branch keeps byte-identical to upstream; crystal entries are recorded here only.
+Crystal-specific changes versus upstream mainline, organized by the upstream version whose era each change landed in. Upstream's own changes are documented in each package's CHANGELOG.md, which this branch keeps byte-identical to upstream; crystal entries are recorded here only. This file ships with the coding-agent package and renders after the native changelog in the startup notes and `/changelog`.
 
 Maintenance rules:
 
-- New crystal changes get their entries here under the current base version, never in the package changelogs.
+- New crystal changes get their entries under the current base version's era (or `[Unreleased]` between upstream releases), never in the package changelogs.
 - Package CHANGELOGs are taken verbatim from upstream at every merge; they carry no crystal entries.
-- When a merge crosses an upstream release, the "Unreleased (crystal)" block is retitled to that release's version and a fresh Unreleased block starts empty.
+- When a merge crosses an upstream release, the `[Unreleased]` block is retitled to that release's version and a fresh `[Unreleased]` block starts empty.
 - Entries upstream makes obsolete (upstream implements the same behavior) are dropped from here.
 
 Base: upstream 1.11.0
 
-## packages/ai
+## [Unreleased]
 
-### [1.11.0] - 2026-12-21 era
-
-#### Fixed
-- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
-
-### [1.8.0] - 2026-12-03 era
-
-#### Fixed
-- Classified prefill echo mismatches as non-retryable: the endpoint could not reproduce the supplied partial, so retrying would repeat the mismatch and risk replacing the original response
-- Fixed llama-server prefill continuation for interrupted tool calls: streaming `__raw` deltas are retained on `ToolCall.raw` and sent back as `tool_calls_raw`, with trailing tool-result synthesis disabled so the partial assistant stays last. Complete calls without raw tokens still use structured `tool_calls`
-
-### [0.80.8] - 2026-07-16 era
-
-#### Added
-- Added `returnPrefill` to `StreamOptions`. When set, openai-completions providers send `return_prefill: true` so llama-server echoes the last assistant message (prefill) back as part of the streamed response, enabling prefill continuation. Prefills are thought/text assistant messages; tool calls are always sent as structured `tool_calls`.
-
-## packages/coding-agent
-
-### Unreleased (crystal)
+### packages/coding-agent
 
 #### Breaking Changes
 - Prefill continuation of interrupted responses on `/continue` and retries is now opt-in per model: `compat.supportsPrefillContinuation: true` in `models.json` (default `false`). Previously every `openai-completions` model sent the partial message back with `return_prefill`, which failed or errored on gateways that do not echo it. Set the flag for endpoints that echo the prefill byte-identically, such as llama.cpp servers with continuation support
@@ -78,34 +60,85 @@ Base: upstream 1.11.0
 - Fixed sessions that could not recover from a context overflow when `compaction.summaryBlockMaxTokens` was set close to or above the model's context window: compaction never shrinks the summaries block, so each attempt failed with "Context overflow recovery failed". The limit is now capped at half of what the model's window leaves after `reserveTokens`
 - Fixed a regenerated response on models without prefill support leaving a transcript that still showed the interrupted message: the response and the interrupted message now form one swipe group, so later turns and /swipe see them as versions of one response
 
-### [1.7.0] - 2026-11-27 era
+## [1.11.0]
+
+### packages/agent
+
+#### Fixed
+- Fixed prefill continuation rejecting assistant messages with tool calls. Echo verification checks raw-token prefixes and accepts a completed call name when the interrupted prefill had not received one
+
+### packages/ai
+
+#### Fixed
+- Fixed replaying thinking across a model switch: thinking blocks survive model changes with their replay-field marker, while each API strips what is bound to the producing model. Google's Interactions API replays a cross-model thought as an unsigned summary and covers the function calls with its skip sentinel instead of sending a foreign signature; Anthropic replays a foreign plaintext block as thinking with the foreign signature dropped where the target accepts unsigned thinking (`compat.allowEmptySignature`) and falls back to plain text only when the target requires a signature that cannot match; Bedrock falls a foreign plaintext block back to plain text and both drop a foreign redacted payload; OpenAI Responses replays the stored reasoning item only for the model that produced it
+
+## [1.8.0]
+
+### packages/ai
+
+#### Fixed
+- Classified prefill echo mismatches as non-retryable: the endpoint could not reproduce the supplied partial, so retrying would repeat the mismatch and risk replacing the original response
+- Fixed llama-server prefill continuation for interrupted tool calls: streaming `__raw` deltas are retained on `ToolCall.raw` and sent back as `tool_calls_raw`, with trailing tool-result synthesis disabled so the partial assistant stays last. Complete calls without raw tokens still use structured `tool_calls`
+
+## [1.7.0]
+
+### packages/coding-agent
 
 #### Fixed
 - Fixed prefill continuation capturing the wrong transcript entry: the capture re-scanned the branch for the last non-harness message and could land on a trailing tool result instead of the detected candidate, leaving the candidate in the transcript while the continuation echoed it again and duplicating it on every failed retry. The capture now resolves the detected candidate's own persisted entry, and refuses - leaving the transcript untouched - when the message carries tool calls, which are never continuable: the provider cannot resume a half-emitted tool call, so the model re-issues the call from the recorded error result instead.
 
-### [1.5.0] - 2026-11-02 era
+## [1.5.0]
+
+### packages/coding-agent
 
 #### Fixed
 - Fixed `/edit` substring selection missing text that only appears in a tool call argument or a tool result. Substring search now covers the plain text, thinking blocks, tool call arguments, and the tool results of a message's tool calls, and a match in a tool call or result selects the message that owns the call. Assistant messages are offered for editing together with their tool results as `pi_tool_result` sections after their tool calls, and applying an edit updates the result entries: in place for edited messages and swipe versions, as copies on new swipe versions (results for dropped tool calls stay on the original version), and as appended results for new messages. The same search feeds `/delete`, `/shred`, and `/fork` substring selectors.
 - Fixed the compaction summarization request diverging from the normal chat request. The session now passes the projected context with the preserved tail removed, run through the same context pipeline a normal request uses, and the summarization instruction is appended as the final message, so the provider KV cache is reused instead of re-prefilling the whole conversation after every compaction. The compaction token counter now counts the system prompt sections, declared tool schemas, and bounds image blocks, and the cut point reserves room for the summary output plus a safety margin so the summarization request fits the summary model's context window even when the compaction trigger fired late on an undercounted total.
 
-### [1.0.0] - 2026-10-01 era
+## [1.4.0]
+
+### packages/agent
+
+#### Added
+- Added `Agent.continue(prefill)` for prefill continuation of an assistant message. The caller removes the prefill from the transcript and passes it to `continue()`, which sends it as the last assistant message with `returnPrefill` enabled so the provider echoes it back with newly generated tokens. Only thought/text messages qualify: an assistant message with tool calls cannot be resumed (the provider would have to re-emit a half-finished tool call), so continuing from one throws and the model re-issues the call from the recorded error result instead.
+- `agentLoopContinue` and `runAgentLoopContinue` now allow an assistant last message when `returnPrefill` is set, with provider validation. Assistant messages with tool calls are rejected.
+- `checkPrefillEcho` verifies the echo of the prefill's reasoning and content; a mismatch throws so the original partial message is restored.
+- `streamAssistantResponse` now replaces the prefill (trailing assistant) with the streamed partial instead of appending, so a subsequent tool-result turn does not send a duplicate of the prefill's tool calls to the provider.
+- Exported `prefillEchoComplete` to check whether a streamed assistant message fully contains a prefill (verified echo plus new tokens), so a failed or aborted continuation can decide whether to keep the replacement or restore the original.
+
+#### Fixed
+- Fixed `Agent.continue(prefill)` to not throw a prefill echo mismatch when the model response itself ended in an error or abort (e.g., a connection error during the continuation). The echo check now only runs for successful responses.
+
+## [1.0.0]
+
+### packages/coding-agent
 
 #### Fixed
 - Fixed compaction dropping the trailing assistant turn when a provider (e.g. llama.cpp) rejects a request containing an assistant message without tool calls immediately followed by another assistant message; a neutral user divider is now inserted between them.
 - Fixed a soft-deleted compaction boundary still blocking a new compaction with `Already compacted`; a deleted boundary is now treated as absent, and its summary no longer leaks into the summarization request.
 
-### [0.87.0] - 2026-09-21 era
+## [0.87.0]
+
+### packages/coding-agent
 
 #### Fixed
 - Fixed an aborted prefill continuation losing the original message: the prefill was removed from the transcript when the continuation started, and an abort mid-echo left a truncated or empty replacement. The original is now restored unless the streamed replacement fully contains the prefill (verified echo plus new tokens), which is then kept.
 
-### [0.84.3] - 2026-08-24 era
+## [0.84.3]
+
+### packages/coding-agent
 
 #### Fixed
 - Fixed auto-retry after connection errors to use the same prefill continuation path as `/continue` for openai-completions providers (e.g., llama-server). Trailing harness messages and the partial assistant message are now cleared before each retry continue, and the partial is restored on failure, keeping the UI and session log in sync.
 
-### [0.80.8] - 2026-07-16 era
+## [0.80.8]
+
+### packages/ai
+
+#### Added
+- Added `returnPrefill` to `StreamOptions`. When set, openai-completions providers send `return_prefill: true` so llama-server echoes the last assistant message (prefill) back as part of the streamed response, enabling prefill continuation. Prefills are thought/text assistant messages; tool calls are always sent as structured `tool_calls`.
+
+### packages/coding-agent
 
 #### Breaking Changes
 - Removed `AgentSession.getMessagesTextContaining()`; use the structured `AgentSession.getCopyableMessagesContaining()` instead, which carries each matched message and its editable index.
@@ -141,22 +174,3 @@ Base: upstream 1.11.0
 - Fixed `/copy` reporting "No agent messages to copy yet" for a thinking-only assistant message and omitting thinking blocks and tool calls. `/copy` (no args) now copies the latest non-harness message (user or assistant) and `/copy N` the indexed one, both in the `/edit` content format (`<pi_reasoning_content>` / `<pi_tool_call>`). `/copy "substring"` formats user/assistant matches the same way; with multiple matches each is wrapped in `<pi_edit id="N" role="...">` as a separator (N = the `/edit` index), while tool results, bash executions, and custom messages keep their plain text form. Substring search also matches thinking content, tool call arguments, and pasted `/copy` or `/edit` output.
 - Fixed `/continue` issued while `/compact` is running racing the compaction and corrupting session state (stuck streaming, partial messages dropped). A `/continue` typed during compaction is now queued and runs once the session is idle after compaction completes; direct callers are rejected with a clear error while compaction is in flight.
 - Fixed a `/continue` after a completed `/compact` losing the compaction entry: the prefill capture deleted the trailing compaction entry, overflowing context on the next continue, and computed the wrong restore point so a failed continuation threw "Entry not found". The compaction entry now survives both successful and failed prefill continuations.
-
-## packages/agent
-
-### [1.11.0] - 2026-12-21 era
-
-#### Fixed
-- Fixed prefill continuation rejecting assistant messages with tool calls. Echo verification checks raw-token prefixes and accepts a completed call name when the interrupted prefill had not received one
-
-### [1.4.0] - 2026-10-21 era
-
-#### Added
-- Added `Agent.continue(prefill)` for prefill continuation of an assistant message. The caller removes the prefill from the transcript and passes it to `continue()`, which sends it as the last assistant message with `returnPrefill` enabled so the provider echoes it back with newly generated tokens. Only thought/text messages qualify: an assistant message with tool calls cannot be resumed (the provider would have to re-emit a half-finished tool call), so continuing from one throws and the model re-issues the call from the recorded error result instead.
-- `agentLoopContinue` and `runAgentLoopContinue` now allow an assistant last message when `returnPrefill` is set, with provider validation. Assistant messages with tool calls are rejected.
-- `checkPrefillEcho` verifies the echo of the prefill's reasoning and content; a mismatch throws so the original partial message is restored.
-- `streamAssistantResponse` now replaces the prefill (trailing assistant) with the streamed partial instead of appending, so a subsequent tool-result turn does not send a duplicate of the prefill's tool calls to the provider.
-- Exported `prefillEchoComplete` to check whether a streamed assistant message fully contains a prefill (verified echo plus new tokens), so a failed or aborted continuation can decide whether to keep the replacement or restore the original.
-
-#### Fixed
-- Fixed `Agent.continue(prefill)` to not throw a prefill echo mismatch when the model response itself ended in an error or abort (e.g., a connection error during the continuation). The echo check now only runs for successful responses.

@@ -1,8 +1,14 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test, vi } from "vitest";
-import { type ChangelogEntry, getNewEntries, normalizeChangelogLinks, parseChangelog } from "../src/utils/changelog.ts";
+import {
+	type ChangelogEntry,
+	getNewEntries,
+	normalizeChangelogLinks,
+	parseChangelog,
+	parseCrystalChangelog,
+} from "../src/utils/changelog.ts";
 
 const entry: ChangelogEntry = {
 	major: 0,
@@ -75,6 +81,88 @@ describe("getNewEntries", () => {
 		expect(newContent("latest")).toBeUndefined();
 		expect(newContent("0.1")).toBeUndefined();
 		expect(newContent("")).toBeUndefined();
+	});
+});
+
+describe("parseCrystalChangelog", () => {
+	const CRYSTAL = [
+		"# Pi Crystal changelog",
+		"",
+		"Intro paragraph.",
+		"",
+		"- A maintenance rule bullet that must not leak into any era.",
+		"",
+		"Base: upstream 1.11.0",
+		"",
+		"## [Unreleased]",
+		"",
+		"### packages/coding-agent",
+		"",
+		"#### Fixed",
+		"",
+		"- unreleased fix",
+		"",
+		"## [1.11.0]",
+		"",
+		"### packages/agent",
+		"",
+		"#### Fixed",
+		"",
+		"- agent fix",
+		"",
+		"## [1.2.0]",
+		"",
+		"### packages/coding-agent",
+		"",
+		"#### Added",
+		"",
+		"- old feature",
+		"",
+	].join("\n");
+
+	test("parses eras and the [Unreleased] block, skipping content outside eras", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-crystal-changelog-"));
+		try {
+			writeFileSync(join(dir, "CRYSTAL-CHANGELOG.md"), CRYSTAL);
+			const entries = parseCrystalChangelog(join(dir, "CRYSTAL-CHANGELOG.md"));
+			expect(entries).toHaveLength(3);
+			expect(entries[0].version).toBeNull();
+			expect(entries[0].content).toContain("- unreleased fix");
+			expect(entries[0].content).not.toContain("maintenance rule");
+			expect(entries[0].content).not.toContain("Intro paragraph");
+			expect(entries[1].version).toEqual({ major: 1, minor: 11, patch: 0 });
+			expect(entries[1].content).toContain("- agent fix");
+			expect(entries[2].version).toEqual({ major: 1, minor: 2, patch: 0 });
+			expect(entries[2].content).toContain("- old feature");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("skips an era with no entry lines beyond its header", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-crystal-changelog-"));
+		try {
+			writeFileSync(
+				join(dir, "CRYSTAL-CHANGELOG.md"),
+				["## [Unreleased]", "## [1.3.0]", "", "- entry", ""].join("\n"),
+			);
+			const entries = parseCrystalChangelog(join(dir, "CRYSTAL-CHANGELOG.md"));
+			expect(entries).toHaveLength(1);
+			expect(entries[0].version).toEqual({ major: 1, minor: 3, patch: 0 });
+			expect(entries[0].content).toBe("- entry");
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	test("returns no entries for a missing file without printing", () => {
+		const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			expect(parseCrystalChangelog(join(tmpdir(), "does-not-exist", "CRYSTAL-CHANGELOG.md"))).toEqual([]);
+			expect(consoleError).not.toHaveBeenCalled();
+		} finally {
+			consoleError.mockRestore();
+		}
 	});
 });
 

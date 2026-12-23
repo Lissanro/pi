@@ -149,6 +149,8 @@ For testing pi's interactive mode, load and follow [.pi/skills/interactive-testi
 
 Location: `packages/*/CHANGELOG.md` (one per package).
 
+Pi Crystal exception: crystal-specific changes (features, fixes, and behavior differences from upstream mainline) never go in the package changelogs - they go in [packages/coding-agent/CRYSTAL-CHANGELOG.md](packages/coding-agent/CRYSTAL-CHANGELOG.md), organized by upstream-version era. The package changelogs stay byte-identical to upstream mainline and document upstream's own changes only; crystal entries render after the native changelog in the startup notes and `/changelog`.
+
 Sections under `## [Unreleased]`: `### Breaking Changes` (API changes requiring migration), `### Added`, `### Changed`, `### Fixed`, `### Removed`.
 
 Rules:

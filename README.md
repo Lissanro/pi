@@ -80,7 +80,7 @@ Cloud providers work by default exactly as upstream (same API keys and /login fl
 
 ## About
 
-Pi Crystal started as a personal project for myself and my wife, tuned for long sessions on local models. When some people on Reddit showed interest in /edit and the other slash commands, I decided to share it. You are welcome to use the code for any purpose, including upstreaming any parts into Pi itself if you find them useful. Issues and pull requests are welcome. Crystal-specific changes versus upstream mainline are listed in [CRYSTAL-CHANGELOG.md](CRYSTAL-CHANGELOG.md); each package's CHANGELOG.md documents upstream's own changes.
+Pi Crystal started as a personal project for myself and my wife, tuned for long sessions on local models. When some people on Reddit showed interest in /edit and the other slash commands, I decided to share it. You are welcome to use the code for any purpose, including upstreaming any parts into Pi itself if you find them useful. Issues and pull requests are welcome. Crystal-specific changes versus upstream mainline are listed in [CRYSTAL-CHANGELOG.md](packages/coding-agent/CRYSTAL-CHANGELOG.md), which renders after the native changelog in the startup notes and `/changelog`; each package's CHANGELOG.md documents upstream's own changes.
 
 ---
 

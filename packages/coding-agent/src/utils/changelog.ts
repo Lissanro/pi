@@ -8,6 +8,12 @@ export interface ChangelogEntry {
 	content: string;
 }
 
+export interface CrystalChangelogEntry {
+	/** Parsed era version, or null for the [Unreleased] block. */
+	version: { major: number; minor: number; patch: number } | null;
+	content: string;
+}
+
 const GITHUB_REPO = "earendil-works/pi";
 const CHANGELOG_LINK_BASE_PATH = "packages/coding-agent";
 const LEGACY_REPO_RE = /^https:\/\/github\.com\/(?:badlogic|earendil-works)\/pi-mono(?=\/|$)/;
@@ -169,6 +175,68 @@ export function parseChangelog(changelogPath: string): ChangelogEntry[] {
 }
 
 /**
+ * Parse the Pi Crystal changelog: `## [x.y.z]` era headers or `## [Unreleased]`, with package
+ * subsections as content. Content before the first era header (intro, maintenance rules) is
+ * skipped; an era with no entry lines beyond its header (a freshly retitled `[Unreleased]`)
+ * produces no entry.
+ */
+export function parseCrystalChangelog(changelogPath: string): CrystalChangelogEntry[] {
+	if (!existsSync(changelogPath)) {
+		return [];
+	}
+
+	try {
+		const lines = readFileSync(changelogPath, "utf-8").split("\n");
+		const entries: CrystalChangelogEntry[] = [];
+
+		let currentVersion: { major: number; minor: number; patch: number } | null | undefined;
+		let currentLines: string[] = [];
+
+		const flush = () => {
+			const version = currentVersion;
+			if (version === undefined) return;
+			if (currentLines.some((line) => line.trim() !== "")) {
+				entries.push({ version, content: currentLines.join("\n").trim() });
+			}
+		};
+
+		for (const line of lines) {
+			if (line.startsWith("## ")) {
+				flush();
+				const header = line.slice(3).trim();
+				if (header.startsWith("[Unreleased]")) {
+					currentVersion = null;
+					currentLines = [];
+				} else {
+					const versionMatch = line.match(/##\s+\[?(\d+)\.(\d+)\.(\d+)\]?/);
+					if (versionMatch) {
+						currentVersion = {
+							major: Number.parseInt(versionMatch[1], 10),
+							minor: Number.parseInt(versionMatch[2], 10),
+							patch: Number.parseInt(versionMatch[3], 10),
+						};
+						currentLines = [];
+					} else {
+						// Non-era header (the file's own title or a stray heading): content outside eras is skipped.
+						currentVersion = undefined;
+						currentLines = [];
+					}
+				}
+			} else if (currentVersion !== undefined) {
+				currentLines.push(line);
+			}
+		}
+		flush();
+
+		return entries;
+	} catch {
+		// Shown in the TUI (startup notes, /changelog), where printing would draw over the screen. An unreadable
+		// changelog shows no notes instead.
+		return [];
+	}
+}
+
+/**
  * Compare versions. Returns: -1 if v1 < v2, 0 if v1 === v2, 1 if v1 > v2
  */
 export function compareVersions(v1: ChangelogEntry, v2: ChangelogEntry): number {
@@ -199,4 +267,4 @@ export function getNewEntries(entries: ChangelogEntry[], lastVersion: string): C
 }
 
 // Re-export getChangelogPath from paths.ts for convenience
-export { getChangelogPath } from "../config.ts";
+export { getChangelogPath, getCrystalChangelogPath } from "../config.ts";
