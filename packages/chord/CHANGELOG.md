@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-21
+
 ### Breaking Changes
 
 - A store's schema is version 4: an entry that changes nothing in a store, so code of version 3 refuses a store an app converted to a clean history of its definitions instead of migrating it again (Pi Roam's first release, [ERNDL-1192 A clean first release: stores reset to version 1, names settled (Pi Roam)](https://linear.app/earendil/issue/ERNDL-1192)). A store opened by this version can no longer be opened by an older one.

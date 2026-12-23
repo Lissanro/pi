@@ -154,7 +154,8 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   either on hover, on keyboard focus or while its menu is open, no box kept for a mark a row hasn't, so the marks and the
   times all end at the rows' edge; on a phone ⋯ after the cell; a failed session's menu starts with its failure, as ⋯
   covers its mark on a hover), a level nesting one icon and its gap (28 px), so a
-  place's sessions, folders and things start under its name. On desktop, root rows leave 22 px at the start and 16 px
+  place's sessions, folders and things start under its name. Hovering over a row whose name ends in an ellipsis shows
+  the full name in a tooltip. On desktop, root rows leave 22 px at the start and 16 px
   at the end. In the phone drawer they leave 16 px on both sides (8 px inset and 8 px row padding). No lines divide
   the rail. The gap between Pinned and the tree is 12 px, as is the gap between Archive and Global (`coding/rail.module.css`).
 
@@ -199,7 +200,8 @@ a launcher can use `AppTiles` (`/v1/web/chrome`: the page's listed apps, `chrome
   desktop uses the same split layout as Global Settings. The list and detail scroll independently. When
   the rail leaves too little room for both, only the detail is visible. On a phone the request opens in
   the same bottom drawer as ⋯. The drawer fits the request up to its viewport limit, then the form scrolls.
-  Closing the detail returns focus to the row or, if it disappeared, the Inbox region.
+  Closing the detail returns focus to the row or, if it disappeared, the Inbox region, which is no control and shows
+  no outline.
   Direct links to `~inbox/<request>` still open the request as a page.
   The up and down chevrons for **Previous request** and **Next request** follow the waiting list's order,
   loading older rows as needed. They stay in the header while the form scrolls. On desktop the

@@ -135,11 +135,11 @@ own session").
 
 A subagent is a row of A's: its choices row (`pi.sessions.settings`: `name`, unique among the session's subagents not
 archived (`addAgent` and a restore through `archiveAgent` refuse a name one of those holds), `forkedAt`, `reply`,
-`tools`, beside model and location: the session's registry, which the worker follows in `SessionSettings` and the
-reporter follows) written by `addAgent` (the agents' tick Spawn) at the spawn, and its conversations row (`subagent`
-and `forked`, written with it; `archived`, written by `archiveAgent` alone): A's own lists of its subagents
-(`subagents`, `archivedSubagents`) read those rows by `subagent` and `archived`, so no page joins them with the
-registry, and the worker follows the archived ones' keys through `OwnAgent.archived`. A report updates a listed conversation's observed columns, never `archived`, and never removes the
+`tools`, beside model (main's, copied, where none was given: target §9, "Subagents") and location: the session's
+registry, which the worker follows in `SessionSettings` and the reporter follows) written by `addAgent` (the agents'
+tick Spawn) at the spawn, and its conversations row (`subagent` and `forked`, written with it; `archived`, written by
+`archiveAgent` alone): A's own lists of its subagents (`subagents`, `archivedSubagents`) read those rows by `subagent`
+and `archived`, so no page joins them with the registry, and the worker follows the archived ones' keys through `OwnAgent.archived`. A report updates a listed conversation's observed columns, never `archived`, and never removes the
 main conversation's row or a registered subagent's (a whole report built before a registration or a move of main
 included); the reporter sends nothing before the worker's settings are known. `setMain` refuses a subagent. The tools (behind code mode) and their
 tasks are the subagents plugin's (target §9, "Subagents"), and so is their page: the summary chip and its list (`SubagentsBar`,
@@ -449,7 +449,8 @@ Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades
 (`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while the reader
 scrolled away from the end; a press glides to the end (`list/glide.ts`: from at most one height before it, in
 `movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a press
-and a release once there.
+and a release once there. A press on the rows, or the button fading out while it has the focus, focuses the
+scroller, so the scrolling keys scroll it; it is no control and shows no outline.
 Every row drawn is plain DOM, laid out by the browser; no row is placed by hand, and no height is estimated. A row is
 laid out whole as it is drawn; from the next frame on (`data-seen`) it is skipped while off screen
 (`content-visibility: auto`) at the height the browser remembered from that layout (`contain-intrinsic-block-size: auto

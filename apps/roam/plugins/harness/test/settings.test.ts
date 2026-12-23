@@ -119,7 +119,7 @@ describe("a new conversation", () => {
 		const t = await opened(settingsOf(CHOICE));
 		t.compose();
 		const made = await t.durable.createConversation({ ownership: { kind: "ownerless" } }, context);
-		// pi-ai clamps the level to the model at each request: written as chosen.
+		// The held provider clamps the level to the model as it sends a request: written as chosen.
 		assert.deepEqual(await t.agent(made.id), {
 			model: { provider: "provider-1", modelId: "m1" },
 			thinking: "high",
@@ -239,6 +239,18 @@ describe("a conversation's own choice", () => {
 		t.state.settings = settingsOf(null);
 		await t.settings.follow(context);
 		assert.equal((await t.agent(child)).model?.modelId, "m2");
+	});
+
+	it("is its owner's agent's model while its entry's is null", async () => {
+		const t = await opened(settingsOf(null));
+		t.compose();
+		const root = await t.durable.root(context);
+		const child = await subagentOf(t.durable);
+		await root.configure({ model: { provider: "provider-1", modelId: "m2" }, thinkingLevel: "low" }, context);
+		t.state.settings = settingsOf(null, new Map([[conversationKey(child), { model: null }]]));
+		await t.settings.follow(context);
+		const { model, thinking } = await t.agent(child);
+		assert.deepEqual([model?.modelId, thinking], ["m2", "low"], "the owner's model for a null row");
 	});
 
 	it("returns a conversation to the run settings when its own compaction is cleared (null); an absent one leaves it", async () => {
