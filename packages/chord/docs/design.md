@@ -3029,8 +3029,12 @@ The rule: a followed member (`listOf`, `whileFollowed`, section 5) runs only whi
   - **What a UI shows meanwhile:** a UI binding (`useWatch`, `watchStore`, `TuiScope.watch`) keeps its watch while its
     component is mounted (D5) and shows the member once it heals. While it waits its snapshot is `undefined`: only a
     read of the member shows its failure (it throws it); `ref.state` is the object's state, `live` in these cases. A
-    failure that arrives during the wait is not pushed to it, since a watch starts at a value (`WatchHandle.value` is
-    `T`). Reading `.value` follows nothing: it throws `not_ready` or the failure. A writable's or a registry value's
+    watch pushes no failure during the wait, since it starts at a value (`WatchHandle.value` is `T`). Reading `.value`
+    follows nothing: it throws `not_ready` or the failure. A UI that distinguishes these two can ask to read again:
+    `watchStore(member).subscribe(changed, onFirstFailure)` tells `onFirstFailure` once per subscription if the JSON
+    source fails before its first value, even if already failed. The waiting subscriber schedules that notification
+    outside the batch, only if still subscribed and still failed without a value at delivery. No extra follow, no
+    change to `changed`, `useWatch` or the watch itself. A writable's or a registry value's
     store follows it without a watch (decision "Registries drop what a reload retired"): notified in a microtask
     after the batches that gave its followers a call (those before it runs fold into one notification: the store
     reads the latest), and once more when the source ends; attached also while the registry has no value (so a store
@@ -4193,7 +4197,10 @@ Order: the server, then every running worker by the same rules, then the clients
     listed yet, a link not read yet) or that changed while the build ran counts as differing, also one that came back (a
     link switched and restored: the layout keeps each names set and each link target as one object until it changes, so
     the start and the end compare by identity): at most one extra rebuild, never a resolution blessed that the build did
-    not make (a `foo.ts` removed while esbuild took `foo/index.ts`, back before the rollout). The limit: a change undone
+    not make (a `foo.ts` removed while esbuild took `foo/index.ts`, back before the rollout). A directory of its view the
+    start did not list but the end does (a copied file's, in an installed root's plugin or outside the roots: watched
+    only since another facet that copied from it runs) is no change anyone made: the build is made again at once, its
+    start listing it, so nothing is left to apply. The limit: a change undone
     again between two scans, seen by esbuild alone, is not seen. Nothing in `node_modules` or `.git` is part of a view
     (never watched: a plugin linked into `node_modules` is never compared). Plugin folders never nest (discovery refuses
     overlapping plugins), so a folder's files are its plugin's alone.

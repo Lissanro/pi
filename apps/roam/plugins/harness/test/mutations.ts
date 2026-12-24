@@ -24,7 +24,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${H}/tool-switches-page.tsx`,
 		find: "change: blocked ? undefined : (name, on)",
 		replace: "change: (name, on)",
-		tests: ["plugins/docs/test/web.stand-ins.test.tsx"],
+		tests: ["plugins/docs/test/web.test.tsx"],
 		fails: "the submitted choices stay fixed",
 	},
 	{
@@ -32,7 +32,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${H}/limit-row.tsx`,
 		find: "[...presets, value].sort((a, b) => a - b)",
 		replace: "[...presets, value]",
-		tests: [`${H}/test/codemode-settings.stand-ins.test.tsx`],
+		tests: [`${H}/test/codemode-settings.test.tsx`],
 		fails: "the custom budget stays in numerical order",
 	},
 	{

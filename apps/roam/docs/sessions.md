@@ -101,8 +101,8 @@ then deletes A's row and its conversation and settings rows. A failing step leav
 can retry `deleted` with the same session id. Retrying starts from the first step, so every step must be safe to run
 again. Archiving runs none of these steps. Plugins absent when cleanup runs do not get a later call for that removal.
 
-The search plugin uses `SessionRemoved` to purge a session's indexed text. The registry and its step type are in the
-sessions server contract; their public API status and names are pending Mario's decision.
+A plugin that keeps rows by a session contributes such a step (`SessionRemoved`, `/v1/server/sessions`;
+[plugins.md](plugins.md) §7, "Rows of a session or a person go with it"): search, agent-to-agent and version control do.
 
 ### Models and locations
 
@@ -431,8 +431,9 @@ out), is written in letter by letter by Elanor's `TextReveal` (`written-in.tsx`)
 rendered and never renders, so a token still renders only the component showing its text. Each text's handle is kept
 by its key for the shown conversation (`reveals.ts`, `Reveals`: `answerKey`, `thoughtId`), so a row drawn again goes
 on where it was; texts there as the transcript opened (`openedTexts`) start from what shows, and history has no
-handle: it shows at once. Reduced motion is Elanor's: nothing while it streams, then whole. An answer's foot waits for
-its last letter. The list holds no room at its end: a row that gets shorter brings the rows below it up. A running
+handle: it shows at once. An answer's foot fades in after the last letter appears. With reduced motion, text appears
+as it arrives and the foot appears without a fade once the answer is complete.
+The list holds no room at its end: a row that gets shorter brings the rows below it up. A running
 line's thought keeps its room while the run goes on (it only grows, within its own few lines:
 `rows/activity-row.tsx`, `onlyGrows`), so a shorter thought after a longer one moves nothing below; the room goes with
 the thought once the run is over. Room held at the list's end for every row that shrank (a call's output folding, a
