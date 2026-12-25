@@ -20,6 +20,7 @@ Base: upstream 1.11.0
 - `/continue` no longer regenerates a response. When the trailing message cannot be continued - it is complete, or it is interrupted and the endpoint cannot echo a prefill - `/continue` reports why and leaves the transcript untouched instead of setting the message aside and generating a fresh response in its place; regenerating is `/swipe`'s job. Internally driven attempts (retrying a dropped stream) still retry from the last complete request boundary, and a queued message is still delivered without the set-aside message in its context
 
 #### Added
+- Added weighted incoming-message prefix items (`incomingMessagePrefixes`), replacing the single `incomingMessagePrefix` string (migrated on load): an array of per-class variants. "user" items prefix incoming user message text; "assistant" items prefill a partial assistant message with an open reasoning block after the incoming user message, via prompt-path prefill continuation. One item per class is sampled per event with weights normalized within the class (1.0 and 1.0 become 0.5 and 0.5); null probability disables an item while keeping it around, and a sampled item with null or empty prefix contributes nothing. User items sample once per session because they render into the whole rendered history; assistant items sample per run, never enter the transcript, and are skipped for models without prefill support
 - Added `/update model` (alias `model-template`) to reload only the models.json `<model>` section template, preserving every other saved prompt input instead of forcing a full prompt rebuild
 - Added the probed resident model name to the right side of the footer stats line: when the endpoint determines a single resident model, it replaces the declared model id and its ending is truncated to fit; endpoints without a resident identity keep the declared id
 - Added `/update undo`: restores the prompt state (base prompt, skills, custom prompt override, and the transcript's prompt sections) captured by the most recent `/update`, by appending the reverse section patch to the transcript and persisting the restored state. Single level; a resumed session starts without captured state, where `/fork` remains the deep rollback
@@ -59,6 +60,11 @@ Base: upstream 1.11.0
 - Fixed `session_before_compact` extensions and `compact()` calls without a message head receiving old system prompt checkpoints instead of the previous summaries in `messagesToSummarize`
 - Fixed sessions that could not recover from a context overflow when `compaction.summaryBlockMaxTokens` was set close to or above the model's context window: compaction never shrinks the summaries block, so each attempt failed with "Context overflow recovery failed". The limit is now capped at half of what the model's window leaves after `reserveTokens`
 - Fixed a regenerated response on models without prefill support leaving a transcript that still showed the interrupted message: the response and the interrupted message now form one swipe group, so later turns and /swipe see them as versions of one response
+
+### packages/agent
+
+#### Added
+- Added prompt-path assistant prefill: `Agent.prompt` accepts an options bag with a prefill for the first request of a run, sent as the trailing context message with `returnPrefill` so openai-completions providers echo it back and the model continues from it (open reasoning block, resumed partial tool calls). The prefill exists only in the request context and is never stored; providers without return-prefill support render it as a normal trailing assistant message, and no echo verification runs because nothing stored is replaced
 
 ## [1.11.0]
 
