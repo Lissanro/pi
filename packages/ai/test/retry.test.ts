@@ -196,6 +196,21 @@ describe("provider retry classification", () => {
 		).toBe(true);
 	});
 
+	it("matches llama.cpp mid-stream drain errors during a restart", () => {
+		// The task queue reports this with no HTTP status once the stream is open,
+		// so a restarting server must classify as transient.
+		expect(
+			isRetryableAssistantError(
+				fauxAssistantMessage("", { stopReason: "error", errorMessage: "server is shutting down" }),
+			),
+		).toBe(true);
+		expect(isRetryableErrorMessage("server is shutting down")).toBe(true);
+		// The same ERROR_TYPE_UNAVAILABLE type string carries transient slot exhaustion.
+		expect(isRetryableErrorMessage('{"error":{"type":"unavailable_error","message":"no slot available"}}')).toBe(
+			true,
+		);
+	});
+
 	it("keeps provider limit errors non-retryable", () => {
 		expect(
 			isRetryableAssistantError(

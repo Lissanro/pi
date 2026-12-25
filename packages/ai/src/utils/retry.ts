@@ -191,6 +191,14 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
 	// is loaded, so the failure is transient by definition.
 	"model verification failed",
 
+	// llama.cpp draining tasks during a restart: once the stream is open the task queue
+	// reports "server is shutting down" (ERROR_TYPE_UNAVAILABLE) as a mid-stream error
+	// with no HTTP status, so the status-only patterns above never see it. A restarting
+	// server comes back, and the same type string also carries transient slot exhaustion
+	// ("no slot available"), so the failure is transient by definition.
+	"shutting down",
+	"unavailable_error",
+
 	// Explicit retry guidance emitted mid-stream by OpenAI Responses and Bedrock
 	// stream exceptions (#6019).
 	"you can retry your request",
