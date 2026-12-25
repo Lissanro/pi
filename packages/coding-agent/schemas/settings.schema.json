@@ -42,9 +42,55 @@
       },
       "description": "Per-model default thinking level overrides keyed by \"provider/modelId\"."
     },
-    "incomingMessagePrefix": {
-      "type": "string",
-      "description": "Prefix prepended to every incoming user message."
+    "incomingMessagePrefixes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "class",
+          "prefix",
+          "probability"
+        ],
+        "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "user"
+              },
+              {
+                "type": "string",
+                "const": "assistant"
+              }
+            ],
+            "description": "Message class the item contributes to: \"user\" prefixes incoming user message text; \"assistant\" prefills a partial assistant message with an open reasoning block after the incoming user message."
+          },
+          "prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Prefix text. Null or empty contributes nothing when the item is sampled (a no-op variant)."
+          },
+          "probability": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Sampling weight among items of the same class; null disables the item while keeping it around. Weights normalize within each class: two items with 1.0 and 1.0 each win 0.5."
+          }
+        }
+      },
+      "description": "Weighted identity-reinforcement variants for incoming messages. One item per class is sampled per event: user items render into every user message (sampled once per session to keep prompt caches stable), assistant items prefill the first request of a run after the incoming user message."
     },
     "transport": {
       "anyOf": [

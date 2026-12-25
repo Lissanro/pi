@@ -193,6 +193,61 @@ describe("SettingsManager", () => {
 		});
 	});
 
+	describe("incomingMessagePrefixes", () => {
+		it("migrates the legacy string prefix into a user item and drops the legacy key on save", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			writeFileSync(settingsPath, JSON.stringify({ incomingMessagePrefix: "legacy prefix\n\n" }));
+
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getIncomingMessagePrefixes()).toEqual([
+				{ class: "user", prefix: "legacy prefix\n\n", probability: 1 },
+			]);
+
+			// flush() only writes modified fields; touching the setting forces the save
+			// that drops the legacy key from the file.
+			manager.setIncomingMessagePrefixes(manager.getIncomingMessagePrefixes());
+			await manager.flush();
+			const saved = JSON.parse(readFileSync(settingsPath, "utf-8"));
+			expect(saved.incomingMessagePrefix).toBeUndefined();
+			expect(saved.incomingMessagePrefixes).toEqual([
+				{ class: "user", prefix: "legacy prefix\n\n", probability: 1 },
+			]);
+		});
+
+		it("keeps incomingMessagePrefixes when both keys exist and drops the legacy key", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			writeFileSync(
+				settingsPath,
+				JSON.stringify({
+					incomingMessagePrefix: "legacy",
+					incomingMessagePrefixes: [{ class: "assistant", prefix: "thought", probability: 0.5 }],
+				}),
+			);
+
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getIncomingMessagePrefixes()).toEqual([
+				{ class: "assistant", prefix: "thought", probability: 0.5 },
+			]);
+		});
+
+		it("reads and saves the weighted items", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			const manager = SettingsManager.create(projectDir, agentDir);
+			manager.setIncomingMessagePrefixes([
+				{ class: "user", prefix: "p", probability: 1 },
+				{ class: "assistant", prefix: "t", probability: 0.5 },
+				{ class: "assistant", prefix: "disabled", probability: null },
+			]);
+			await manager.flush();
+
+			expect(JSON.parse(readFileSync(settingsPath, "utf-8")).incomingMessagePrefixes).toEqual([
+				{ class: "user", prefix: "p", probability: 1 },
+				{ class: "assistant", prefix: "t", probability: 0.5 },
+				{ class: "assistant", prefix: "disabled", probability: null },
+			]);
+		});
+	});
+
 	describe("notices", () => {
 		it("fills in defaults for unset notices", () => {
 			const manager = SettingsManager.inMemory({ notices: { cacheMisses: true } });

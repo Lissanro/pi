@@ -18,6 +18,7 @@ import type {
 	CompactionSummaryPlacement,
 	DefaultProjectTrust,
 	FullscreenExitOutput,
+	IncomingMessagePrefixItem,
 	MermaidRenderingMode,
 	NoticeSettings,
 	PackageSource,
@@ -41,6 +42,7 @@ export type {
 	DefaultProjectTrust,
 	FullscreenExitOutput,
 	ImageSettings,
+	IncomingMessagePrefixItem,
 	MarkdownSettings,
 	MermaidRenderingMode,
 	NoticeSettings,
@@ -401,6 +403,15 @@ export class SettingsManager {
 
 	/** Migrate old settings format to new format */
 	private static migrateSettings(settings: Record<string, unknown>): Settings {
+		// Migrate incomingMessagePrefix (string) -> incomingMessagePrefixes (weighted items)
+		if ("incomingMessagePrefix" in settings) {
+			const legacy = settings.incomingMessagePrefix;
+			if (typeof legacy === "string" && legacy.length > 0 && !Array.isArray(settings.incomingMessagePrefixes)) {
+				settings.incomingMessagePrefixes = [{ class: "user", prefix: legacy, probability: 1 }];
+			}
+			delete settings.incomingMessagePrefix;
+		}
+
 		// Migrate queueMode -> steeringMode
 		if ("queueMode" in settings && !("steeringMode" in settings)) {
 			settings.steeringMode = settings.queueMode;
@@ -783,13 +794,13 @@ export class SettingsManager {
 		this.save();
 	}
 
-	getIncomingMessagePrefix(): string | undefined {
-		return this.settings.incomingMessagePrefix;
+	getIncomingMessagePrefixes(): IncomingMessagePrefixItem[] | undefined {
+		return this.settings.incomingMessagePrefixes;
 	}
 
-	setIncomingMessagePrefix(prefix: string | undefined): void {
-		this.globalSettings.incomingMessagePrefix = prefix;
-		this.markModified("incomingMessagePrefix");
+	setIncomingMessagePrefixes(items: IncomingMessagePrefixItem[] | undefined): void {
+		this.globalSettings.incomingMessagePrefixes = items;
+		this.markModified("incomingMessagePrefixes");
 		this.save();
 	}
 

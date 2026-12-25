@@ -132,6 +132,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
+import { incomingPrefixText, sampleIncomingPrefixItem } from "./incoming-prefix.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import {
 	editBlockToMessage,
@@ -4140,7 +4141,7 @@ export class AgentSession {
 		// are dropped, so a tool that never registers does not stay pending.
 		this._pendingToolNames.clear();
 		try {
-			await this.agent.prompt(messages);
+			await this.agent.prompt(messages, { prefill: this._sampleIdentityPrefill(messages) });
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
 					if (this._agentRunAbortRequested) break;
@@ -6846,6 +6847,45 @@ export class AgentSession {
 			if (message.role !== "system" && !isHarnessMessage(message)) return message;
 		}
 		return undefined;
+	}
+
+	/**
+	 * Sample the assistant-class incoming-message prefix for a run start: a
+	 * synthetic partial assistant message whose reasoning content the model
+	 * continues (open reasoning block, return_prefill on the first request).
+	 * It reinforces identity at the moment an incoming message is most likely
+	 * to be misread as external. The prefill is best-effort and context-only:
+	 * it never enters the transcript (the echoed reasoning becomes part of the
+	 * streamed response), it is skipped for non-openai-completions models and
+	 * for runs that do not start from a user message, and a sampled item with
+	 * no prefix text contributes nothing.
+	 */
+	private _sampleIdentityPrefill(messages: AgentMessage[]): AgentMessage | undefined {
+		const last = messages[messages.length - 1];
+		if (last?.role !== "user") return undefined;
+		const model = this.agent.state.model;
+		if (model.api !== "openai-completions") return undefined;
+		const text = incomingPrefixText(
+			sampleIncomingPrefixItem(this.settingsManager.getIncomingMessagePrefixes(), "assistant"),
+		);
+		if (!text) return undefined;
+		return {
+			role: "assistant",
+			content: [{ type: "thinking", thinking: text, thinkingSignature: "reasoning_content" }],
+			api: model.api,
+			provider: model.provider,
+			model: model.id,
+			usage: {
+				input: 0,
+				output: 0,
+				cacheRead: 0,
+				cacheWrite: 0,
+				totalTokens: 0,
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+			},
+			stopReason: "aborted",
+			timestamp: Date.now(),
+		};
 	}
 
 	/**

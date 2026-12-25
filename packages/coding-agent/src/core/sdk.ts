@@ -11,6 +11,7 @@ import { CacheWarmer } from "./cache-warmer.ts";
 import { getClientIdentity } from "./client-identity.ts";
 import { DEFAULT_THINKING_LEVEL } from "./defaults.ts";
 import type { ExtensionRunner, LoadExtensionsResult, SessionStartEvent, ToolDefinition } from "./extensions/index.ts";
+import { createUserPrefixApplier } from "./incoming-prefix.ts";
 import { createToolNameMatcher } from "./mcp-servers.ts";
 import { convertToLlm } from "./messages.ts";
 import { findInitialModel } from "./model-resolver.ts";
@@ -295,26 +296,15 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	const isExcludedTool = excludedToolNames ? createToolNameMatcher(excludedToolNames) : undefined;
 	const initialActiveToolNames = (selectedToolNames ?? defaultToolNames).filter((name) => !isExcludedTool?.(name));
 
+	// The user-class prefix applies at conversion time (keeps stored messages
+	// clean for UI rendering); the applier samples the item once per session.
+	const applyUserPrefix = createUserPrefixApplier(() => settingsManager.getIncomingMessagePrefixes());
+
 	// Create convertToLlm wrapper that applies the incoming message prefix to user
 	// messages at conversion time (keeps stored messages clean for UI rendering),
 	// then filters images if blockImages is enabled (defense-in-depth).
 	const convertToLlmWithBlockImages = (messages: AgentMessage[]): Message[] => {
-		// Apply incoming message prefix to user messages at conversion time
-		// (keeps stored messages clean for UI rendering)
-		const framePrefix = settingsManager.getIncomingMessagePrefix();
-		const messagesWithPrefix =
-			framePrefix !== undefined
-				? messages.map((msg) => {
-						if (msg.role === "user" && Array.isArray(msg.content)) {
-							const newContent = msg.content.map((c) =>
-								c.type === "text" ? { type: "text" as const, text: framePrefix + c.text } : c,
-							);
-							return { ...msg, content: newContent };
-						}
-						return msg;
-					})
-				: messages;
-		const converted = convertToLlm(messagesWithPrefix);
+		const converted = convertToLlm(applyUserPrefix(messages));
 		// Check setting dynamically so mid-session changes take effect
 		if (!settingsManager.getBlockImages()) {
 			return converted;

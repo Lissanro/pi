@@ -10,6 +10,20 @@ function timeoutSetting(options?: TSchemaOptions) {
 	return Type.Union([Type.Number({ minimum: 0 }), Type.Literal("disabled")], options);
 }
 
+const IncomingMessagePrefixItemSchema = Type.Object({
+	class: Type.Union([Type.Literal("user"), Type.Literal("assistant")], {
+		description:
+			'Message class the item contributes to: "user" prefixes incoming user message text; "assistant" prefills a partial assistant message with an open reasoning block after the incoming user message.',
+	}),
+	prefix: Type.Union([Type.String(), Type.Null()], {
+		description: "Prefix text. Null or empty contributes nothing when the item is sampled (a no-op variant).",
+	}),
+	probability: Type.Union([Type.Number({ minimum: 0 }), Type.Null()], {
+		description:
+			"Sampling weight among items of the same class; null disables the item while keeping it around. Weights normalize within each class: two items with 1.0 and 1.0 each win 0.5.",
+	}),
+});
+
 const CompactionModelOverrideSchema = Type.Object({
 	reserveTokens: Type.Optional(nonNegativeSafeInteger()),
 	keepRecentTokens: Type.Optional(nonNegativeSafeInteger()),
@@ -281,8 +295,11 @@ export const SettingsSchema = Type.Object(
 				description: 'Per-model default thinking level overrides keyed by "provider/modelId".',
 			}),
 		),
-		incomingMessagePrefix: Type.Optional(
-			Type.String({ description: "Prefix prepended to every incoming user message." }),
+		incomingMessagePrefixes: Type.Optional(
+			Type.Array(IncomingMessagePrefixItemSchema, {
+				description:
+					"Weighted identity-reinforcement variants for incoming messages. One item per class is sampled per event: user items render into every user message (sampled once per session to keep prompt caches stable), assistant items prefill the first request of a run after the incoming user message.",
+			}),
 		),
 		transport: Type.Optional(
 			Type.Union(
@@ -540,6 +557,7 @@ export const SettingsSchema = Type.Object(
 
 type SettingsInput = Static<typeof SettingsSchema>;
 
+export interface IncomingMessagePrefixItem extends Static<typeof IncomingMessagePrefixItemSchema> {}
 export interface CompactionModelOverride extends Static<typeof CompactionModelOverrideSchema> {}
 export interface CompactionSettings extends Static<typeof CompactionSettingsSchema> {}
 export type CompactionSummaryPlacement = NonNullable<CompactionSettings["summaryPlacement"]>;
