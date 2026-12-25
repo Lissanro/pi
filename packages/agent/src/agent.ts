@@ -457,16 +457,32 @@ export class Agent {
 	}
 
 	/** Start a new prompt from text, a single message, or a batch of messages. */
-	async prompt(message: AgentMessage | AgentMessage[]): Promise<void>;
+	/**
+	 * Start a run from messages. With `prefill`, an assistant message rides as
+	 * the trailing context message of the first request with `returnPrefill`,
+	 * so openai-completions providers continue from it (open reasoning block).
+	 * The prefill is context-only: it is never appended to the transcript.
+	 */
+	async prompt(message: AgentMessage | AgentMessage[], options?: { prefill?: AgentMessage }): Promise<void>;
 	async prompt(input: string, images?: ImageContent[]): Promise<void>;
-	async prompt(input: string | AgentMessage | AgentMessage[], images?: ImageContent[]): Promise<void> {
+	async prompt(
+		input: string | AgentMessage | AgentMessage[],
+		imagesOrOptions?: ImageContent[] | { prefill?: AgentMessage },
+		options?: { prefill?: AgentMessage },
+	): Promise<void> {
 		if (this.activeRun) {
 			throw new Error(
 				"Agent is already processing a prompt. Use steer() or followUp() to queue messages, or wait for completion.",
 			);
 		}
+		// The message form passes its options bag in the second parameter; the string form passes images.
+		const images = Array.isArray(imagesOrOptions) ? imagesOrOptions : undefined;
+		const promptOptions = Array.isArray(imagesOrOptions) || imagesOrOptions === undefined ? options : imagesOrOptions;
 		const messages = this.normalizePromptInput(input, images);
-		await this.runPromptMessages(messages);
+		await this.runPromptMessages(
+			messages,
+			promptOptions?.prefill !== undefined ? { prefill: promptOptions.prefill } : undefined,
+		);
 	}
 
 	/**
@@ -646,7 +662,7 @@ export class Agent {
 
 	private async runPromptMessages(
 		messages: AgentMessage[],
-		options: { skipInitialSteeringPoll?: boolean } = {},
+		options: { skipInitialSteeringPoll?: boolean; prefill?: AgentMessage } = {},
 	): Promise<void> {
 		await this.runWithLifecycle(async (signal) => {
 			await runAgentLoop(
@@ -656,6 +672,7 @@ export class Agent {
 				(event) => this.processEvents(event),
 				signal,
 				this.streamFunction,
+				options.prefill,
 			);
 		});
 	}

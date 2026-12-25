@@ -81,6 +81,7 @@ export function agentLoop(
 	config: AgentLoopConfig,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	prefill?: AgentMessage,
 ): EventStream<AgentEvent, AgentMessage[]> {
 	const stream = createAgentStream();
 
@@ -93,6 +94,7 @@ export function agentLoop(
 		},
 		signal,
 		streamFn,
+		prefill,
 	).then((messages) => {
 		stream.end(messages);
 	});
@@ -141,6 +143,18 @@ export function agentLoopContinue(
 	return stream;
 }
 
+/**
+ * Run the agent loop over new `prompts` appended to `context`.
+ *
+ * With `prefill`, an assistant message rides after the prompts as the trailing
+ * context message of the FIRST request, which is sent with `returnPrefill` so
+ * openai-completions providers echo it back and the model continues from it
+ * (open reasoning block, resumed partial tool calls). The prefill exists only
+ * in the request context: it is never emitted as a message event, so callers
+ * keep it out of their transcript, and the streamed response replaces it in
+ * the loop context like a prefill continuation does. Providers without
+ * return-prefill support render it as a normal trailing assistant message.
+ */
 export async function runAgentLoop(
 	prompts: AgentMessage[],
 	context: AgentContext,
@@ -148,12 +162,15 @@ export async function runAgentLoop(
 	emit: AgentEventSink,
 	signal: AbortSignal | undefined,
 	streamFn: StreamFn,
+	prefill?: AgentMessage,
 ): Promise<AgentMessage[]> {
 	const initialMessages = declareToolChanges(context, prompts);
 	const newMessages: AgentMessage[] = [...initialMessages];
 	const currentContext: AgentContext = {
 		...context,
-		messages: [...context.messages, ...initialMessages],
+		messages: prefill
+			? [...context.messages, ...initialMessages, prefill]
+			: [...context.messages, ...initialMessages],
 	};
 
 	await emit({ type: "agent_start" });
@@ -163,7 +180,14 @@ export async function runAgentLoop(
 		await emit({ type: "message_end", message });
 	}
 
-	await runLoop(currentContext, newMessages, config, signal, emit, streamFn ?? getDefaultStreamFn());
+	await runLoop(
+		currentContext,
+		newMessages,
+		prefill ? { ...config, returnPrefill: true } : config,
+		signal,
+		emit,
+		streamFn ?? getDefaultStreamFn(),
+	);
 	return newMessages;
 }
 

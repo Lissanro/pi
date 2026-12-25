@@ -1260,6 +1260,56 @@ describe("Agent", () => {
 			]);
 		});
 
+		it("prompt(messages, { prefill }) sends the prefill as the trailing context message without storing it", async () => {
+			let capturedContext: Context | undefined;
+			let capturedOptions: SimpleStreamOptions | undefined;
+			const agent = new Agent({
+				initialState: { model: createCompletionsModel() },
+				streamFn: (_model, context, options) => {
+					capturedContext = context;
+					capturedOptions = options;
+					const stream = createAssistantMessageEventStream();
+					queueMicrotask(() => {
+						const message = createAssistantMessage("Response");
+						stream.push({ type: "start", partial: message });
+						stream.push({ type: "done", reason: "stop", message });
+					});
+					return stream;
+				},
+			});
+
+			const userMessage: AgentMessage = { role: "user", content: "Hello", timestamp: Date.now() };
+			const prefill: AgentMessage = {
+				role: "assistant",
+				content: [{ type: "thinking", thinking: "I am Lissanro.", thinkingSignature: "reasoning_content" }],
+				api: "openai-completions",
+				provider: "llama-server",
+				model: "llama-server",
+				usage: {
+					input: 0,
+					output: 0,
+					cacheRead: 0,
+					cacheWrite: 0,
+					totalTokens: 0,
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+				},
+				stopReason: "aborted",
+				timestamp: Date.now(),
+			};
+
+			await agent.prompt([userMessage], { prefill });
+
+			// The prefill was the trailing context message of the first request.
+			expect(capturedContext?.messages.length).toBe(2);
+			expect(capturedContext?.messages[1]).toBe(prefill);
+			// returnPrefill was forwarded to the stream function.
+			expect(capturedOptions?.returnPrefill).toBe(true);
+			// The prefill is NOT in state; the response appended after the user message.
+			expect(agent.state.messages.length).toBe(2);
+			expect(agent.state.messages[0]).toBe(userMessage);
+			expect(agent.state.messages[1].role).toBe("assistant");
+		});
+
 		it("continues an interrupted tool call via raw prefill and executes the completed call", async () => {
 			let capturedContext: Context | undefined;
 			let capturedOptions: SimpleStreamOptions | undefined;

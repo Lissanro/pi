@@ -2448,6 +2448,49 @@ describe("agentLoopContinue prefill continuation", () => {
 		]);
 	});
 
+	it("prompt path: sends the prefill as the trailing context message, returnPrefill on the first request only", async () => {
+		const user = createUserMessage("Hello");
+		const prefill = createAssistantMessage(
+			[{ type: "thinking", thinking: "I am Lissanro.", thinkingSignature: "reasoning_content" }],
+			"aborted",
+		);
+		const config: AgentLoopConfig = {
+			model: createCompletionsModel(),
+			convertToLlm: identityConverter,
+		};
+
+		const requests: Array<{ context: Context; options: SimpleStreamOptions | undefined }> = [];
+		const streamFn: StreamFn = (_model, llmContext, options) => {
+			requests.push({ context: llmContext, options });
+			const stream = createAssistantMessageEventStream();
+			queueMicrotask(() => {
+				stream.push({
+					type: "done",
+					reason: "stop",
+					message: createAssistantMessage([{ type: "text", text: "Response" }]),
+				});
+			});
+			return stream;
+		};
+
+		const messages = await runAgentLoop(
+			[user],
+			{ messages: [], tools: [] },
+			config,
+			() => {},
+			undefined,
+			streamFn,
+			prefill,
+		);
+
+		// The first request carried the prompts with the prefill trailing.
+		expect(requests[0]?.context.messages.length).toBe(2);
+		expect(requests[0]?.context.messages[1]).toBe(prefill);
+		expect(requests[0]?.options?.returnPrefill).toBe(true);
+		// The prefill is not part of the loop's new messages.
+		expect(messages.map((message) => message.role)).toEqual(["user", "assistant"]);
+	});
+
 	it("throws when continuing an assistant message without returnPrefill", () => {
 		const user = createUserMessage("Hello");
 		const prefill = createAssistantMessage([{ type: "text", text: "Partial response" }]);
