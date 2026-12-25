@@ -1,10 +1,15 @@
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { describe, expect, it, vi } from "vitest";
-import { createUserPrefixApplier, incomingPrefixText, sampleIncomingPrefixItem } from "../src/core/incoming-prefix.ts";
+import {
+	applyIncomingPrefixes,
+	incomingPrefixRecordText,
+	incomingPrefixText,
+	sampleIncomingPrefixItem,
+} from "../src/core/incoming-prefix.ts";
 import type { IncomingMessagePrefixItem } from "../src/core/settings-schema.ts";
 
-function userMessage(text: string): AgentMessage {
-	return { role: "user", content: [{ type: "text", text }], timestamp: Date.now() };
+function userMessage(text: string, incomingPrefix?: string): AgentMessage {
+	return { role: "user", content: [{ type: "text", text }], incomingPrefix, timestamp: Date.now() };
 }
 
 function textOf(message: AgentMessage): string {
@@ -105,28 +110,28 @@ describe("incomingPrefixText", () => {
 	});
 });
 
-describe("createUserPrefixApplier", () => {
-	it("prepends the sampled prefix to user message text and leaves other messages alone", () => {
-		const applier = createUserPrefixApplier(() => [item("user", "P: ", 1.0)]);
-		const assistant: AgentMessage = {
-			role: "assistant",
-			content: [{ type: "text", text: "Hi" }],
-			api: "openai-completions",
-			provider: "p",
-			model: "m",
-			usage: {
-				input: 0,
-				output: 0,
-				cacheRead: 0,
-				cacheWrite: 0,
-				totalTokens: 0,
-				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-			},
-			stopReason: "stop",
-			timestamp: Date.now(),
-		};
+describe("applyIncomingPrefixes", () => {
+	const assistant: AgentMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: "Hi" }],
+		api: "openai-completions",
+		provider: "p",
+		model: "m",
+		usage: {
+			input: 0,
+			output: 0,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 0,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "stop",
+		timestamp: Date.now(),
+	};
+
+	it("prepends the recorded prefix to user message text and leaves other messages alone", () => {
 		const stringUser: AgentMessage = { role: "user", content: "raw", timestamp: Date.now() };
-		const result = applier([userMessage("Hello"), assistant, stringUser]);
+		const result = applyIncomingPrefixes([userMessage("Hello", "P: "), assistant, stringUser]);
 
 		expect(textOf(result[0])).toBe("P: Hello");
 		expect(result[1]).toBe(assistant);
@@ -134,24 +139,32 @@ describe("createUserPrefixApplier", () => {
 		expect(result[2]).toBe(stringUser);
 	});
 
-	describe("createUserPrefixApplier sampling", () => {
-		it("samples once: later setting changes do not rewrite rendered history", () => {
-			let items: IncomingMessagePrefixItem[] | undefined = [item("user", "first ", 1.0)];
-			const applier = createUserPrefixApplier(() => items);
-			expect(textOf(applier([userMessage("one")])[0])).toBe("first one");
+	it("passes messages through unchanged when no prefix is recorded", () => {
+		const messages = [userMessage("Hello"), userMessage("", ""), assistant];
+		const result = applyIncomingPrefixes(messages);
+		expect(result).toEqual(messages);
+		expect(textOf(result[0])).toBe("Hello");
+	});
 
-			items = [item("user", "second ", 1.0)];
-			expect(textOf(applier([userMessage("two")])[0])).toBe("first two");
+	it("is deterministic: the same recorded prefix renders identically on every conversion", () => {
+		const messages = [userMessage("Hello", "P: ")];
+		expect(textOf(applyIncomingPrefixes(messages)[0])).toBe(textOf(applyIncomingPrefixes(messages)[0]));
+		// The input message is not mutated.
+		expect(textOf(messages[0])).toBe("Hello");
+	});
+
+	describe("incomingPrefixRecordText", () => {
+		it("reads the text of a well-formed record", () => {
+			expect(incomingPrefixRecordText({ class: "assistant", text: "I am Lissanro." })).toBe("I am Lissanro.");
 		});
 
-		it("passes messages through unchanged when no item is configured", () => {
-			let items: IncomingMessagePrefixItem[] | undefined;
-			const applier = createUserPrefixApplier(() => items);
-			const messages = [userMessage("Hello")];
-			expect(applier(messages)).toBe(messages);
-
-			items = [item("user", null, 1.0)];
-			expect(applier(messages)).toBe(messages);
+		it("returns undefined for malformed records", () => {
+			expect(incomingPrefixRecordText(undefined)).toBeUndefined();
+			expect(incomingPrefixRecordText(null)).toBeUndefined();
+			expect(incomingPrefixRecordText("text")).toBeUndefined();
+			expect(incomingPrefixRecordText({})).toBeUndefined();
+			expect(incomingPrefixRecordText({ text: 42 })).toBeUndefined();
+			expect(incomingPrefixRecordText({ text: "" })).toBeUndefined();
 		});
 	});
 });

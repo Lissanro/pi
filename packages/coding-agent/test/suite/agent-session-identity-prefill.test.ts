@@ -7,6 +7,7 @@ import {
 	type Message,
 } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import type { SessionEntry } from "../../src/core/session-manager.ts";
 import { createHarness, type Harness } from "./harness.ts";
 
 describe("AgentSession identity prefill", () => {
@@ -102,6 +103,67 @@ describe("AgentSession identity prefill", () => {
 
 		expect(contexts[0]?.at(-1)?.role).toBe("user");
 		expect(options[0]?.returnPrefill).toBeUndefined();
+	});
+
+	it("records the user prefix on the message entry and the assistant prefill as a custom entry", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+			settings: {
+				incomingMessagePrefixes: [
+					{ class: "user", prefix: "P: ", probability: 1 },
+					{ class: "assistant", prefix: "I am Lissanro.", probability: 1 },
+				],
+			},
+		});
+		harnesses.push(harness);
+		captureStream(harness);
+
+		await harness.session.prompt("Hello");
+
+		const entries = harness.sessionManager.getEntries();
+		const userEntry = entries.find(
+			(entry): entry is Extract<SessionEntry, { type: "message" }> =>
+				entry.type === "message" && entry.message.role === "user",
+		);
+		if (!userEntry) throw new Error("expected a user message entry");
+		const userMessage = userEntry.message;
+		if (userMessage.role !== "user") throw new Error("expected a user message");
+		expect(userMessage.incomingPrefix).toBe("P: ");
+
+		const recordIndex = entries.findIndex(
+			(entry) => entry.type === "custom" && entry.customType === "incoming-prefix",
+		);
+		expect(recordIndex).toBeGreaterThan(-1);
+		const record = entries[recordIndex] as Extract<SessionEntry, { type: "custom" }>;
+		expect(record.data).toEqual({ class: "assistant", text: "I am Lissanro." });
+		// The record sits after the user message entry, matching the request order.
+		expect(recordIndex).toBeGreaterThan(entries.indexOf(userEntry));
+
+		// The record is a custom entry: it never becomes an LLM message.
+		const roles = harness.session.messages.map((message) => message.role);
+		expect(roles.filter((role) => role !== "system")).toEqual(["user", "assistant"]);
+	});
+
+	it("records no prefix entries when no items are configured", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+		});
+		harnesses.push(harness);
+		captureStream(harness);
+
+		await harness.session.prompt("Hello");
+
+		const entries = harness.sessionManager.getEntries();
+		expect(entries.some((entry) => entry.type === "custom" && entry.customType === "incoming-prefix")).toBe(false);
+		const userEntry = entries.find(
+			(entry): entry is Extract<SessionEntry, { type: "message" }> =>
+				entry.type === "message" && entry.message.role === "user",
+		);
+		const userMessage = userEntry?.message;
+		if (userMessage?.role !== "user") throw new Error("expected a user message");
+		expect(userMessage.incomingPrefix).toBeUndefined();
 	});
 
 	it("re-applies a fresh prefill per run and never stores one in the transcript", async () => {

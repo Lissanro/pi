@@ -132,7 +132,7 @@ import {
 	wrapRegisteredTools,
 } from "./extensions/index.ts";
 import { type BeforeAgentStartTrigger, emitSessionShutdownEvent } from "./extensions/runner.ts";
-import { incomingPrefixText, sampleIncomingPrefixItem } from "./incoming-prefix.ts";
+import { INCOMING_PREFIX_CUSTOM_TYPE, incomingPrefixText, sampleIncomingPrefixItem } from "./incoming-prefix.ts";
 import { createToolNameMatcher, isMcpToolName } from "./mcp-servers.ts";
 import {
 	editBlockToMessage,
@@ -655,6 +655,13 @@ export class AgentSession {
 	 * restored if the retry fails.
 	 */
 	private _pendingPrefill: AgentMessage | undefined = undefined;
+	/**
+	 * Sampled assistant-class prefix text of the active run, persisted as an
+	 * `incoming-prefix` custom entry right after the run's first user message
+	 * entry (the prefill applies after that message in the request context).
+	 * Cleared once recorded, when the run ends, or when no prefill was applied.
+	 */
+	private _pendingPrefixRecord: string | undefined = undefined;
 	/**
 	 * Set once the prefill echo is confirmed byte-identical during a continuation.
 	 * After this point the continuation is complete; an abort is a normal abort and
@@ -1583,6 +1590,20 @@ export class AgentSession {
 				this._nestedToolCalls.clear();
 			}
 		}
+		// Sample and record the user-class prefix on every new user message before
+		// anything renders or persists it: the field rides on the message object,
+		// which is shared by agent state, the session entry, and this event, so the
+		// recorded value is what conversion applies on every replay.
+		if (
+			event.type === "message_start" &&
+			event.message.role === "user" &&
+			event.message.incomingPrefix === undefined
+		) {
+			const sampled = incomingPrefixText(
+				sampleIncomingPrefixItem(this.settingsManager.getIncomingMessagePrefixes(), "user"),
+			);
+			if (sampled) event.message.incomingPrefix = sampled;
+		}
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
 		if (event.type === "message_start" && event.message.role === "user") {
@@ -1635,6 +1656,19 @@ export class AgentSession {
 				entryId = this.sessionManager.appendMessage(event.message);
 			}
 			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+			// The run's assistant-class prefix record lands right after the first
+			// user message entry: in the request context the prefill applies after
+			// that message, so the record reads in the same order it was sent.
+			if (event.message.role === "user" && this._pendingPrefixRecord !== undefined) {
+				const text = this._pendingPrefixRecord;
+				this._pendingPrefixRecord = undefined;
+				const recordId = this.sessionManager.appendCustomEntry(INCOMING_PREFIX_CUSTOM_TYPE, {
+					class: "assistant",
+					text,
+				});
+				const recordEntry = this.sessionManager.getEntry(recordId);
+				if (recordEntry) this._emit({ type: "entry_appended", entry: recordEntry });
+			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 
 			if (event.message.role === "assistant") {
@@ -4161,6 +4195,7 @@ export class AgentSession {
 			this._runSystemPromptOptions = undefined;
 			this._flushPendingBashMessages();
 			this._pendingPrefill = undefined;
+			this._pendingPrefixRecord = undefined;
 			this._prefillRestorePoint = undefined;
 			this._flushPendingCustomMessages();
 			await this._emitAgentSettled();
@@ -6869,6 +6904,7 @@ export class AgentSession {
 			sampleIncomingPrefixItem(this.settingsManager.getIncomingMessagePrefixes(), "assistant"),
 		);
 		if (!text) return undefined;
+		this._pendingPrefixRecord = text;
 		return {
 			role: "assistant",
 			content: [{ type: "thinking", thinking: text, thinkingSignature: "reasoning_content" }],

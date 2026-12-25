@@ -638,6 +638,13 @@ export interface SystemMessage {
 export interface UserMessage {
 	role: "user";
 	content: string | (TextContent | ImageContent)[];
+	/**
+	 * Prefix applied to this message's text at LLM conversion time. Recorded on
+	 * the message so replays render byte-identically (prompt-cache stable across
+	 * resume) and the UI can show what was prepended. Never set for messages
+	 * created before the feature or when no prefix item was sampled.
+	 */
+	incomingPrefix?: string;
 	timestamp: number; // Unix timestamp in milliseconds
 }
 
