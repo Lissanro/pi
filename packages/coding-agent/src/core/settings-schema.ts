@@ -298,7 +298,14 @@ export const SettingsSchema = Type.Object(
 		incomingMessagePrefixes: Type.Optional(
 			Type.Array(IncomingMessagePrefixItemSchema, {
 				description:
-					"Weighted identity-reinforcement variants for incoming messages. One item per class is sampled per event: user items render into every user message (sampled once per session to keep prompt caches stable), assistant items prefill the first request of a run after the incoming user message.",
+					"Weighted identity-reinforcement variants for incoming messages. One item per class is sampled per event: user items render into that user message and are recorded on it (incomingPrefix) so session replay is byte-identical; assistant items prefill the first request of a run after the incoming user message and are recorded as an incoming-prefix session entry.",
+			}),
+		),
+		showIncomingPrefixes: Type.Optional(
+			Type.Boolean({
+				description:
+					"Show incoming message prefix items (recorded user prefixes and assistant thought prefills) in the session view for debugging. Default off; /prefixes and its keybinding toggle the live view.",
+				default: SETTINGS_DEFAULTS.showIncomingPrefixes,
 			}),
 		),
 		transport: Type.Optional(

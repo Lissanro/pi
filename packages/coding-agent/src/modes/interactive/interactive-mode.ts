@@ -108,6 +108,7 @@ import type {
 } from "../../core/extensions/index.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
+import { INCOMING_PREFIX_CUSTOM_TYPE, incomingPrefixRecordText } from "../../core/incoming-prefix.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
 import {
 	formatMessageContent,
@@ -966,6 +967,10 @@ export class InteractiveMode {
 
 	// Tool output expansion state
 	private toolOutputExpanded = false;
+
+	// Incoming-prefix display state: undefined follows the showIncomingPrefixes
+	// setting; the /prefixes command and its keybinding set a live override.
+	private prefixesVisibleOverride: boolean | undefined;
 
 	// Thinking block visibility state
 	private hideThinkingBlock = false;
@@ -3753,6 +3758,7 @@ export class InteractiveMode {
 		this.ui.onDebug = () => this.handleDebugCommand();
 		this.defaultEditor.onAction("app.model.select", () => this.showModelSelector());
 		this.defaultEditor.onAction("app.tools.expand", () => this.toggleToolOutputExpansion());
+		this.defaultEditor.onAction("app.prefixes.toggle", () => this.toggleIncomingPrefixes());
 		this.defaultEditor.onAction("app.thinking.toggle", () => this.toggleThinkingBlockVisibility());
 		this.defaultEditor.onAction("app.editor.external", () => void this.handleOpenExternalEditor());
 		this.defaultEditor.onAction(
@@ -4039,6 +4045,24 @@ export class InteractiveMode {
 				// Continue the current session by sending the LLM the existing messages
 				this.editor.setText("");
 				await this.handleContinueCommand();
+				return;
+			}
+			if (text === "/prefixes" || text.startsWith("/prefixes ")) {
+				const arg = text === "/prefixes" ? "" : text.slice(9).trim().toLowerCase();
+				this.editor.setText("");
+				if (arg === "" || arg === "toggle") {
+					this.setPrefixesVisible(!this.prefixesVisible);
+					return;
+				}
+				if (arg === "on" || arg === "show") {
+					this.setPrefixesVisible(true);
+					return;
+				}
+				if (arg === "off" || arg === "hide") {
+					this.setPrefixesVisible(false);
+					return;
+				}
+				this.showError("Usage: /prefixes [on|off]");
 				return;
 			}
 			if (text === "/delete" || (text.startsWith("/delete") && /^\s/.test(text.slice(7)))) {
@@ -4672,7 +4696,19 @@ export class InteractiveMode {
 		this.ui.requestRender();
 	}
 
+	/** Dim record line of an applied incoming prefix, shown only when prefixes are visible. */
+	private addIncomingPrefixLine(text: string | undefined): void {
+		if (!this.prefixesVisible) return;
+		if (typeof text !== "string" || text.length === 0) return;
+		const oneLine = text.replace(/\n+/g, " ").trimEnd();
+		this.chatContainer.addChild(new ThemedText(() => theme.fg("dim", `prefix › ${oneLine}`), 0, 0));
+	}
+
 	private addCustomEntryToChat(entry: Extract<SessionEntry, { type: "custom" }>): void {
+		if (entry.customType === INCOMING_PREFIX_CUSTOM_TYPE) {
+			this.addIncomingPrefixLine(incomingPrefixRecordText(entry.data));
+			return;
+		}
 		const renderer = this.session.extensionRunner.getEntryRenderer(entry.customType);
 		if (!renderer) {
 			return;
@@ -4773,6 +4809,7 @@ export class InteractiveMode {
 					if (this.chatContainer.children.length > 0) {
 						this.chatContainer.addChild(new Spacer(1));
 					}
+					this.addIncomingPrefixLine(message.incomingPrefix);
 					const skillBlock = parseSkillBlock(textContent);
 					if (skillBlock) {
 						// Render skill block (collapsible)
@@ -5474,6 +5511,22 @@ export class InteractiveMode {
 
 	private toggleToolOutputExpansion(): void {
 		this.setToolsExpanded(!this.toolOutputExpanded);
+	}
+
+	private get prefixesVisible(): boolean {
+		return this.prefixesVisibleOverride ?? this.settingsManager.getShowIncomingPrefixes();
+	}
+
+	/** Toggles the live incoming-prefix display and re-renders the transcript. */
+	private toggleIncomingPrefixes(): void {
+		this.setPrefixesVisible(!this.prefixesVisible);
+	}
+
+	private setPrefixesVisible(visible: boolean): void {
+		if (visible === this.prefixesVisible) return;
+		this.prefixesVisibleOverride = visible;
+		this.rebuildChatFromMessages();
+		this.showStatus(visible ? "Incoming prefixes shown" : "Incoming prefixes hidden");
 	}
 
 	private setToolsExpanded(expanded: boolean): void {
@@ -9463,6 +9516,7 @@ export class InteractiveMode {
 		const cycleModelForward = this.getAppKeyDisplay("app.model.cycleForward");
 		const selectModel = this.getAppKeyDisplay("app.model.select");
 		const expandTools = this.getAppKeyDisplay("app.tools.expand");
+		const togglePrefixes = this.getAppKeyDisplay("app.prefixes.toggle");
 		const toggleThinking = this.getAppKeyDisplay("app.thinking.toggle");
 		const externalEditor = this.getAppKeyDisplay("app.editor.external");
 		const cycleModelBackward = this.getAppKeyDisplay("app.model.cycleBackward");
@@ -9509,6 +9563,7 @@ export class InteractiveMode {
 | \`${cycleModelForward}\` / \`${cycleModelBackward}\` | Cycle models |
 | \`${selectModel}\` | Open model selector |
 | \`${expandTools}\` | Toggle tool output expansion |
+| \`${togglePrefixes}\` | Toggle incoming message prefixes |
 | \`${toggleThinking}\` | Toggle thinking block visibility |
 | \`${externalEditor}\` | Edit message in external editor |
 | \`${copyMessage}\` | Copy selection or last assistant message |

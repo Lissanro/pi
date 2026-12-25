@@ -2,6 +2,7 @@
 export const SETTINGS_DEFAULTS = {
 	transport: "auto",
 	sessionShareDestination: "auto",
+	showIncomingPrefixes: false,
 	steeringMode: "one-at-a-time",
 	followUpMode: "one-at-a-time",
 	compaction: {

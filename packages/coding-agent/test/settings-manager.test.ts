@@ -230,6 +230,17 @@ describe("SettingsManager", () => {
 			]);
 		});
 
+		it("defaults showIncomingPrefixes to false and persists the toggle", async () => {
+			const settingsPath = join(agentDir, "settings.json");
+			const manager = SettingsManager.create(projectDir, agentDir);
+			expect(manager.getShowIncomingPrefixes()).toBe(false);
+
+			manager.setShowIncomingPrefixes(true);
+			expect(manager.getShowIncomingPrefixes()).toBe(true);
+			await manager.flush();
+			expect(JSON.parse(readFileSync(settingsPath, "utf-8")).showIncomingPrefixes).toBe(true);
+		});
+
 		it("reads and saves the weighted items", async () => {
 			const settingsPath = join(agentDir, "settings.json");
 			const manager = SettingsManager.create(projectDir, agentDir);

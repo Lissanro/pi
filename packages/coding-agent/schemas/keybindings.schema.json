@@ -235,6 +235,10 @@
       "$ref": "#/$defs/KeybindingValue",
       "description": "Toggle tool output"
     },
+    "app.prefixes.toggle": {
+      "$ref": "#/$defs/KeybindingValue",
+      "description": "Toggle incoming message prefixes"
+    },
     "app.thinking.toggle": {
       "$ref": "#/$defs/KeybindingValue",
       "description": "Toggle thinking blocks"

@@ -54,6 +54,11 @@ export const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand> = [
 	},
 	{ name: "continue", description: "Continue the current session without adding a message" },
 	{
+		name: "prefixes",
+		description: "Show/hide incoming message prefixes (identity prefix debug view)",
+		argumentHint: "[on|off]",
+	},
+	{
 		name: "schedule",
 		description:
 			"Send the message below later, or continue with no message: when the task completes, after N messages, after a duration (e.g. 1h 30m), or at a time ([YYYY-MM-DD ]HH:MM[:SS]). Use list to list, -N to cancel the last N, or cancel <id> to cancel one",

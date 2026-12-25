@@ -798,6 +798,16 @@ export class SettingsManager {
 		return this.settings.incomingMessagePrefixes;
 	}
 
+	getShowIncomingPrefixes(): boolean {
+		return this.settings.showIncomingPrefixes ?? SETTINGS_DEFAULTS.showIncomingPrefixes;
+	}
+
+	setShowIncomingPrefixes(show: boolean): void {
+		this.globalSettings.showIncomingPrefixes = show;
+		this.markModified("showIncomingPrefixes");
+		this.save();
+	}
+
 	setIncomingMessagePrefixes(items: IncomingMessagePrefixItem[] | undefined): void {
 		this.globalSettings.incomingMessagePrefixes = items;
 		this.markModified("incomingMessagePrefixes");
