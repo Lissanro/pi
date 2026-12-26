@@ -40,7 +40,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { encodeSnapshot } from "@earendil-works/chord/sync";
-import { processLock } from "@earendil-works/chord/workers/child";
+import { processLock } from "@earendil-works/chord/workers";
 import {
 	type Host,
 	type KindName,
@@ -1183,9 +1183,14 @@ export default defineFacet((host) => {
 		assert.equal(another.code, 1, another.out);
 		assert.match(another.out, /runs already without --public-host other\.example\.com/);
 		assert.equal((await roam()).code, 0, "a start that asks nothing of it finds it running");
+		const same = await roam("restart");
+		assert.equal(same.code, 0, same.out);
+		assert.match(same.out, /on every IPv4 interface/, "a restart that names no listen flag keeps the start's");
+		assert.match(same.out, /^or through the proxy: https:\/\/pi\.example\.com\/\S+#\S+$/m, "its host name too");
 		const restarted = await roam("restart", "--port", String(port));
 		assert.equal(restarted.code, 0, restarted.out);
-		assert.doesNotMatch(restarted.out, /every IPv4 interface|through the proxy/, "a restart without them drops them");
+		assert.doesNotMatch(restarted.out, /every IPv4 interface|through the proxy/, "a restart with another drops them");
+		assert.match((await roam("restart")).out, new RegExp(`port ${port}\\.`), "a plain one keeps the port given");
 	});
 
 	it("listens where pi.json's host says, --host before it, reports it against where the server listens, and holds one it doesn't take", async (t) => {
@@ -1431,6 +1436,132 @@ export default defineFacet((host) => {
 			status.out,
 			/^ {2}failed starts {3}1 before this one: exit 1 at 2026-12-15T15:43:57\.000Z \(the log says why\)$/m,
 		);
+	});
+
+	// An agent's `pi-roam restart` ends with its session's worker once the server stops: the Pi stayed down.
+	it(
+		"restarts though what ran the command is killed once the old server went, as an agent's command is",
+		{
+			// Its shell and what it runs as one process group; Windows has none (a job object there).
+			skip: process.platform === "win32",
+		},
+		async (t) => {
+			const { roam, pids, env, dataDir, log } = await homeOf(t);
+			assert.equal((await roam("--port", "0")).code, 0);
+			const { pid } = await pids();
+			// A process group of its own, as an agent's command has.
+			const restart = spawn(process.execPath, [...COMMAND, "restart"], { env, detached: true, stdio: "ignore" });
+			const ended = new Promise<unknown>((resolve) => restart.once("exit", (_code, signal) => resolve(signal)));
+			await eventually(
+				() => alive(pid),
+				(lives) => !lives,
+			);
+			process.kill(-restart.pid!, "SIGKILL");
+			assert.equal(await ended, "SIGKILL", "the command had not finished");
+			await eventually(
+				() => runningOn(dataDir),
+				(now) => now !== undefined && now !== pid,
+			);
+			assert.ok((await pids()).supervisor !== undefined, "the new server runs under a supervisor");
+			assert.match(
+				await readFile(log, "utf8"),
+				/supervisor: a restart is asked: its helper runs/,
+				"not the command's own",
+			);
+		},
+	);
+
+	// Astra, code review: a helper that came late stopped the server another restart had started.
+	it("replaces only the server it was asked to: two restarts at once leave one new server, a late helper leaves it", async (t) => {
+		const { home, roam, pids, env, log } = await homeOf(t);
+		assert.equal((await roam("--port", "0")).code, 0);
+		const old = await pids();
+		const both = await Promise.all([roam("restart"), roam("restart")]);
+		assert.deepEqual(
+			both.map(({ code }) => code),
+			[0, 0],
+			both.map(({ out }) => out).join("\n"),
+		);
+		const now = await pids();
+		assert.notEqual(now.pid, old.pid);
+		const late = { dirs: piDirsIn(home), listen: {}, waitMs: 5000, target: [old.pid, old.supervisor] };
+		await run(process.execPath, [...COMMAND, "restart"], {
+			env: { ...env, PI_ROAM_HAND_OVER: JSON.stringify(late) },
+			timeout: 60_000,
+		});
+		assert.equal((await pids()).pid, now.pid, "the late helper's target was gone: nothing done");
+		assert.equal((await readFile(log, "utf8")).match(/restart: the old server: stopped/g)?.length, 1, "one stop");
+	});
+
+	it("restarts with --replacing only the server it names: not another, not a stopped Pi", async (t) => {
+		const { roam, pids } = await homeOf(t);
+		assert.equal((await roam("--port", "0")).code, 0);
+		const { pid } = await pids();
+		const other = await roam("restart", "--replacing", String(process.pid));
+		assert.equal(other.code, 1, other.out);
+		assert.match(other.out, /not restarted: process \d+ does not run the Pi any more/);
+		assert.equal((await pids()).pid, pid, "the server runs on");
+		assert.equal((await roam("restart", "--replacing", String(pid))).code, 0);
+		assert.notEqual((await pids()).pid, pid);
+		await roam("stop");
+		const stopped = await roam("restart", "--replacing", String(pid));
+		assert.equal(stopped.code, 1, stopped.out);
+		assert.match((await roam("status")).out, /^not running$/m, "a stop stays a stop");
+	});
+
+	// Astra, code review: a helper replaced the server started after the one --replacing named, and took a server that had
+	// not answered for a new one.
+	it("hands its helper what it may replace: all that runs the Pi, a server only its supervisor names too, or --replacing alone", async (t) => {
+		const { roam, dataDir } = await homeOf(t, "release");
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const targets: unknown[] = [];
+		// Its pids are no live process's: nothing here signals them.
+		const supervisor = await takeSocket(supervisorSocket(dataDir), context, async (request) => {
+			const asked = request as { kind: string; helper?: { env: { PI_ROAM_HAND_OVER: string } } };
+			if (asked.kind === "status")
+				return { kind: "supervising", pid: 999_998, server: 999_999, command: ["server"] };
+			targets.push(JSON.parse(asked.helper!.env.PI_ROAM_HAND_OVER).target);
+			return { kind: "handed-over", pid: 999_997 };
+		});
+		assert.ok(supervisor.kind === "taken");
+		try {
+			await roam("restart");
+			await roam("restart", "--replacing", "999999");
+		} finally {
+			// Before the case's teardown, whose stop would ask it.
+			await supervisor.socket.release();
+		}
+		assert.deepEqual(targets, [[999_998, 999_999], [999_999]]);
+	});
+
+	// Astra, code review: such a restart went on and replaced whoever answered later, or started a stopped Pi.
+	it("refuses a restart while what runs the Pi does not say who it is (slow)", async (t) => {
+		const { roam, dataDir, log } = await homeOf(t, "release");
+		await mkdir(dataDir, { recursive: true, mode: 0o700 });
+		const silent = await takeSocket(supervisorSocket(dataDir), context);
+		assert.ok(silent.kind === "taken");
+		const refused = await roam("restart").finally(() => silent.socket.release());
+		assert.equal(refused.code, 1, refused.out);
+		assert.match(refused.out, /not restarted: what runs the Pi on .* does not answer/);
+		assert.ok(!existsSync(log), "no helper ran");
+	});
+
+	it("restarts a server no supervisor runs, starting the helper itself, and leaves it supervised", async (t) => {
+		const home = await homeOf(t);
+		const server = await foreground(t, home);
+		const restarted = await home.roam("restart", "--port", "0");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.match(restarted.out, /port \d+\. Open \S+$/m);
+		assert.equal(await server.exited, 0, "the old one stopped cleanly");
+		const { pid, supervisor } = await home.pids();
+		assert.ok(pid !== server.pid && supervisor !== undefined);
+	});
+
+	it("starts a Pi that does not run on a restart, saying so", async (t) => {
+		const { roam } = await homeOf(t);
+		const restarted = await roam("restart", "--port", "0");
+		assert.equal(restarted.code, 0, restarted.out);
+		assert.match(restarted.out, /^not running$[\s\S]*^Pi Roam on /m);
 	});
 
 	// Opus, ERNDL-1843 W1 review: a restart started a server its config would refuse.

@@ -37,8 +37,6 @@ A reviewer's edge case is not a requirement: ask whether it is in scope before b
 ## Change
 
 - Look at what exists first: the area's guide ([README.md](README.md) gives the reading path), the code, the tests.
-  p2 (`apps/p2/plugins/`) shows what people use and what hurts; p2 is inspiration only, no code or layout carried
-  over.
 - Complete and solid, also when small: no stubs, no TODOs, no hidden caps, no O(n) walk where an index or a keyed read
   exists ([plugins.md](plugins.md) §7). Chord's primitives (lists, follows, queries, registries, admission), never a
   hand-made one.
@@ -52,6 +50,15 @@ A reviewer's edge case is not a requirement: ask whether it is in scope before b
 - **Docs change with the code**, in the same commit. A doc found wrong or silent is fixed in the commit that shows it.
   Docs cite a file and a name (a function, a type, a test's title), never line numbers: lines move with every commit.
   Comments and docs say why, never history (issue keys, review rounds).
+- **What a plugin can do is documented where its author looks.** Agents write plugins from the shipped docs alone
+  ([README.md](README.md), "Docs agents read"): what isn't there doesn't exist for them, and what is wrong there they build. A
+  change that adds, changes or removes something plugins or agents can use brings, in the same commit:
+  1. a recipe in [recipes.md](recipes.md) under the words an author would search for ("I want my app on Home: a tile"),
+     its code in a checked `recipes/` plugin: a name in a table is no recipe;
+  2. its row in [ui-extension-points.md](ui-extension-points.md) (page) or the area's guide, and a pointer from the
+     recipe it goes with (a tile, from "I want an app");
+  3. every sentence the change made false: `grep -rn` the docs and the plugins' READMEs for the old behaviour in plain words
+     ("the tile beside Coding", "two buttons"), not only for the API's name. A stale sentence has no name to find it by.
 
 ## Check
 
@@ -60,14 +67,15 @@ test files of the code it changes and of the behaviour it touches (a page's brow
 `--changed`. The builder runs that set while building. Whoever lands it, after rebasing onto the newest main, runs
 the gating tests and the set again where the rebase touched its files; green, it pushes. A push that loses a race to
 another push rebases, runs `npm run check` and pushes again; it reruns tests only when the commits it rebased over
-touch the same files. **After landing, GitHub runs everything**, about 6 minutes: "Pi Roam tests" (the whole suite, its
-browser files too) and "CI" (the checks, Chord, Durable and the other packages). Nobody runs a whole suite on their own
-machine for it. Whoever pushed waits for both and fixes forward or reverts what is red at once, before new work:
+touch the same files. **After landing, GitHub runs everything**, about 6 minutes, as one workflow, "CI": the checks, Pi
+Roam's whole suite (its browser files too), Chord, Durable and the other packages. The npm release and the Mac and
+Windows apps publish only a commit whose CI passed. Nobody runs a whole suite on their own machine for it. Whoever
+pushed waits for it and fixes forward or reverts what is red at once, before new work:
 
 ```sh
-sha=$(git rev-parse HEAD)   # the commit you pushed; its runs show up a few seconds after the push
-gh run list --commit "$sha" --event push --json databaseId,workflowName,status
-gh run watch <id> --exit-status   # once for "Pi Roam tests", once for "CI"; in the background, under a timeout
+sha=$(git rev-parse HEAD)   # the commit you pushed; its run shows up a few seconds after the push
+gh run list --workflow ci.yml --commit "$sha" --event push --json databaseId,status
+gh run watch <id> --exit-status   # in the background, under a timeout
 ```
 
 Reviewers read and probe; they don't rerun the suite ("Review"). Every command is in [testing.md](testing.md)
@@ -76,11 +84,12 @@ Reviewers read and probe; they don't rerun the suite ("Review"). Every command i
 | When | Run |
 | --- | --- |
 | every commit | `npm run check` at the repository root (the pre-commit hook runs it: hooks stay on, never `--no-verify`); it includes Pi Roam's check, `cd apps/roam && npm run check` (which type-checks `bench/**` and every component test: one beside a page test of its name is `<name>.component.test.tsx`, as the api-surface test holds, since TypeScript drops an `x.test.tsx` beside an `x.test.ts`), the change's minimal set of test files |
-| after landing | nothing: wait for GitHub's "Pi Roam tests" and "CI" on your commit; their reds fixed forward or reverted |
+| after landing | nothing: wait for GitHub's "CI" on your commit; its reds fixed forward or reverted |
 | before landing, a change many tests depend on (the base, the harness, the test tools, the runner) | the whole suite on GitHub from a branch: `gh workflow run pi-roam-tests.yml --ref <branch>` |
 | landing, after the rebase, the gating tests (fast, no browser) | `npm test -- test/api-surface.test.ts test/mutation-paths.test.ts test/assert-operands.test.ts test/entry-points.test.ts test/radius-boundary.test.ts plugins/translations/test/catalogs.test.ts`: what a plugin may import, every mutation rule's `find` still in its file, no element in a comparing assertion, the entry points' names, Radius named only by its plugin, every text translated |
 | an interface's new version | every reader of the interface moves to it in the same change, not only its implementers (target-api §7) |
 | a change to a flow (what a person does, step by step) | the Linear issue that owns the flow first, for the decisions already taken there |
+| something plugins or agents can use was added, changed or removed | the docs probe ("Review") |
 | a doc's code imports or an API name changed (renamed, moved, removed) | `npm run check:doc-imports`, and a grep of the docs' prose for the name |
 | a page or a view changed | its browser tests (`PI_ROAM_BROWSER_TESTS=1 CHROMIUM_BIN=…`), at phone and desktop |
 | a rule added or changed in the base, the things layer or the harness | the mutation rules over it (`testing.md` rule 12) |
@@ -107,7 +116,12 @@ The loop, for every change a person sees:
    cost). Bugs and design misfits are fixed in follow-up commits; a reviewer's reproduction becomes a test named after
    its rule.
    A reviewer reads the code and probes it: a failing test for each finding it can show, and it runs only those; it
-   never reruns the existing tests, which the landing ran.
+   never reruns the existing tests, which the landing ran. Both check the docs by "What a plugin can do" above: a missing
+   recipe or a sentence the change made false is a finding like a bug.
+6. **The docs probe**, for a change to what plugins or agents can use: one fresh agent gets the shipped docs and nothing else
+   (no source, no commit, no word of what changed) and the wish as an author would put it ("I built an app, now I want
+   it on Home"). It writes the code and lists every place it had to guess. What it gets wrong or guesses is fixed in the
+   docs, not explained to the agent; then a new one tries.
 
 **An agent given a task** (a review, a build, a fix): reads the area's guide ([README.md](README.md) gives the reading
 path) and the change in full first; replies with the task in a few sentences and its open questions before it works;

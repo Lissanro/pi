@@ -3,8 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { type AnyKind, BACKGROUND_CONTEXT as context } from "@earendil-works/pi-roam/v1";
+import { BoardToolsKind } from "@earendil-works/pi-roam/v1/canvas";
 import { PluginToolsKind } from "@earendil-works/pi-roam/v1/control";
 import { PlacesToolsKind } from "@earendil-works/pi-roam/v1/harness";
+import { WidgetToolsKind } from "@earendil-works/pi-roam/v1/html-widgets";
+import { DocumentToolsKind } from "@earendil-works/pi-roam/v1/markdown-documents";
+import { McpServerToolsKind } from "@earendil-works/pi-roam/v1/mcp";
+import { PortsKind } from "@earendil-works/pi-roam/v1/ports";
+import { InstructionsToolsKind } from "@earendil-works/pi-roam/v1/prompt";
+import { SessionToolsKind } from "@earendil-works/pi-roam/v1/sessions";
 import { TerminalToolsKind } from "@earendil-works/pi-roam/v1/terminals";
 import { PHONE } from "@earendil-works/pi-roam/v1/testing";
 import { ReviewToolsKind } from "@earendil-works/pi-roam/v1/vcs";
@@ -96,6 +103,48 @@ describe("agent tools in Settings and Override here", () => {
 			],
 			"Deleted places and things can't be restored.",
 		));
+	it("tells rewriting a document from editing it", () =>
+		checkPage(
+			DocumentToolsKind,
+			["markdown-documents", "mentions"],
+			[["", ["read", "write", "edit", "make", "manage"]]],
+			"Replaces the whole text at once.",
+		));
+	it("says where a widget's code runs", () =>
+		checkPage(
+			WidgetToolsKind,
+			["html-widgets", "mentions"],
+			[["", ["read", "write", "edit", "state", "change_state", "errors", "frames", "run", "make", "manage"]]],
+			"Runs on the screen of whoever has the widget open.",
+		));
+	it("says that agents erase what people drew too", () =>
+		checkPage(
+			BoardToolsKind,
+			["canvas", "mentions", "sessions", "commands"],
+			[["", ["view", "read", "draw", "change", "erase", "make", "manage"]]],
+			"Also what people drew.",
+		));
+	it("says what a session's settings are", () =>
+		checkPage(
+			SessionToolsKind,
+			["sessions", "coding", "files", "environments", "providers", "mentions", "commands"],
+			[["", ["config", "configure", "archive", "make", "manage"]]],
+			"Name, model, where it works, what it opens with and whether it is Private. Places and things tools can also rename it and make it Private.",
+		));
+	it("tells the tools setting servers up from those a server brings", () =>
+		checkPage(
+			McpServerToolsKind,
+			["mcp", "auth", "mentions"],
+			[["", ["config", "configure", "reconnect", "ask_sign_in", "make", "manage"]]],
+			"To take away the tools a server brings, disable that server.",
+		));
+	it("says where agents may change instructions", () =>
+		checkPage(
+			InstructionsToolsKind,
+			["prompt", "mentions", "files", "environments"],
+			[["", ["read", "write", "make", "manage"]]],
+			"Only where they are Admin.",
+		));
 	it("keeps the scope of review comments next to the review switches", () =>
 		checkPage(
 			ReviewToolsKind,
@@ -121,5 +170,12 @@ describe("agent tools in Settings and Override here", () => {
 			["terminals", "commands", "environments"],
 			[["", ["open", "send", "read", "capture", "list", "close", "manage"]]],
 			"Stops running programs, including ones you started.",
+		));
+	it("says that agents may make a port public", () =>
+		checkPage(
+			PortsKind,
+			["ports", "environments", "radius"],
+			[["", ["list", "open", "close", "manage"]]],
+			"Agents can make a port public to anyone with the link.",
 		));
 });

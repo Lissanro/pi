@@ -10,7 +10,7 @@ const COUNTS = new Intl.ListFormat("en", { type: "unit" });
 /** The subagents plugin's texts, by key. */
 export const messages = subagentsPlugin.messages({
 	en: {
-		kindTitle: "Subagents",
+		kindTitle: "Subagent tools",
 		// What hiding the subagent tools from above means at a place (`thingPage`'s `hiddenLine`).
 		hiddenLine: "Disabled here: agents here and below start no subagents (messages already sent still arrive).",
 		tickRead: "See which switches are on",
@@ -29,19 +29,7 @@ export const messages = subagentsPlugin.messages({
 		summaryLabel: (title: string, counts: readonly string[]) => `${title}: ${COUNTS.format(counts)}`,
 		filter: "Filter by name",
 		groupFailed: "Failed",
-		// Under a failed one where its failure came without words of its own ("Rate limited"), by Durable's reason.
-		failedModel: "The model's answer failed",
-		failedNoModel: "No model available",
-		// Its conversation started a new context while it ran.
-		failedReset: "Its context was cleared before it answered",
-		failedFault: "An internal error ended it",
-		// The Pi no longer has the code its work was started with.
-		failedOrphaned: "Couldn't be continued",
-		// The Pi stopped meanwhile.
-		failedInterrupted: "Interrupted while the model answered",
-		failedRestarts: "Interrupted too often",
-		failedNothing: "Nothing to answer",
-		failedTurns: "Reached its turn limit",
+		// Under a failed one whose failure came with no words and a reason the page has none for.
 		failedOther: "Ended without an answer",
 		groupRunning: "Running",
 		groupDone: "Done",

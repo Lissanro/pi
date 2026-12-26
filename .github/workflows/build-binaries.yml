@@ -22,20 +22,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Build, test, publish: nothing is staged or published before the binaries' smoke tests, all of CI (`ci-passed`) and
+  # Pi Roam's release test passed. Every publishing job comes after stage-github-release, which waits for them.
+  #
   # Keep the public GitHub Release publication last. Binary assets are staged in
-  # a draft release first; cleanup removes the draft if later publishing fails.
+  # a draft release first. A failure after that leaves the draft, which only
+  # maintainers see: re-running the failed jobs publishes it, a whole re-run
+  # replaces it.
   build:
     runs-on: ubuntu-latest
+    needs: release-commit
     permissions:
       contents: read
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.release-commit.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Bun
@@ -130,7 +135,7 @@ jobs:
 
   smoke-test-binaries:
     runs-on: ${{ matrix.runner }}
-    needs: build
+    needs: [release-commit, build]
     strategy:
       fail-fast: false
       matrix:
@@ -142,12 +147,11 @@ jobs:
       actions: read
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
     steps:
       - name: Checkout smoke tests
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.release-commit.outputs.sha }}
           persist-credentials: false
 
       - name: Download binary archives
@@ -207,11 +211,22 @@ jobs:
           "${{ steps.binary.outputs.binary }}" --version
           node scripts/smoke-test-codemode-binary.mjs "${{ steps.binary.outputs.binary }}"
 
+  # The whole test suite passed for the release's commit: ci.yml's run of it, which the tag's push starts beside this one.
+  ci-passed:
+    needs: release-commit
+    uses: ./.github/workflows/ci-passed.yml # zizmor: ignore[self-repository]
+    permissions:
+      actions: read
+    with:
+      sha: ${{ needs.release-commit.outputs.sha }}
+
   stage-github-release:
     runs-on: ubuntu-latest
     needs:
       - build
       - smoke-test-binaries
+      - ci-passed
+      - pi-roam-release
     permissions:
       actions: read
       contents: write
@@ -304,28 +319,27 @@ jobs:
   # The pi-env daemon for every remote system @earendil-works/pi-env supports; the npm package ships them all.
   # Built once for the whole run, from the release's commit: pi-roam-release takes the same artifacts (`daemons-built`).
   env-daemons:
-    needs: pi-roam-commit
+    needs: release-commit
     uses: ./.github/workflows/env-daemons.yml
     permissions:
       contents: read
     with:
-      ref: ${{ needs.pi-roam-commit.outputs.sha }}
+      ref: ${{ needs.release-commit.outputs.sha }}
 
   publish-npm:
     runs-on: ubuntu-latest
-    needs: [stage-github-release, env-daemons]
+    needs: [release-commit, stage-github-release, env-daemons]
     environment: npm-publish
     permissions:
       contents: read
       id-token: write
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.release-commit.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -334,12 +348,6 @@ jobs:
           node-version: '22'
           registry-url: 'https://registry.npmjs.org'
           cache: npm
-
-      - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep
-          sudo ln -s $(which fdfind) /usr/local/bin/fd
 
       - name: Install dependencies
         run: npm ci --ignore-scripts
@@ -368,12 +376,6 @@ jobs:
       - name: Check
         run: npm run check
 
-      - name: Build the pi-env daemon for tests
-        run: npm run build:daemon --workspace packages/env
-
-      - name: Test
-        run: npm test
-
       - name: Smoke-test packed npm consumer
         run: npm run check:package-install
 
@@ -388,12 +390,9 @@ jobs:
       - name: Publish npm packages
         run: node scripts/publish.mjs
 
-  # The release's commit, once: the pi-env daemons and Pi Roam's package build from it. Pi Roam (apps/roam) goes to npm
-  # with each release, at the packages' version (scripts/sync-versions.js), once they are published: its dependencies
-  # are theirs. The tarball published is the one pi-roam-release.yml packed and installed on the release's commit,
-  # checked by its sha256; npm never packs it again here. The release runs none of Pi Roam's tests (`skip-test`):
-  # whoever tags the release ran them before.
-  pi-roam-commit:
+  # The release's commit, resolved once: every job that builds, tests or publishes takes this SHA, never the tag or
+  # `source_ref` again, which could name another commit by then. What is published is what `ci-passed` checked.
+  release-commit:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -408,18 +407,19 @@ jobs:
           ref: ${{ env.SOURCE_REF }}
           persist-credentials: false
 
-      # The release test takes a commit, never a ref that could move before its jobs start.
       - name: The release's commit
         id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+  # Pi Roam (apps/roam) goes to npm with each release, at the packages' version (scripts/sync-versions.js), once they are
+  # published: its dependencies are theirs. The tarball published is the one pi-roam-release.yml packed, installed and
+  # tested on the release's commit, checked by its sha256; npm never packs it again here.
   pi-roam-release:
-    needs: [pi-roam-commit, env-daemons]
+    needs: [release-commit, env-daemons]
     uses: ./.github/workflows/pi-roam-release.yml # zizmor: ignore[self-repository]
     with:
-      sha: ${{ needs.pi-roam-commit.outputs.sha }}
+      sha: ${{ needs.release-commit.outputs.sha }}
       keep-tarball: true
-      skip-test: true
       daemons-built: true
     permissions:
       contents: read
@@ -461,7 +461,7 @@ jobs:
 
   announce-pi-dev-release:
     runs-on: ubuntu-latest
-    needs: publish-npm
+    needs: [release-commit, publish-npm]
     environment: pi-model-upload
     concurrency:
       group: announce-pi-dev-release
@@ -470,7 +470,6 @@ jobs:
       contents: read
     env:
       RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-      SOURCE_REF: ${{ github.event.inputs.source_ref || github.event.inputs.tag || github.ref_name }}
       AWS_ACCESS_KEY_ID: ${{ secrets.PI_ARTIFACTS_R2_ACCESS_KEY_ID }}
       AWS_SECRET_ACCESS_KEY: ${{ secrets.PI_ARTIFACTS_R2_SECRET_ACCESS_KEY }}
       AWS_DEFAULT_REGION: auto
@@ -480,7 +479,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ env.SOURCE_REF }}
+          ref: ${{ needs.release-commit.outputs.sha }}
           persist-credentials: false
 
       - name: Setup Node.js
@@ -529,29 +528,3 @@ jobs:
           fi
 
           gh release edit "${RELEASE_TAG}" --draft=false
-
-  cleanup-draft-github-release:
-    runs-on: ubuntu-latest
-    needs:
-      - build
-      - stage-github-release
-      - publish-npm
-      - announce-pi-dev-release
-      - publish-github-release
-    if: ${{ always() && needs.stage-github-release.result != 'skipped' && (needs.stage-github-release.result != 'success' || needs.publish-npm.result != 'success' || needs.announce-pi-dev-release.result != 'success' || needs.publish-github-release.result != 'success') }}
-    permissions:
-      contents: write
-    env:
-      GH_REPO: ${{ github.repository }}
-      RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
-    steps:
-      - name: Delete draft GitHub Release after failure
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-
-          existing_release="$(gh release view "${RELEASE_TAG}" --json isDraft --jq .isDraft 2>/dev/null || true)"
-          if [[ "${existing_release}" == "true" ]]; then
-            gh release delete "${RELEASE_TAG}" --yes
-          fi

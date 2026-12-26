@@ -78,11 +78,13 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 
 ### The agent: a kind's tools, a harness part, prompt sections, hooks
 - **Docs:** core, `harness.md`; about 44k.
-- **Recipes:** "I want an agent tool for my kind", "I want to put text in the agent's prompt", "I want to test an agent
-  tool"; for hooks "I want a gate on my kind's tool", "I want a person to approve an agent's tool call". No kind yet:
-  copy `docs/recipes/rc-tally/`.
+- **Recipes:** "I want to give agents tools" (start here), "I want an agent tool for my kind", "I want to put text in
+  the agent's prompt", "I want to test an agent tool"; for hooks "I want a gate on my kind's tool", "I want a person
+  to approve an agent's tool call". No kind yet: copy `docs/recipes/rc-dice/` (tools alone) or
+  `docs/recipes/rc-tally/` (tools over a kind).
 - **target-api:** §6 with "Code mode", only to look up what `harness.md` leaves open.
-- **Source:** an acting kind's tools: `plugins/markdown-documents/worker.ts`, `plugins/sessions/tools.ts`; a shaping part:
+- **Source:** a set of tools: `plugins/docs/worker.ts`; one over a kind's things:
+  `plugins/markdown-documents/worker.ts`; a settings kind's own tools: `plugins/sessions/tools.ts`; a shaping part:
   `plugins/tools/worker.ts` (and its acting tools, `agent-tools.ts`); a prompt section alone:
   `plugins/prompt/worker.ts`; files read through the request's environment: `plugins/prompt/project-context.ts`;
   `plugins/harness/compose.ts`, `again-when.ts`, `installed-tool.ts` (`harness.md` "Reference code").
@@ -93,7 +95,9 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 - **Docs:** core, `sessions.md` (page work: its "The transcript", "Read marks", "Footguns"); `harness.md` for worker
   or harness work, `page.md` for page work; about 49k; `harness.md` adds 12k, `page.md` 14k.
 - **Recipes:** "I want to make a session and send it an input", "I want to read a session's transcript", "I want a
-  mark that only rises (a read-at)".
+  mark that only rises (a read-at)"; for a part of the chat drawn by a plugin "I want to show who is speaking, or
+  something else, above each run of the agent", "I want something under a message: a link to it, what it cost", "I want the
+  agent's steps shown in the chat, not only one line".
 - **target-api:** §9.
 - **Source:** `plugins/sessions/agent-thing.ts`, `store.ts` (the report fence), `start-pass.ts`, `facts.ts`,
   `agent-conversation.ts`; `plugins/transcript/rows.ts`, `live-store.ts`; on the page `session-view.tsx`,
@@ -116,7 +120,7 @@ source's line ranges, its "Don't copy" what not to copy; header history (issue k
 - **Docs:** core, `page.md`, `apps.md`; about 60k.
 - **Recipes:** "I want an app" (the template), "I want my app's sidebar to stay loaded", "I want a control in the
   window's title bar"; "I want a settings screen per
-  level in my app", "I want an app for home" or "I want a header item or a side pane in a session" only when you
+  level in my app", "I want my app on Home: a tile", "I want an app for home" or "I want a header item or a side pane in a session" only when you
   build that; for the coding app's extension points "I want my plugin's settings on a place's Settings face", "I want my
   workspace kind's rows to look different in the rail", "I want a menu item on the coding rail's rows", "I want my own
   group in the coding rail".

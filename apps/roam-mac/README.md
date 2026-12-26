@@ -253,18 +253,19 @@ start one with `pi-roam`).
   and shows the start's progress, its switch turned on, or the cover's Start Pi or Try Again. Never by itself later
   (owner, 2026-12-09: over the socket a stop looks like a crash, and a stop must stay a stop): a window restored on a
   stopped Pi offers Start Pi. One at a time per Pi.
-- **How.** A running Pi is used as it is. Otherwise the app copies its own payload (`copyRuntime` into
-  `~/Library/Application Support/Pi/runtime/<key>/`, reused while the build is the same; `Current`, backups and pruning
-  are the copies' lifecycle, ERNDL-1385), runs the copy's Node once (macOS checks a new executable at its first run),
-  and runs the copy's `pi-roam start` (`pi-roam --pi <name> start` for a named Pi), as a person's `pi-roam` starts it.
-  All of a run's starts share the one copy. It runs in the login shell's environment (`LoginEnvironment.swift`: the
-  agent's tools find what the person's Terminal finds), read while the runtime is copied, with the app's home folder as
-  `HOME`, from the home folder; its output, which carries an owner link, is never read. The copy is made once per run
-  and shared with the `pi-roam` that lists this Mac's Pis (`RuntimeCopies.swift`). `pi-roam start` waits for a Pi that
-  is starting and leaves a supervisor that runs in charge. The supervisor has a session of its own, so the Pi outlives
-  the app's quit; the app stops a Pi when the person switches it off or answers Stop as the app quits (`pi-roam [--pi
-  <name>] stop`, at most 30 s; "In the background", below). Every program it runs is bounded, in a process group of its
-  own that a deadline ends whole (`ChildProcess.swift`).
+- **How.** A running Pi is used as it is, also one an update of the app left on an older build, which the app then
+  offers to restart ("Updates"). Otherwise the app copies its own payload (`copyRuntime` into `~/Library/Application
+  Support/Pi/runtime/<key>/`, reused while the build is the same; `Current`, backups and pruning are the copies'
+  lifecycle, ERNDL-1385), runs the copy's Node once (macOS checks a new executable at its first run), and runs the
+  copy's `pi-roam start` (`pi-roam --pi <name> start` for a named Pi), as a person's `pi-roam` starts it. All of a run's
+  starts share the one copy. It runs in the login shell's environment (`LoginEnvironment.swift`: the agent's tools find
+  what the person's Terminal finds), read while the runtime is copied, with the app's home folder as `HOME`, from the
+  home folder; its output, which carries an owner link, is never read. The copy is made once per run and shared with the
+  `pi-roam` that lists this Mac's Pis (`RuntimeCopies.swift`). `pi-roam start` waits for a Pi that is starting and
+  leaves a supervisor that runs in charge. The supervisor has a session of its own, so the Pi outlives the app's quit;
+  the app stops a Pi when the person switches it off or answers Stop as the app quits (`pi-roam [--pi <name>] stop`, at
+  most 30 s, after a start or restart under way ended; "In the background", below). Every program it runs is bounded, in
+  a process group of its own that a deadline ends whole (`ChildProcess.swift`).
 - **What the window shows.** While it waits for the Pi, its cover says the step (moving, setting up, starting); a failed
   start says why (the app's own reasons in its words, details in its log; `pi-roam`'s last line as it said it), with Try
   Again, and Show Log for the log that line names (the app hardcodes no path of the Pi's files); a Pi that does not
@@ -495,8 +496,18 @@ read-only disk image, where Sparkle cannot replace the app, yet a failed check c
   the item may be hidden; from there the app comes forward first, so Sparkle's window is not behind another app's).
   While a downloaded update waits, **Restart to Update**, in both menus, installs it and opens Pi Roam again; Sparkle
   checks no more until then.
-- **Quit** installs a waiting update too, but does not open Pi Roam again: the Pi server moves to the new version at the
-  app's next launch (ERNDL-1218).
+- **Quit** installs a waiting update too, but does not open Pi Roam again; the Pi server runs on, on the old
+  version (below).
+- **The Pi server after an update:** Sparkle replaces the app and leaves the Pi running from the runtime copy before it,
+  so a session is never cut off unasked. When the relaunched app finds a running Pi, the default one or any other the
+  directory of Pis lists, it compares builds: the program of the server's process (`proc_pidpath`; so a server of any
+  earlier version is told) lies in one of the app's copies, whose `build.json` says when its commit was made. Older than
+  the bundle's, the Pi is `outdated`: the app asks once per launch, for all of them, "Restart Pi to finish updating?",
+  **Restart Now** or **Later** (`ServerUpdate.swift`), and both menus have **Restart Pi to Update** while one is. A
+  restart is the new copy's `pi-roam restart --replacing <the server's pid>`, once the copy is made and its Node ran,
+  and only if an older build still runs then; one that fails and leaves the old server running leaves the Pi outdated,
+  its reason in the app's log. Never offered for a Pi Roam the app did not start (the command-line install, a checkout),
+  nor to an older build. Waiting for running commands, the backup and the rollback are ERNDL-1385's.
 - **The reminder:** an update that has waited a week (Sparkle's impatient interval, counted from the moment it became
   ready) brings an alert, "An update is ready. Restart Pi Roam to update?", with **Restart to Update** (Return) and
   **Later** (Escape), only while Pi Roam is the active app, never over another app's windows and with no Dock bounce;
@@ -646,8 +657,8 @@ Each window shows one Pi and can be switched to another in place:
   continuous clock, the page never reloaded; a page whose cookie expired all the same is sent by the origin to the
   gateway's `/pi/forward`, which the window cancels and takes as its Pi lost (`PiConnection.loss`,
   `PageNavigation.swift`): it asks for a new grant and signs in again at the route the forward names.
-- **Sign In to Radius…** (the menus, the menu bar item, the cover; `BrowserSignIn.swift`) opens no window of the app's,
-  as p2-mac's: the default Pi starts the sign-in the browser's way (`radius-login` with `{"way":"browser"}`,
+- **Sign In to Radius…** (the menus, the menu bar item, the cover; `BrowserSignIn.swift`) opens no window of the app's:
+  the default Pi starts the sign-in the browser's way (`radius-login` with `{"way":"browser"}`,
   `RadiusCommands.swift`) and answers Radius's authorize address (wire input: https, http only on the loopback), which
   the app opens in the person's browser; Radius sends the browser back to the Pi's own callback, which finishes the
   sign-in, and the switcher fills at the directory's next refresh (the app becoming active as the person comes back). A
@@ -796,6 +807,7 @@ Shared with you                          (while others share Pis with the accoun
 Sign Out of Radius
 ─────
 Check for Updates…                       (with an updater; Restart to Update while an update waits)
+                                         (Restart Pi to Update while a Pi runs an older build than the app's)
 ─────
 Quit Pi Roam                    ⌘Q
 ```
@@ -827,14 +839,14 @@ Quit Pi Roam                    ⌘Q
   Radius), read with `radius-status` as the default Pi comes up, as the app becomes active (the person coming back from
   the browser) and as a menu opens (`RadiusAccountSignIn.swift`, its table `RadiusAccountSignInState.swift`): **Sign In
   to Radius…** while it is signed out, a sign-in is under way or it must sign in again, else "Signed in to Radius ·
-  <organization>" (disabled; the organization alone, as p2-mac showed it), the account's Pis as rows and **Sign Out of
+  <organization>" (disabled; the organization alone), the account's Pis as rows and **Sign Out of
   Radius**; Sign In disabled, not hidden, while the default Pi does not answer or has no Radius commands. Sign In is the
   menus' (`BrowserSignIn.swift`, "Sign In to Radius…" above): the default Pi's sign-in in the person's browser, no
   window of the app's. Sign Out runs `radius-logout` once confirmed (`SignOutAlert.swift`: it disconnects the Pi's
   Radius models, machines and remote access).
-- **Check for Updates…** and **Restart to Update** ("Updates"), and **Allow Pi Roam to Open at Login…** while macOS
-  waits for the person's approval of the login item (they turned it off in System Settings › Login Items, which it
-  opens).
+- **Check for Updates…**, **Restart to Update** and **Restart Pi to Update** ("Updates"), and **Allow Pi Roam to Open at
+  Login…** while macOS waits for the person's approval of the login item (they turned it off in System Settings › Login
+  Items, which it opens).
 - **Quit Pi Roam** ⌘Q, which asks as the app menu's Quit does ("In the background").
 
 Why AppKit: SwiftUI's menus cannot draw the switches. Measured on macOS 27: `MenuBarExtra` in the menu style and

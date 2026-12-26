@@ -16,8 +16,8 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/roam/plugins
   messages.ts         <plugin>Plugin.messages(…): every text a person reads
   store.ts            the store object: tables, named queries, writes
   server.ts           server facet: thingServer, the store, routes
-  worker.ts           worker facet: thingTools (an acting kind's tools) or thingHarness (a shaping part) (harness.md);
-                      tools of your own the agents get come through an agent tools kind (harness.md "Agent tools")
+  worker.ts           worker facet: switchedTools (the agents' tools, from a set each place switches: harness.md
+                      "The rule") or thingHarness (a shaping part)
   web.tsx             page facet: thingPage, views (page.md)
   test/               one test file per source file
   README.md           what it does, for people choosing plugins: a `# Title` line and a paragraph (required)
@@ -44,7 +44,7 @@ sources (`allowSources`), require plugins by name and deny them (target §28, "T
 
 - Each facet is `export default defineFacet((host, self) => { … })`, found by file name; nothing registers a plugin.
   `plugin()` makes the names, and the facets register what they serve with `defineFacet` and the things layer's
-  helpers (`thingServer` from `/v1/server`, `thingPage` from `/v1/web`) and the harness's (`thingTools`,
+  helpers (`thingServer` from `/v1/server`, `thingPage` from `/v1/web`) and the harness's (`switchedTools`,
   `thingHarness` from `/v1/worker/harness`).
 - **Names** ([target-api.md](target-api.md) §2 "Names"): `plugin.ts`'s
   `markdownDocumentsPlugin = plugin("pi.markdown-documents")` makes every name the plugin declares:
@@ -275,7 +275,7 @@ const DocumentKind = markdownDocumentsPlugin.thing("document", {
 | `atLeast` (per tick) | the lowest rung that has it: reading Viewer, using and changing content Participant, configuring Editor, none (Admin's) for what only an Admin should do; a plugin role in a list (`[admin, Moderator]`); `{ people: editor, agents: admin }` for a tick that changes what agents may do (their tools, Defaults, instructions), so a session's own agents (Editor of it) don't and a setup agent (Admin) does |
 | `here` (per tick) | `true`: the tick's rung is read by the role at the place the thing is opened through, uncapped, where a thing from above otherwise gives at most Participant (target §11); a here tick names rungs only, no plugin role, and no tick naming a plugin role gives it, directly or through others (the role at a place below is read by its rung), and gives no member, only other ticks (nor a member through them): a flag other code reads from the caller's answer at its place (a machine's Use: Editor at the place, hands-on; `machineAccess`). Left out: `false` |
 | `make` | who may make one: `{ atLeast, for? }` (`atLeast` a rung or `{ people, agents }`; `for: "people"` for credentials, money, code); none: only its plugin's server code |
-| `placeAtLeast` | the rung (one, or `{ people, agents }`) a caller needs at a place, beyond its Hide and Move, to Disable here or Enable here one of these things there, move one in or out, or remove one living there; refused naming the rung. A quiet place hides none of them, only their own switch does. For a thing that sets what others may do at its place (the agent to agent kind: `admin`). Left out: the place's ticks alone |
+| `placeAtLeast` | the rung (one, or `{ people, agents }`) a caller needs at a place, beyond its Hide and Move, to Disable here or Enable here one of these things there, move one in or out, or remove one living there; refused naming the rung. For a thing that sets what others may do at its place: `{ people: editor, agents: admin }` where agents make one only as Admin, or never (tool sets have it from `toolSwitches`), so an agent deletes nothing it could not have made; the agent to agent kind asks `admin`. A closed place hides these from above as every other kind's, until somebody shows one there. Left out: the place's ticks alone |
 | `override` | where things of the kind are, and which apply (the default, left out, is additive). **Additive** (documents, instructions, logins): any number per place, every one from Pi down applies (a session's agents get every instructions thing on the path, each place's by name, the nearest place last); a place below hides one it doesn't want with Disable here (`hideThing`, Hide's tick: that one is gone there and below, the rest stay; a session keeps only some of its project's rules), a quiet place hides them all. **`override: true`** (coding tools, AGENTS.md files, skills, templates, session defaults: one setting a place may change): one per place (a second make or a move into a place with one is refused, "This place already has one: edit it", and "+ New" offers none there), and the nearest one shown applies; "different here" is Override here (a nearer one, its form starting from the one in effect); Disable here on one from above hides every one of the kind from above there and below (no fallback to one further up: the kind's "nothing", worded by `thingPage`'s `hiddenLine`), showing one again brings it back |
 | `appliesOnlyBelow` | `true` only when its things shape nothing but workspaces made below their place (session defaults: read when a session is made below): none lives where no workspaces are held (a leaf, a session), so `makes` offers none there (no "+ New" row, no Override here), and a make there, a workspace made with one there and a move there are refused (`appliesOnlyBelow`, "This only applies to workspaces made below it, and this place holds none."); one from above still shows there, read only, and can be disabled |
 | `input` | what a make hands over, checked on the server; never a secret |
@@ -677,6 +677,10 @@ contribute(host, notesPlugin.id("forget"), (self) => {
 - Per-person rows (pins, marks) are filtered by the person.
 - No `self.job` in an admitted type: work for a person lives in a local store and asks again each run.
 - Never read a caller from a `ctx` that passed through another plugin's store: hooks get `by`.
+- A person's name to store or show comes from the call, `ctx.principal`, never from the principal an object's factory got:
+  one object serves all of a person's devices and lives on when they rename themselves, so its factory's name may be old.
+  Their id (`principal.person`) never changes, so the factory's is fine for it. In a person's object's routine, and in a
+  call that comes through another object's `self.get`, `ctx.principal` is that object's, so its name may be old too.
 
 **Store only placed paths.** A path a person, an agent or a program typed (`C:/Users/ANNA/work/`, an NFC name the disk
 keeps as NFD, a link) is not the machine's spelling, and two spellings of one folder compare as two. Place it on its

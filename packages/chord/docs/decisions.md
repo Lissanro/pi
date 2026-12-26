@@ -6215,3 +6215,52 @@ and "A watch waits through a first failure" (natives).
   text's line starts, kept in a `WeakMap` by the published script: it goes with the last kept set showing the script.
 - (Tests: `published.test.ts` "page positions", `script-positions.test.ts`: real builds run in V8 under their URLs,
   the combined file's parts, a set no longer kept, the names, the parsed map collected.)
+
+## The app kit and the workers component are gone (2026-12-24; the owner: "fully remove p2 and the code it uses", "the chord terminal code can stay")
+
+- **Problem:** Chord carried a second application stack beside Pi Roam's. The app kit (`chord/app`: `startServer`,
+  `startWorker`, sign-ins, the owner link, device pairing, invites, users, `Files`, export and import per address) had no
+  app; p2 used its file storage and the workers component (`createWorkers`, `workerMain`), and p2 is gone. Pi Roam has
+  its own of each: its server's start, sign-in, files, backup, and the runner plugin for its workers.
+- **Rule:** Chord gives components (host, store, HTTP, plugins, surfaces, links), an app wires them. `chord/app`,
+  `chord/app/files`, `createWorkers`, `workerMain`, the worker base bundle and the build memo's worker bases are removed.
+  `chord/workers` is what an app's own runner takes: `processLock`, `processLockState`, the crossing of errors and
+  reports, the comparison of what a worker runs (it was `chord/workers/child`, whose entry is removed). `flushDir` is in
+  `chord/files`.
+- **Kept on purpose:** the terminal surface, its client and its launcher (a terminal client for Pi Roam is planned). The
+  launcher still pairs a device over `/_chord/pair`, which the app's server now answers itself (`src/node/tui/README.md`,
+  "Pairing"). General features Pi Roam does not use yet stay too: telemetry ingest and its SQLite store, link compression,
+  themes, preferences, host data's export and import, `installPlugin`, `cached` members.
+- **Superseded:** "The app kit, point 1" to "point 5" (deny by default, of point 3, stands: it is the HTTP component's, design
+  §23), "App kit naming and export", "Sign-ins, not sessions", "Files v2",
+  "The kit's owner is a principal the app chooses", "The kit serves the reload control", and what the workers decisions say
+  of `createWorkers` ("Workers start from the base code the server booted with", "A lost worker link is recovered from", "A
+  worker's exit is published after its link's work ended", "worker errors in public"). They stay here as the reasons
+  behind what an app's runner has to get right; the exit order is in design §23 as the runner's duty.
+- (Tests: the web, terminal, React and reload suites run on `test/node/test-app.ts`, Chord's components wired by hand, its
+  workers in-process hosts over memory links.)
+
+## A principal can be updated while its links are open (2026-12-25; the owner: closing a renamed person's links is "brutal")
+
+- **Problem:** a principal is copied from the app's data when a link opens and stays for the link's life. Pi Roam's
+  carries the person's name; its key is the person's id alone. After Mario renamed himself to Leo, his messages still
+  reached agents as "Mario" on every device, on the server and on every worker, until each device's link closed. A
+  worker learns a caller only from the `hold` message, so nothing the app does on the server reaches a hold it relayed.
+- **Rule:** `host.updatePrincipal((principal) => next | undefined, ctx)` on the host that stamped the links. The kind and
+  the principal key must stay (`invalid/args`, nothing changed). It replaces whom the links' holds act for; the hosts
+  behind the routes get one `principal { origin, holds, principal }` message per link and origin. Calls that start
+  afterwards see the new principal; a call under way keeps its own. Design §4 "Principal updates", §22.
+- **Objects keep the principal they were made with** (the owner: the smaller change). What an object does for itself (its
+  references, its routines) stays as its factory saw it, so a name is read from `ctx.principal`. Built first and taken
+  out again: an object acting for its first holder as that is now, its references following. It wasn't needed for calls
+  on the links' holds, and finding whom an object acts for through its holders ran in circles where an object holds
+  itself or two hold each other.
+- **Rejected:** closing the links (every page reconnects for a name; calls under way are lost); a `principal` on each
+  `call` (bytes on every call for a rare event, and it changes what a call means); broadcasting old and new principal
+  to every child, as `revoke` does (a child would have to compare principals by value, over all its holds); changing the
+  principal object in place (it is the app's, caches are keyed by it, and calls under way would change their author);
+  running the factories again (a rename would restart objects).
+- **`PROTOCOL_VERSION` 6** (the owner: "we need to keep this clean"): every message kind bumps it. An additive message
+  without a bump was considered (a newer worker under a server not restarted yet would have gone on working) and
+  rejected: hosts of different versions refuse each other, with no exception to know about.
+- (Tests: `host-principal-update.test.ts`, `message.test.ts`, `telemetry-ingest/facet.test.ts`; example `104-principal-update.ts`.)

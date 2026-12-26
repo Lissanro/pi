@@ -1,18 +1,18 @@
 // The rail's views (`rail-view.tsx`, `rail-row-view.tsx`, `rail-menu.tsx`, `rail-dialogs.tsx`) in the coding app on its
 // server (`codingPage`), with the exact history moves of each step: a place's Settings from its ⋯ in one step; a row's
-// name in a tooltip while it is clipped; a place's and a session's row dragged as their mentions, with their address (at
-// the Pi's public base once known, the page's own while it isn't, the drag never held back); a project's New… with Session
-// opening the start screen there, Back returning; Search below + New and Inbox in the foot, no headings, each session once,
-// sessions, places, Archive and things (on by the rail foot's things switch); + New opens the start screen, its ⋯ the add
-// sheet, Back closing it; a place opening with another app: its icon labelled, a click on it leaves the coding app for
-// that app in one step, Back returns, a session below it stays in the coding app with no "Open in" in its ⋯, its link by
-// id at once and its mark once its own facts are in; a level's sessions all shown, newest first; archiving the shown
-// session opens its place's start composer in place; a plugin's section, its rows open and have their menus, a row menu's
-// Settings opens the Settings face and Back returns; a plugin's thing rows and sessions below a folded place have their
-// menus, Hide on a shown override thing with things off; a plugin's thing in a folded session linked as the rail knows it;
-// a folded session renamed from its menu; a redesign replacing `RailView` with `replaces`; a thing's Remove confirmation
-// closed by a demotion that takes its Remove. A rename in the row: `rail-rename.test.tsx`; Pinned: `rail-pinned.test.tsx`;
-// the whole page: `rail-view.test.ts` (ERNDL-1768).
+// name in a tooltip while it is clipped; a place's and a session's row dragged as their mentions, with their address
+// (at the Pi's public base once known, the page's own while it isn't, the drag never held back); a project's New… with
+// Session opening the start screen there, Back returning; Search below + New and Inbox in the foot, no headings, each
+// session once, sessions, places and things (on by the rail foot's things switch), then Archive; + New opens the start
+// screen, its ⋯ the add sheet, Back closing it; a place opening with another app: its icon labelled, a click on it
+// leaves the coding app for that app in one step, Back returns, a session below it stays in the coding app with no
+// "Open in" in its ⋯, its link by id at once and its mark once its own facts are in; a level's sessions all shown,
+// newest first; archiving the shown session opens its place's start composer in place; a plugin's section, its rows
+// open and have their menus, a row menu's Settings opens the Settings face and Back returns; a plugin's thing rows and
+// sessions below a folded place have their menus, Hide on a shown override thing with things off; a plugin's thing in a
+// folded session linked as the rail knows it; a folded session renamed from its menu; a redesign replacing `RailView`
+// with `replaces`; a thing's Remove confirmation closed by a demotion that takes its Remove. A rename in the row:
+// `rail-rename.test.tsx`; Pinned: `rail-pinned.test.tsx`; the whole page: `rail-view.test.ts` (ERNDL-1768).
 // roam-test: plugins test/plugins/relay-address
 
 import assert from "node:assert/strict";
@@ -222,10 +222,10 @@ for (const viewport of [DESKTOP, PHONE]) {
 			);
 			assert.deepEqual(
 				Array.from(sections, (section) => section.dataset.codingSection),
-				["pi.coding.pinned-section", "pi.coding.places"],
+				["pi.coding.pinned-section", "pi.coding.places", "pi.coding.archive-section"],
 			);
 			assert.equal(document.querySelectorAll("[data-coding-inbox-entry]").length, 1);
-			await present(`${rail} [data-coding-level='${pi}'] > ul + [data-coding-archive] [data-coding-archive-fold]`);
+			await present(`${rail} [data-coding-section='pi.coding.archive-section'] [data-coding-archive-fold]`);
 			assert.ok(absent(`${rail} [data-coding-search]`));
 			assert.ok(absent(`${rail} [data-coding-pinned-label]`), "no label without pins");
 			assert.ok(absent(`${rail} h3`), "no headings");
@@ -471,7 +471,8 @@ describe("a redesigned rail", () => {
 	it("replaces RailView through Components with replaces, the sections drawn over the model", async () => {
 		const { page, pi } = await codingPage({ facets: REDESIGNED }, ({ pi }) => ({ address: at([pi]) }));
 		const rail = `[data-test-my-rail='${pi}']`;
-		await present(`${rail} [data-coding-places] [data-coding-archive]`);
+		await present(`${rail} [data-coding-places]`);
+		await present(`${rail} > [data-test-my-section="pi.coding.archive-section"] [data-coding-archive]`);
 		await present(`${rail} > [data-test-my-section="pi.coding.search"]`);
 		await present(`${rail} > [data-test-my-section="pi.coding.places"]`);
 		await page.loaded();
