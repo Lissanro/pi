@@ -9,9 +9,11 @@ Maintenance rules:
 - When a merge crosses an upstream release, the `[Unreleased]` block is retitled to that release's version and a fresh `[Unreleased]` block starts empty.
 - Entries upstream makes obsolete (upstream implements the same behavior) are dropped from here.
 
-Base: upstream 1.11.0
+Base: upstream 1.12.0
 
 ## [Unreleased]
+
+## [1.12.0]
 
 ### packages/coding-agent
 
