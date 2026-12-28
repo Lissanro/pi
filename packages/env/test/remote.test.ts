@@ -138,8 +138,8 @@ describe("RemoteExecutionEnv", () => {
 		expect([listed.entries.length, listed.truncated]).toEqual([10_100, false]);
 		const bounded = getOrThrow(await env.listFiles(".", { maxEntries: 5000 }, context));
 		expect([bounded.entries.length, bounded.truncated]).toEqual([5000, true]);
-		// Creating 10,000 files takes several seconds on Windows CI.
-	}, 30_000);
+		// Creating 10,000 files takes 5 s on Windows CI, now and then over 30 s; the listings take under 0.2 s.
+	}, 120_000);
 
 	it("times out a command that produces no output", async () => {
 		const { env } = environment();
@@ -158,7 +158,8 @@ describe("RemoteExecutionEnv", () => {
 			const result = await env.exec(`${ticker} & sleep 0.2; exit 3`, { timeout: 1 }, context);
 			expect(result).toMatchObject({ ok: false, error: { code: "timeout", exited: { exitCode: 3 } } });
 			const afterMs = result.ok ? undefined : result.error.exited?.afterMs;
-			expect(afterMs).toBeGreaterThanOrEqual(200);
+			// Below the sleep: the shell already runs while the daemon's spawn returns, and the clock starts after that.
+			expect(afterMs).toBeGreaterThanOrEqual(100);
 			expect(afterMs).toBeLessThan(1000);
 		},
 	);
