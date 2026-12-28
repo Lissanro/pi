@@ -48,11 +48,15 @@ type RenderSessionContextThis = {
 	session: { retryAttempt: number; modelRegistry: { find(provider: string, modelId: string): undefined } };
 	toolOutputExpanded: boolean;
 	isInitialized: boolean;
+	streamingComponent?: unknown;
+	streamingMessage?: unknown;
 	updateEditorBorderColor(): void;
 	getRegisteredToolDefinition(toolName: string): undefined;
 	maybeShowAssistantDiagnostics(message: AssistantMessage): void;
 	addMessageToChat(message: AgentMessage, options?: { populateHistory?: boolean }): void;
 	renderSessionItems: RenderSessionItems;
+	restoreStreamingComponentAfterRender(): void;
+	syncStreamingToolPlaceholders(): void;
 };
 
 type RenderSessionEntries = (
@@ -85,6 +89,12 @@ function createFakeInteractiveModeThis(): RenderSessionContextThis {
 		maybeShowAssistantDiagnostics: vi.fn(),
 		renderSessionItems: (InteractiveMode.prototype as unknown as { renderSessionItems: RenderSessionItems })
 			.renderSessionItems,
+		restoreStreamingComponentAfterRender: (
+			InteractiveMode.prototype as unknown as { restoreStreamingComponentAfterRender: () => void }
+		).restoreStreamingComponentAfterRender,
+		syncStreamingToolPlaceholders: (
+			InteractiveMode.prototype as unknown as { syncStreamingToolPlaceholders: () => void }
+		).syncStreamingToolPlaceholders,
 		addMessageToChat(message: AgentMessage) {
 			chatContainer.addChild(new Text(message.role, 0, 0));
 		},

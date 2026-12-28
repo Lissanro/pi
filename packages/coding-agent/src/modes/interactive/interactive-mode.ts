@@ -1977,6 +1977,61 @@ export class InteractiveMode {
 		}
 	}
 
+	/**
+	 * Re-create the live streaming component after a full re-render detached it. The
+	 * in-flight assistant message is persisted only at message_end, so an entry render
+	 * above cannot show it; without this, updates land on the detached component and
+	 * the message never appears. A component still attached to the container is left
+	 * alone: append-style renders (compaction kept entries) must not duplicate it.
+	 */
+	private restoreStreamingComponentAfterRender(): void {
+		if (!this.streamingComponent || !this.streamingMessage) return;
+		if (this.chatContainer.children.includes(this.streamingComponent)) return;
+		this.streamingComponent = new AssistantMessageComponent(
+			undefined,
+			this.hideThinkingBlock,
+			this.getMarkdownThemeWithSettings(),
+			this.hiddenThinkingLabel,
+			this.outputPad,
+			this.getMarkdownTransformers(),
+		);
+		this.chatContainer.addChild(this.streamingComponent);
+		this.streamingComponent.updateContent(this.streamingMessage, true);
+		this.syncStreamingToolPlaceholders();
+	}
+
+	/**
+	 * Create missing in-stream tool call placeholders for the streaming message and
+	 * update the arguments of existing ones (streaming args grow with the response).
+	 */
+	private syncStreamingToolPlaceholders(): void {
+		if (!this.streamingMessage) return;
+		for (const content of this.streamingMessage.content) {
+			if (content.type !== "toolCall") continue;
+			const existing = this.pendingTools.get(content.id);
+			if (existing) {
+				existing.updateArgs(content.arguments);
+				continue;
+			}
+			const component = new ToolExecutionComponent(
+				content.name,
+				content.id,
+				content.arguments,
+				{
+					showImages: this.settingsManager.getShowImages(),
+					imageWidthCells: this.settingsManager.getImageWidthCells(),
+					outputPad: this.outputPad,
+				},
+				this.getRegisteredToolDefinition(content.name),
+				this.ui,
+				this.sessionManager.getCwd(),
+			);
+			component.setExpanded(this.toolOutputExpanded);
+			this.chatContainer.addChild(component);
+			this.pendingTools.set(content.id, component);
+		}
+	}
+
 	private getMarkdownThemeWithSettings(): MarkdownTheme {
 		return {
 			...getMarkdownTheme(),
@@ -4329,34 +4384,7 @@ export class InteractiveMode {
 				if (this.streamingComponent && event.message.role === "assistant") {
 					this.streamingMessage = event.message;
 					this.streamingComponent.updateContent(this.streamingMessage, true);
-
-					for (const content of this.streamingMessage.content) {
-						if (content.type === "toolCall") {
-							if (!this.pendingTools.has(content.id)) {
-								const component = new ToolExecutionComponent(
-									content.name,
-									content.id,
-									content.arguments,
-									{
-										showImages: this.settingsManager.getShowImages(),
-										imageWidthCells: this.settingsManager.getImageWidthCells(),
-										outputPad: this.outputPad,
-									},
-									this.getRegisteredToolDefinition(content.name),
-									this.ui,
-									this.sessionManager.getCwd(),
-								);
-								component.setExpanded(this.toolOutputExpanded);
-								this.chatContainer.addChild(component);
-								this.pendingTools.set(content.id, component);
-							} else {
-								const component = this.pendingTools.get(content.id);
-								if (component) {
-									component.updateArgs(content.arguments);
-								}
-							}
-						}
-					}
+					this.syncStreamingToolPlaceholders();
 					this.ui.requestRender();
 				}
 				break;
@@ -4978,6 +5006,7 @@ export class InteractiveMode {
 		for (const [toolCallId, component] of renderedPendingTools) {
 			this.pendingTools.set(toolCallId, component);
 		}
+		this.restoreStreamingComponentAfterRender();
 		this.ui.requestRender();
 	}
 

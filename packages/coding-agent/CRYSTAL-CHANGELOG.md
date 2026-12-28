@@ -13,6 +13,11 @@ Base: upstream 1.12.0
 
 ## [Unreleased]
 
+### packages/coding-agent
+
+#### Fixed
+- Fixed Ctrl+B (`app.prefixes.toggle`) and `/prefixes` losing an in-flight response: rebuilding the transcript while a message streamed detached the live streaming component, so the rest of the stream, and the finished message with its reasoning, never re-entered the view. Every transcript rebuild (theme, wrap, padding, separator, background changes, swipe navigation, delete/restore, compaction placement) now re-creates the streaming component from the last streamed state, including its in-stream tool call placeholders; the same rebuilds previously also orphaned streaming tool call arguments
+
 ## [1.12.0]
 
 ### packages/coding-agent
