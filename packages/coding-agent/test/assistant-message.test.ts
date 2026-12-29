@@ -364,4 +364,62 @@ describe("AssistantMessageComponent", () => {
 		const unpaddedLines = unpaddedComponent.render(40).map((line) => stripAnsi(line));
 		expect(unpaddedLines.some((line) => line.startsWith("hello"))).toBe(true);
 	});
+
+	const usage = {
+		input: 1,
+		output: 1,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 2,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	};
+
+	const prefilledMessage = (thinking: string): AssistantMessage => ({
+		role: "assistant",
+		content: [{ type: "thinking", thinking }],
+		api: "openai-completions",
+		provider: "llama-server",
+		model: "test-model",
+		usage,
+		stopReason: "stop",
+		timestamp: 1,
+	});
+
+	test("strips the prefilled incoming prefix from the rendered reasoning", () => {
+		initTheme("dark");
+
+		const message = {
+			...prefilledMessage("I am Lissanro. This is my own thought continuing."),
+			incomingPrefix: "I am Lissanro. ",
+		};
+		const component = new AssistantMessageComponent(message);
+		const rendered = stripAnsi(component.render(80).join("\n"));
+
+		expect(rendered).toContain("This is my own thought continuing.");
+		expect(rendered).not.toContain("I am Lissanro.");
+	});
+
+	test("keeps the reasoning whole when the provider ignored the prefill", () => {
+		initTheme("dark");
+
+		// No echo: the reasoning does not start with the prefix, so nothing may
+		// be stripped even though the field records the sampled prefill.
+		const message = {
+			...prefilledMessage("My reasoning starts here."),
+			incomingPrefix: "I am Lissanro. ",
+		};
+		const component = new AssistantMessageComponent(message);
+		const rendered = stripAnsi(component.render(80).join("\n"));
+
+		expect(rendered).toContain("My reasoning starts here.");
+	});
+
+	test("renders the reasoning unchanged without an incoming prefix", () => {
+		initTheme("dark");
+
+		const component = new AssistantMessageComponent(prefilledMessage("I am Lissanro. Plain reasoning."));
+		const rendered = stripAnsi(component.render(80).join("\n"));
+
+		expect(rendered).toContain("I am Lissanro. Plain reasoning.");
+	});
 });

@@ -149,6 +149,14 @@ export class AssistantMessageComponent extends Container {
 		};
 
 		// Render content in order
+		// The assistant-class incoming prefix prefilled the first thinking block: the
+		// provider echoed it, so the block starts with the prefix text. Strip it from
+		// the rendered reasoning; the dim prefix line above carries it separately.
+		// A provider that ignored the prefill does not echo it - the startsWith guard
+		// keeps the reasoning intact, and the prefix is consumed by the first block
+		// either way.
+		const incomingPrefix = typeof message.incomingPrefix === "string" ? message.incomingPrefix : "";
+		let prefixPending = incomingPrefix.length > 0;
 		let thinkingRunIndex = 0;
 		for (let i = 0; i < message.content.length; i++) {
 			const content = message.content[i];
@@ -179,7 +187,14 @@ export class AssistantMessageComponent extends Container {
 					if (thinkingContent.type !== "thinking") {
 						break;
 					}
-					const thinking = thinkingContent.thinking.trim();
+					let thinking = thinkingContent.thinking;
+					if (prefixPending) {
+						prefixPending = false;
+						if (thinking.startsWith(incomingPrefix)) {
+							thinking = thinking.slice(incomingPrefix.length);
+						}
+					}
+					thinking = thinking.trim();
 					if (thinking) {
 						thinkingBlocks.push(thinking);
 					}
