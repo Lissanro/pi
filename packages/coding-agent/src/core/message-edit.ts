@@ -1039,6 +1039,45 @@ function formatToolCallState(message: AssistantMessage, call: ToolCall, result?:
 	return "done";
 }
 
+/**
+ * The prefilled incoming prefix the provider echoed at the head of the first thinking block, or
+ * undefined when the prefill was not echoed and the reasoning stays unfused. The one rule behind
+ * both the `<pi_incoming_prefix>` serialization below and the copyability test.
+ */
+function echoedIncomingPrefix(message: AssistantMessage): string | undefined {
+	const prefix = message.incomingPrefix;
+	const firstThinking = message.content.find((block): block is ThinkingContent => block.type === "thinking");
+	if (typeof prefix !== "string" || prefix.length === 0 || firstThinking === undefined) return undefined;
+	return firstThinking.thinking.startsWith(prefix) ? prefix : undefined;
+}
+
+/**
+ * Whether a message holds content beyond its prefilled assistant prefix. The prefix rides the
+ * thinking text and renders hidden; an assistant message whose reasoning is only the echoed
+ * prefill has shown nothing, and copying it would put on the clipboard text no part of the
+ * transcript ever displayed. Selection paths skip such a message; a message without an echoed
+ * prefix keeps whatever content it has.
+ */
+export function hasCopyableContent(message: AgentMessage): boolean {
+	if (message.role !== "assistant") return true;
+	const assistant = message as AssistantMessage;
+	const echoed = echoedIncomingPrefix(assistant);
+	const firstThinking = assistant.content.find((block) => block.type === "thinking");
+	for (const block of assistant.content) {
+		if (block.type === "thinking") {
+			const rest =
+				block === firstThinking && echoed !== undefined ? block.thinking.slice(echoed.length) : block.thinking;
+			if (rest.trim().length > 0) return true;
+		} else if (block.type === "text") {
+			if (block.text.trim().length > 0) return true;
+		} else {
+			// Any other block (a tool call, an image) is content even with empty fields.
+			return true;
+		}
+	}
+	return false;
+}
+
 function formatAssistantMessageContent(
 	message: AssistantMessage,
 	toolResults?: ReadonlyMap<string, ToolResultMessage>,
@@ -1049,14 +1088,7 @@ function formatAssistantMessageContent(
 	// reasoning emitted without it - the split the UI shows. Emitted only when
 	// the thinking actually starts with the prefix (the provider echoed the
 	// prefill); an ignored prefill leaves the reasoning unfused and the tag off.
-	const firstThinking = message.content.find((block): block is ThinkingContent => block.type === "thinking");
-	const incomingPrefix =
-		typeof message.incomingPrefix === "string" &&
-		message.incomingPrefix.length > 0 &&
-		firstThinking !== undefined &&
-		firstThinking.thinking.startsWith(message.incomingPrefix)
-			? message.incomingPrefix
-			: undefined;
+	const incomingPrefix = echoedIncomingPrefix(message);
 	let prefixPending = incomingPrefix !== undefined;
 	if (incomingPrefix !== undefined) {
 		inner += `<pi_incoming_prefix>${incomingPrefix}</pi_incoming_prefix>`;

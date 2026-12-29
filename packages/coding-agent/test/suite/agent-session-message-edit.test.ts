@@ -14,6 +14,7 @@ import {
 	editedPartialRaw,
 	formatMessageContent,
 	formatMessageForEdit,
+	hasCopyableContent,
 	isMessageEdit,
 	MessageEditApplyError,
 	parseMessageEdits,
@@ -318,6 +319,62 @@ describe("message edit XML format", () => {
 		expect(content).toContain("hello");
 		expect(content).toContain('<pi_tool_call id="c1" name="bash" state="done">');
 		expect(content).not.toContain("<pi_edit");
+	});
+});
+
+describe("hasCopyableContent", () => {
+	it("reports nothing to copy when the reasoning is only the echoed incoming prefix", () => {
+		const message = {
+			...fauxAssistantMessage([fauxThinking("alpha prefix ")], { timestamp: 1 }),
+			incomingPrefix: "alpha prefix ",
+		};
+		expect(hasCopyableContent(message)).toBe(false);
+	});
+
+	it("treats whitespace left after the prefix as nothing to copy", () => {
+		const message = {
+			...fauxAssistantMessage([fauxThinking("alpha prefix \n\n")], { timestamp: 1 }),
+			incomingPrefix: "alpha prefix ",
+		};
+		expect(hasCopyableContent(message)).toBe(false);
+	});
+
+	it("reports content after the prefix when reasoning, text, or a tool call follows it", () => {
+		const withReasoning = {
+			...fauxAssistantMessage([fauxThinking("alpha prefix the real thought")], { timestamp: 1 }),
+			incomingPrefix: "alpha prefix ",
+		};
+		expect(hasCopyableContent(withReasoning)).toBe(true);
+		const withText = {
+			...fauxAssistantMessage([fauxThinking("alpha prefix"), fauxText("answer")], { timestamp: 1 }),
+			incomingPrefix: "alpha prefix",
+		};
+		expect(hasCopyableContent(withText)).toBe(true);
+		const withCall = {
+			...fauxAssistantMessage([fauxThinking("alpha prefix"), fauxToolCall("read", { path: "/foo" }, { id: "c1" })], {
+				timestamp: 1,
+			}),
+			incomingPrefix: "alpha prefix",
+		};
+		expect(hasCopyableContent(withCall)).toBe(true);
+	});
+
+	it("keeps the thinking as content when the prefix was not echoed into it", () => {
+		const message = {
+			...fauxAssistantMessage([fauxThinking("my own thought")], { timestamp: 1 }),
+			incomingPrefix: "alpha prefix",
+		};
+		expect(hasCopyableContent(message)).toBe(true);
+	});
+
+	it("an assistant message without content has nothing to copy", () => {
+		const message = fauxAssistantMessage([], { timestamp: 1 });
+		expect(hasCopyableContent(message)).toBe(false);
+	});
+
+	it("user messages carry their own copyability", () => {
+		const message: AgentMessage = { role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 };
+		expect(hasCopyableContent(message)).toBe(true);
 	});
 });
 

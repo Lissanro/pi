@@ -113,6 +113,7 @@ import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.t
 import {
 	formatMessageContent,
 	formatMessageForEdit,
+	hasCopyableContent,
 	isMessageEdit,
 	MessageEditApplyError,
 } from "../../core/message-edit.ts";
@@ -9261,10 +9262,21 @@ export class InteractiveMode {
 		if (arg === "") {
 			// No argument: copy the latest non-harness message (user or assistant)
 			// in the /edit content format so thinking blocks and tool calls are
-			// included. The pi_edit wrapper is omitted for a single message.
-			const target = this.session.getEditableMessage(0);
-			const content = target ? formatMessageContent(target.message) : null;
-			if (!target || content === null || !content.trim()) {
+			// included. The pi_edit wrapper is omitted for a single message. A
+			// message that is nothing but the invisible prefilled prefix is skipped
+			// and the copy lands on the message before it: the clipboard would
+			// otherwise fill with text no part of the transcript ever showed.
+			let content: string | undefined;
+			for (let index = 0; ; index++) {
+				const target = this.session.getEditableMessage(index);
+				if (!target) break;
+				const formatted = formatMessageContent(target.message);
+				if (formatted?.trim() && hasCopyableContent(target.message)) {
+					content = formatted;
+					break;
+				}
+			}
+			if (content === undefined) {
 				this.showError("No messages to copy yet.");
 				return;
 			}
@@ -9306,7 +9318,7 @@ export class InteractiveMode {
 				const index = Number.parseInt(trimmed, 10);
 				const target = this.session.getEditableMessage(index);
 				const content = target ? formatMessageContent(target.message) : null;
-				if (!target || content === null || !content.trim()) {
+				if (!target || content === null || !content.trim() || !hasCopyableContent(target.message)) {
 					this.showError("No message to copy at that index");
 					return;
 				}

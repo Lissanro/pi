@@ -300,6 +300,27 @@ const copyableAssistantMessage: AgentMessage = {
 	timestamp: Date.now(),
 };
 
+// An interrupted response whose only content is the prefilled prefix the provider echoed:
+// nothing of it ever rendered, so copying it puts invisible text on the clipboard.
+const prefixOnlyAssistantMessage: AgentMessage = {
+	role: "assistant",
+	api: "openai-responses",
+	provider: "openai",
+	model: "gpt-test",
+	content: [{ type: "thinking", thinking: "alpha prefix" }],
+	incomingPrefix: "alpha prefix",
+	usage: {
+		input: 0,
+		output: 0,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 0,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	},
+	stopReason: "aborted",
+	timestamp: Date.now(),
+};
+
 const copyCommandPrototype = InteractiveMode.prototype as unknown as CopyCommandPrototype;
 
 describe("InteractiveMode copy confirmation", () => {
@@ -454,6 +475,87 @@ describe("InteractiveMode copy confirmation", () => {
 
 		expect(showStatus).toHaveBeenCalledWith("Copied last message to clipboard");
 		expect(showError).not.toHaveBeenCalled();
+	});
+
+	it("skips a trailing assistant message that is only the prefilled prefix", async () => {
+		const ui = createInteractiveTui({
+			tuiMode: "regular",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal: new RecordingTerminal(),
+		});
+		const editable = [
+			{ entryId: "2", message: prefixOnlyAssistantMessage },
+			{ entryId: "1", message: copyableAssistantMessage },
+		];
+		const showStatus = vi.fn();
+		const showError = vi.fn();
+		const context: CopyCommandContext = {
+			session: {
+				getLastAssistantText: () => undefined,
+				getEditableMessage: (index: number) => editable[index],
+			},
+			ui,
+			showStatus,
+			showError,
+		};
+
+		await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: false, preferSelection: false });
+
+		expect(clipboardMocks.copyToClipboard).toHaveBeenCalledWith("<pi_content>assistant response</pi_content>");
+		expect(showStatus).toHaveBeenCalledWith("Copied last message to clipboard");
+		expect(showError).not.toHaveBeenCalled();
+	});
+
+	it("refuses a numeric copy of a message that is only the prefilled prefix", async () => {
+		const ui = createInteractiveTui({
+			tuiMode: "regular",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal: new RecordingTerminal(),
+		});
+		const showStatus = vi.fn();
+		const showError = vi.fn();
+		const context: CopyCommandContext = {
+			session: {
+				getLastAssistantText: () => undefined,
+				getEditableMessage: () => ({ entryId: "0", message: prefixOnlyAssistantMessage }),
+			},
+			ui,
+			showStatus,
+			showError,
+		};
+
+		await copyCommandPrototype.handleCopyCommand.call(context, "0");
+
+		expect(clipboardMocks.copyToClipboard).not.toHaveBeenCalled();
+		expect(showError).toHaveBeenCalledWith("No message to copy at that index");
+	});
+
+	it("reports no messages to copy when every one is only the prefilled prefix", async () => {
+		const ui = createInteractiveTui({
+			tuiMode: "regular",
+			showHardwareCursor: false,
+			logDirectory: "/tmp",
+			terminal: new RecordingTerminal(),
+		});
+		const showStatus = vi.fn();
+		const showError = vi.fn();
+		const context: CopyCommandContext = {
+			session: {
+				getLastAssistantText: () => undefined,
+				getEditableMessage: (index: number) =>
+					index === 0 ? { entryId: "1", message: prefixOnlyAssistantMessage } : undefined,
+			},
+			ui,
+			showStatus,
+			showError,
+		};
+
+		await copyCommandPrototype.handleCopyCommand.call(context, { flashConfirmation: false, preferSelection: false });
+
+		expect(clipboardMocks.copyToClipboard).not.toHaveBeenCalled();
+		expect(showError).toHaveBeenCalledWith("No messages to copy yet.");
 	});
 });
 
