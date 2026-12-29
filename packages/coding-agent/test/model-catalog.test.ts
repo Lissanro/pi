@@ -1,6 +1,7 @@
 import { describe, expect, test } from "vitest";
 import {
 	catalogIdMatches,
+	catalogReportsLoading,
 	isSelfHostedBaseUrl,
 	probeModelCatalog,
 	residentCatalogIds,
@@ -42,6 +43,30 @@ describe("model catalog", () => {
 			expect(residentCatalogIds({})).toBeUndefined();
 			expect(residentCatalogIds({ data: [] })).toBeUndefined();
 			expect(residentCatalogIds({ data: [{ id: 7 }] })).toBeUndefined();
+		});
+	});
+
+	describe("catalogReportsLoading", () => {
+		test("a loading or starting row reports a model on its way", () => {
+			expect(catalogReportsLoading({ data: [{ id: "alpha", status: { value: "loading" } }] })).toBe(true);
+			expect(catalogReportsLoading({ data: [{ id: "alpha", status: { value: "starting" } }] })).toBe(true);
+			expect(
+				catalogReportsLoading({
+					data: [
+						{ id: "alpha", status: { value: "unloaded" } },
+						{ id: "beta", status: { value: "loading" } },
+					],
+				}),
+			).toBe(true);
+		});
+
+		test("stable states and entries without status report nothing pending", () => {
+			expect(catalogReportsLoading({ data: [{ id: "alpha", status: { value: "loaded" } }] })).toBe(false);
+			expect(catalogReportsLoading({ data: [{ id: "alpha", status: { value: "unloaded" } }] })).toBe(false);
+			expect(catalogReportsLoading({ data: [{ id: "alpha", status: { value: "failed" } }] })).toBe(false);
+			expect(catalogReportsLoading({ data: [{ id: "alpha" }] })).toBe(false);
+			expect(catalogReportsLoading({ data: [] })).toBe(false);
+			expect(catalogReportsLoading({})).toBe(false);
 		});
 	});
 
@@ -163,6 +188,74 @@ describe("model catalog", () => {
 					kind: "unreachable",
 					reason: "the model catalog is empty while the server loads a model",
 					retryable: true,
+				});
+			} finally {
+				stub.restore();
+			}
+		});
+
+		test("a catalog listing the model as loading is retryable, its name already known", async () => {
+			const loading = respond(() => Response.json({ data: [{ id: "alpha", status: { value: "loading" } }] }));
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "unreachable",
+					reason: "the model catalog reports the model is still loading",
+					retryable: true,
+				});
+			} finally {
+				loading.restore();
+			}
+
+			const starting = respond(() =>
+				Response.json({
+					data: [
+						{ id: "alpha", status: { value: "starting" } },
+						{ id: "beta", status: { value: "starting" } },
+					],
+				}),
+			);
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "unreachable",
+					reason: "the model catalog reports the model is still loading",
+					retryable: true,
+				});
+			} finally {
+				starting.restore();
+			}
+		});
+
+		test("a loaded entry beside a loading one still determines the resident identity", async () => {
+			const stub = respond(() =>
+				Response.json({
+					data: [
+						{ id: "alpha", status: { value: "loaded" } },
+						{ id: "beta", status: { value: "loading" } },
+					],
+				}),
+			);
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "resident",
+					ids: ["alpha"],
+				});
+			} finally {
+				stub.restore();
+			}
+		});
+
+		test("a routed catalog of stable states is undetermined, not retried", async () => {
+			const stub = respond(() =>
+				Response.json({
+					data: [
+						{ id: "alpha", status: { value: "unloaded" } },
+						{ id: "beta", status: { value: "failed" } },
+					],
+				}),
+			);
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "undetermined",
 				});
 			} finally {
 				stub.restore();

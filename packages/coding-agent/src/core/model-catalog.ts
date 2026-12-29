@@ -21,8 +21,9 @@ export type ModelCatalogProbe =
 	/** Reachable, but the catalog says nothing about what is served (for example a hosted catalog). */
 	| { kind: "undetermined" }
 	/**
-	 * The catalog could not be read. `retryable` distinguishes a server that is not loaded (network
-	 * failure, 5xx) from one that is up but has no catalog endpoint (4xx): the former can race the
+	 * The catalog could not be read, or the model it lists is not resident yet. `retryable` distinguishes
+	 * a server that may answer soon (network failure, 5xx, an empty catalog, a catalog whose model is
+	 * still loading) from one that is up but has no catalog endpoint (4xx): the former can race the
 	 * request if an identity is assumed, the latter simply has no resident identity to report.
 	 */
 	| { kind: "unreachable"; reason: string; retryable: boolean };
@@ -32,6 +33,14 @@ function catalogEntryIds(entry: CatalogEntry): string[] {
 	return ids.filter((id): id is string => typeof id === "string" && id.length > 0);
 }
 
+// The catalog entries of a payload: untrusted wire data, so keep the objects and drop anything else.
+function catalogEntries(payload: unknown): CatalogEntry[] {
+	const data = (payload as { data?: unknown } | null)?.data;
+	return Array.isArray(data)
+		? data.filter((entry): entry is CatalogEntry => typeof entry === "object" && entry !== null)
+		: [];
+}
+
 /**
  * The served identities from a catalog payload, or undefined when the payload does not determine
  * them. A router marks the loaded entry with `status.value === "loaded"`; a single-model server
@@ -39,11 +48,7 @@ function catalogEntryIds(entry: CatalogEntry): string[] {
  * determines nothing.
  */
 export function residentCatalogIds(payload: unknown): string[] | undefined {
-	const entries = Array.isArray((payload as { data?: unknown } | null)?.data)
-		? ((payload as { data: unknown[] }).data.filter(
-				(entry): entry is CatalogEntry => typeof entry === "object" && entry !== null,
-			) as CatalogEntry[])
-		: [];
+	const entries = catalogEntries(payload);
 	const routed = entries.filter((entry) => typeof entry.status?.value === "string");
 	if (routed.length > 0) {
 		const loaded = routed
@@ -56,6 +61,21 @@ export function residentCatalogIds(payload: unknown): string[] | undefined {
 		return ids.length > 0 ? ids : undefined;
 	}
 	return undefined;
+}
+
+// Router statuses that announce a model not resident yet but already named by the listing: the
+// identity is coming, unlike a catalog that only lists stable states (`unloaded`, `failed`).
+const LOADING_CATALOG_STATUSES = new Set(["loading", "starting"]);
+
+/**
+ * Whether the payload lists a model that is still loading rather than reporting stable load states.
+ * Such a listing already names the future resident, so the caller waits for it instead of
+ * assuming an identity: sending the declared label now would only let the next request correct it.
+ */
+export function catalogReportsLoading(payload: unknown): boolean {
+	return catalogEntries(payload).some(
+		(entry) => typeof entry.status?.value === "string" && LOADING_CATALOG_STATUSES.has(entry.status.value),
+	);
 }
 
 /**
@@ -124,6 +144,16 @@ export async function probeModelCatalog(baseUrl: string, signal: AbortSignal | u
 				return {
 					kind: "unreachable",
 					reason: "the model catalog is empty while the server loads a model",
+					retryable: true,
+				};
+			}
+			// A server that lists its model with a loading status names the resident identity already:
+			// it is this server's model, not yet woken. Waiting for it beats sending the declared label,
+			// which the next request would rewrite and take the prefill cache down with it.
+			if (ids === undefined && catalogReportsLoading(payload)) {
+				return {
+					kind: "unreachable",
+					reason: "the model catalog reports the model is still loading",
 					retryable: true,
 				};
 			}

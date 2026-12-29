@@ -158,6 +158,37 @@ describe("model section resident identity", () => {
 		}
 	});
 
+	test("a catalog listing the model as loading delays the request until it names the real one", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const loading = { data: [{ id: "/mnt/neuro/models/Qwen4-35B.gguf", status: { value: "loading" } }] };
+		const loaded = { data: [{ id: "/mnt/neuro/models/Qwen4-35B.gguf", status: { value: "loaded" } }] };
+		const stub = stubCatalog(loading);
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			// The request must wait through the load and go out naming the resident model, not the
+			// declared label: a prompt sent with the declared name would be rewritten by the next
+			// request once the load finishes, taking the prefill cache down with it.
+			const loadedTimer = setTimeout(() => stub.set(loaded), 700);
+			try {
+				await harness.session.prompt("one");
+			} finally {
+				clearTimeout(loadedTimer);
+			}
+			expect(requestModelSection(requests[0]!)).toContain("Qwen4-35B");
+			expect(requestModelSection(requests[0]!)).not.toContain("Running model Faux Model");
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
 	test("a catalog that determines nothing keeps the declared identity", async () => {
 		const harness = await createHarness();
 		await selfHostedModel(harness);
