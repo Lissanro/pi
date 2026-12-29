@@ -663,6 +663,14 @@ export class AgentSession {
 	 */
 	private _pendingPrefixRecord: string | undefined = undefined;
 	/**
+	 * Sampled assistant-class prefix text awaiting the run's first assistant
+	 * message, which it attaches to (the `incomingPrefix` field) before the event
+	 * renders or persists. The custom entry record is flushed earlier, at the
+	 * first user message end; this field outlives it so the response itself
+	 * carries the seam between the prefilled prefix and the model's own reasoning.
+	 */
+	private _runAssistantPrefix: string | undefined = undefined;
+	/**
 	 * Set once the prefill echo is confirmed byte-identical during a continuation.
 	 * After this point the continuation is complete; an abort is a normal abort and
 	 * must never restore (which would lose the continued message and everything after
@@ -1603,6 +1611,24 @@ export class AgentSession {
 				sampleIncomingPrefixItem(this.settingsManager.getIncomingMessagePrefixes(), "user"),
 			);
 			if (sampled) event.message.incomingPrefix = sampled;
+		}
+		// The assistant-class prefix prefilled the run's first response: attach it to
+		// that message before anything renders or persists it, so the UI and /edit can
+		// keep the prefix on its own block instead of fusing it into the reasoning.
+		// message_end carries the response object that agent state and the session
+		// entry share (message_start and message_update carry throwaway copies), so
+		// the attach happens there. An error response does not consume the prefix:
+		// the retry re-sends the same prefill and its response carries the seam.
+		if (
+			event.type === "message_end" &&
+			event.message.role === "assistant" &&
+			this._runAssistantPrefix !== undefined &&
+			event.message.incomingPrefix === undefined
+		) {
+			event.message.incomingPrefix = this._runAssistantPrefix;
+			if (event.message.stopReason !== "error") {
+				this._runAssistantPrefix = undefined;
+			}
 		}
 		// When a user message starts, check if it's from either queue and remove it BEFORE emitting
 		// This ensures the UI sees the updated queue state
@@ -4196,6 +4222,7 @@ export class AgentSession {
 			this._flushPendingBashMessages();
 			this._pendingPrefill = undefined;
 			this._pendingPrefixRecord = undefined;
+			this._runAssistantPrefix = undefined;
 			this._prefillRestorePoint = undefined;
 			this._flushPendingCustomMessages();
 			await this._emitAgentSettled();
@@ -6905,6 +6932,7 @@ export class AgentSession {
 		);
 		if (!text) return undefined;
 		this._pendingPrefixRecord = text;
+		this._runAssistantPrefix = text;
 		return {
 			role: "assistant",
 			content: [{ type: "thinking", thinking: text, thinkingSignature: "reasoning_content" }],

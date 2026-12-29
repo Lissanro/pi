@@ -166,6 +166,35 @@ describe("AgentSession identity prefill", () => {
 		expect(userMessage.incomingPrefix).toBeUndefined();
 	});
 
+	it("attaches the sampled prefix to the run's first assistant response", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+			settings: {
+				incomingMessagePrefixes: [{ class: "assistant", prefix: "I am Lissanro.", probability: 1 }],
+			},
+		});
+		harnesses.push(harness);
+		captureStream(harness);
+
+		await harness.session.prompt("Hello");
+
+		const assistantEntries = harness.sessionManager
+			.getEntries()
+			.filter(
+				(entry): entry is Extract<SessionEntry, { type: "message" }> =>
+					entry.type === "message" && entry.message.role === "assistant",
+			);
+		expect(assistantEntries).toHaveLength(1);
+		const response = assistantEntries[0].message;
+		if (response.role !== "assistant") throw new Error("expected an assistant message");
+		expect(response.incomingPrefix).toBe("I am Lissanro.");
+
+		// The streamed faux response does not echo the prefill; the field records
+		// the seam independently of the echo and never adds reasoning text.
+		expect(response.content.some((block) => block.type === "thinking")).toBe(false);
+	});
+
 	it("re-applies a fresh prefill per run and never stores one in the transcript", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",

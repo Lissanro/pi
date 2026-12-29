@@ -671,6 +671,15 @@ export interface AssistantMessage {
 	 * Preserved for debugging and does not currently affect agent control flow.
 	 */
 	endTurn?: boolean;
+	/**
+	 * Assistant-class prefix that prefilled this message's thinking via prompt-path
+	 * prefill continuation. The provider echoes the prefill, so the thinking text
+	 * starts with it; the UI and /edit use the field to keep the prefix on its own
+	 * block instead of fusing it into the reasoning. Absent when no prefix was
+	 * sampled, when the model class is not prefilled, or when the provider ignored
+	 * the prefill (the echo check fails and the text stays unfused).
+	 */
+	incomingPrefix?: string;
 	/** Unix timestamp in milliseconds when the request started. */
 	timestamp: number;
 	/**
