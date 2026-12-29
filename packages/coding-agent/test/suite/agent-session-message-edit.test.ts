@@ -1900,6 +1900,26 @@ describe("AgentSession.getEditableMessagesContaining", () => {
 		expect(harness.session.getEditableMessagesContaining("absent")).toEqual([]);
 	});
 
+	it("gives no id to an assistant message that is only the prefilled prefix", async () => {
+		const harness = await createHarness();
+		harnesses.push(harness);
+
+		harness.setResponses([fauxAssistantMessage("real answer")]);
+		await harness.session.prompt("question");
+
+		// A response interrupted before the model generated anything real: its
+		// thinking is only the prefix the provider echoed into it.
+		harness.sessionManager.appendMessage({
+			...fauxAssistantMessage([fauxThinking("alpha prefix")], { timestamp: 1, stopReason: "aborted" }),
+			incomingPrefix: "alpha prefix",
+		});
+
+		// The prefix-only response claims no editable id, so bare /edit, /copy and
+		// numeric selection all reach content a reader can actually see.
+		expect(getMessageText(harness.session.getEditableMessage(0)!.message)).toBe("real answer");
+		expect(getMessageText(harness.session.getEditableMessage(1)!.message)).toBe("question");
+	});
+
 	it("skips harness messages", async () => {
 		const harness = await createHarness();
 		harnesses.push(harness);

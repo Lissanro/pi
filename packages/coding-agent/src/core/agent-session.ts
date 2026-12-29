@@ -140,6 +140,7 @@ import {
 	formatMessageContent,
 	formatMessageForEdit,
 	formatMessageForSwipe,
+	hasCopyableContent,
 	MessageEditApplyError,
 	type ParsedEditBlock,
 	type ParsedSwipeBlock,
@@ -2925,19 +2926,12 @@ export class AgentSession {
 
 	/**
 	 * Get editable message entries from the active context, counting backwards
-	 * from the latest message. Harness messages and non-message entries are
-	 * skipped. Returns the entry and message at the given 0-based index.
+	 * from the latest message. Harness messages, non-message entries, and
+	 * assistant messages holding nothing beyond the invisible prefilled prefix
+	 * are skipped. Returns the entry and message at the given 0-based index.
 	 */
 	getEditableMessage(index: number): { entryId: string; message: AgentMessage } | undefined {
-		const entries = this.sessionManager.buildContextEntries();
-		const editable: { entryId: string; message: AgentMessage }[] = [];
-		for (const entry of entries) {
-			if (entry.type !== "message") continue;
-			const message = entry.message;
-			if (message.role !== "user" && message.role !== "assistant") continue;
-			if (message.role === "assistant" && isHarnessMessage(message)) continue;
-			editable.push({ entryId: entry.id, message });
-		}
+		const editable = this.getEditableMessageEntries();
 		const target = editable[editable.length - 1 - index];
 		return target;
 	}
@@ -3592,6 +3586,8 @@ export class AgentSession {
 		return latest;
 	}
 
+	/** The editable-message enumeration of the active context: the numbering /edit, /copy and
+	 * substring selection share, defined once here. See getEditableMessage for what it skips. */
 	private getEditableMessageEntries(): Array<{ entryId: string; message: AgentMessage }> {
 		const entries = this.sessionManager.buildContextEntries();
 		const editable: Array<{ entryId: string; message: AgentMessage }> = [];
@@ -3599,7 +3595,7 @@ export class AgentSession {
 			if (entry.type !== "message") continue;
 			const message = entry.message;
 			if (message.role !== "user" && message.role !== "assistant") continue;
-			if (message.role === "assistant" && isHarnessMessage(message)) continue;
+			if (message.role === "assistant" && (isHarnessMessage(message) || !hasCopyableContent(message))) continue;
 			editable.push({ entryId: entry.id, message });
 		}
 		return editable;
