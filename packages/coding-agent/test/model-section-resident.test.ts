@@ -212,6 +212,38 @@ describe("model section resident identity", () => {
 		}
 	});
 
+	test("a listing that stops determining resets the observed identity to the declared name", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const stub = stubCatalog({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+		try {
+			const requests: TranscriptContext[] = [];
+			const capture = (context: TranscriptContext) => {
+				requests.push(context);
+				return fauxAssistantMessage(`answer-${requests.length}`);
+			};
+			harness.setResponses([capture]);
+			await harness.session.prompt("one");
+			expect(requestModelSection(requests[0]!)).toContain("Kimi-K3-2.8t");
+
+			// A listing that determines nothing carries no permission to assert an identity, and a
+			// previous observation is no evidence the server still serves the same model: naming one
+			// the catalog stopped confirming is a false record in the prompt. The section falls back
+			// to the declared name, which claims nothing the probe could not verify.
+			stub.set({ data: [{ id: "hosted-a" }, { id: "hosted-b" }] });
+			harness.setResponses([capture]);
+			await harness.session.prompt("two");
+			const { id, name, provider } = harness.getModel();
+			expect(requestModelSection(requests[1]!)).toBe(
+				`<model>\nRunning model ${name} (id: ${id}, provider: ${provider}).\n</model>`,
+			);
+			expect(harness.session.residentModelName).toBeUndefined();
+		} finally {
+			stub.restore();
+			harness.cleanup();
+		}
+	});
+
 	test("a continue attempt probes again and names a substrate swapped mid-run", async () => {
 		const harness = await createHarness({
 			fauxApi: "openai-completions",
