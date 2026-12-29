@@ -31,6 +31,13 @@ export interface ParsedEditBlock {
 	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
 	/** Tool results carried with their tool calls; undefined when the block has none. */
 	toolResults?: ParsedToolResult[];
+	/**
+	 * Assistant-class incoming prefix, serialized as its own tag so the prefilled
+	 * prefix stays separate from the edited reasoning. The parsed thinking is
+	 * re-fused: the prefix precedes the first reasoning block's text, exactly as
+	 * the provider's echo produced it.
+	 */
+	incomingPrefix?: string;
 	/** A validation failure to report on apply, preserving this block's draft. */
 	parseError?: string;
 }
@@ -49,6 +56,11 @@ export interface ParsedSwipeBlock {
 	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
 	/** Tool results carried with their tool calls; undefined when the block has none. */
 	toolResults?: ParsedToolResult[];
+	/**
+	 * Assistant-class incoming prefix, serialized as its own tag so the prefilled
+	 * prefix stays separate from the edited reasoning. See ParsedEditBlock.
+	 */
+	incomingPrefix?: string;
 	/** A validation failure to report on apply, preserving this block's draft. */
 	parseError?: string;
 }
@@ -339,6 +351,7 @@ export function parseMessageEditsAndSwipesWithSources(text: string): {
 			const id = Number.parseInt(openTag.attributes.id ?? "", 10);
 			if (Number.isNaN(id)) return empty;
 			const block: ParsedEditBlock = { id, role, aborted, content: parsed.content };
+			if (parsed.incomingPrefix !== undefined) block.incomingPrefix = parsed.incomingPrefix;
 			if (parsed.parseError) block.parseError = parsed.parseError;
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
 			result.edits.push({ block, source, order: order++ });
@@ -346,6 +359,7 @@ export function parseMessageEditsAndSwipesWithSources(text: string): {
 			const timestamp = openTag.attributes.timestamp ?? "";
 			if (timestamp === "") return empty;
 			const block: ParsedSwipeBlock = { timestamp, role, aborted, content: parsed.content };
+			if (parsed.incomingPrefix !== undefined) block.incomingPrefix = parsed.incomingPrefix;
 			if (parsed.parseError) block.parseError = parsed.parseError;
 			if (parsed.toolResults.length > 0) block.toolResults = parsed.toolResults;
 			result.swipes.push({ block, source, order: order++ });
@@ -371,13 +385,23 @@ function parseInnerContent(
 	role: "user" | "assistant",
 ): {
 	content: (TextContent | ThinkingContent | ToolCall | ImageContent)[];
+	incomingPrefix?: string;
 	toolResults: ParsedToolResult[];
 	parseError?: string;
 } {
 	const blocks: (TextContent | ThinkingContent | ToolCall | ImageContent)[] = [];
 	let rest = content;
+	let incomingPrefix: string | undefined;
 
 	if (role === "assistant") {
+		// The incoming prefix rides as its own tag at the body start, before the
+		// reasoning section. A prefix tag anywhere else is model text and stays
+		// literal.
+		const prefixMatch = rest.match(/^<pi_incoming_prefix>([\s\S]*?)<\/pi_incoming_prefix>/);
+		if (prefixMatch) {
+			incomingPrefix = prefixMatch[1];
+			rest = rest.slice(prefixMatch[0].length);
+		}
 		const leadingWhitespace = rest.match(/^\s*/)?.[0] ?? "";
 		// The formatted tag may carry attributes (`signature="..."` and/or
 		// `redacted="true"`), so match the opening tag with optional attributes
@@ -410,6 +434,11 @@ function parseInnerContent(
 					const block: ThinkingContent = { type: "thinking", thinking };
 					if (reasoningAttrs.signature) block.thinkingSignature = reasoningAttrs.signature;
 					if (reasoningAttrs.redacted === "true") block.redacted = true;
+					if (incomingPrefix !== undefined) {
+						// Re-fuse the prefix the provider's echo produced: the stored
+						// reasoning text starts with the prefix.
+						block.thinking = incomingPrefix + thinking;
+					}
 					blocks.push(block);
 					rest = rest.slice(reasoningClose.end);
 				}
@@ -445,20 +474,25 @@ function parseInnerContent(
 						return { content: [{ type: "text", text: content }], toolResults: [] };
 					}
 					blocks.push(...parsed.toolCalls);
-					return { content: blocks, toolResults: parsed.toolResults, parseError: parsed.parseError };
+					return {
+						content: blocks,
+						toolResults: parsed.toolResults,
+						parseError: parsed.parseError,
+						incomingPrefix,
+					};
 				}
 				const specialBlocks = parseSpecialBlocksForward(rest.slice(contentClose.end), "pi_image", role);
 				if (specialBlocks === undefined) {
 					return { content: [{ type: "text", text: content }], toolResults: [] };
 				}
 				blocks.push(...specialBlocks);
-				return { content: blocks, toolResults: [] };
+				return { content: blocks, toolResults: [], incomingPrefix };
 			}
 		}
 		// No closing `<pi_content>`: treat everything as raw text.
 		const text = rest.slice(openEnd);
 		if (text.trim().length > 0) blocks.push({ type: "text", text });
-		return { content: blocks, toolResults: [] };
+		return { content: blocks, toolResults: [], incomingPrefix };
 	}
 
 	// Legacy bare-text format: text runs up to the trailing special blocks.
@@ -467,13 +501,13 @@ function parseInnerContent(
 		const text = rest.slice(0, textEnd);
 		if (text.trim().length > 0) blocks.push({ type: "text", text });
 		blocks.push(...toolCalls);
-		return { content: blocks, toolResults, parseError };
+		return { content: blocks, toolResults, parseError, incomingPrefix };
 	}
 	const { specialBlocks, textEnd } = parseTrailingSpecialBlocks(rest, "pi_image", role);
 	const text = rest.slice(0, textEnd);
 	if (text.trim().length > 0) blocks.push({ type: "text", text });
 	blocks.push(...specialBlocks);
-	return { content: blocks, toolResults: [] };
+	return { content: blocks, toolResults: [], incomingPrefix };
 }
 
 /** Find the first opening tag of one of the given tag names at or after `pos`. */
@@ -1011,12 +1045,35 @@ function formatAssistantMessageContent(
 ): string {
 	let inner = "";
 	let textBuffer = "";
+	// The prefilled prefix rides as its own tag at the body start, with the
+	// reasoning emitted without it - the split the UI shows. Emitted only when
+	// the thinking actually starts with the prefix (the provider echoed the
+	// prefill); an ignored prefill leaves the reasoning unfused and the tag off.
+	const firstThinking = message.content.find((block): block is ThinkingContent => block.type === "thinking");
+	const incomingPrefix =
+		typeof message.incomingPrefix === "string" &&
+		message.incomingPrefix.length > 0 &&
+		firstThinking !== undefined &&
+		firstThinking.thinking.startsWith(message.incomingPrefix)
+			? message.incomingPrefix
+			: undefined;
+	let prefixPending = incomingPrefix !== undefined;
+	if (incomingPrefix !== undefined) {
+		inner += `<pi_incoming_prefix>${incomingPrefix}</pi_incoming_prefix>`;
+	}
 	for (const block of message.content) {
 		if (block.type === "thinking") {
+			let thinking = block.thinking;
+			if (prefixPending) {
+				prefixPending = false;
+				if (thinking.startsWith(incomingPrefix!)) {
+					thinking = thinking.slice(incomingPrefix!.length);
+				}
+			}
 			let attrs = "";
 			if (block.thinkingSignature) attrs += ` signature="${escapeXmlAttr(block.thinkingSignature)}"`;
 			if (block.redacted) attrs += ` redacted="true"`;
-			inner += `<pi_reasoning_content${attrs}>${block.thinking}</pi_reasoning_content>`;
+			inner += `<pi_reasoning_content${attrs}>${thinking}</pi_reasoning_content>`;
 		} else if (block.type === "text") {
 			textBuffer += block.text;
 		} else if (block.type === "toolCall") {
@@ -1202,6 +1259,7 @@ export function editBlockToMessage(
 			usage: baseAssistant.usage,
 			stopReason,
 			timestamp: baseAssistant.timestamp,
+			...(block.incomingPrefix !== undefined ? { incomingPrefix: block.incomingPrefix } : {}),
 		};
 	}
 

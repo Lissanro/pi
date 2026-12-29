@@ -10,6 +10,7 @@ import {
 } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+	editBlockToMessage,
 	editedPartialRaw,
 	formatMessageContent,
 	formatMessageForEdit,
@@ -59,6 +60,28 @@ describe("message edit XML format", () => {
 		const message = fauxAssistantMessage([fauxThinking("think"), fauxText("answer")], { timestamp: 1 });
 		expect(formatMessageForEdit(0, message)).toBe(
 			'<pi_edit id="0" role="assistant" aborted="false"><pi_reasoning_content>think</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
+		);
+	});
+
+	it("splits a prefilled incoming prefix into its own tag when the reasoning starts with it", () => {
+		const message = {
+			...fauxAssistantMessage([fauxThinking("I am Lissanro. My own thought."), fauxText("answer")], {
+				timestamp: 1,
+			}),
+			incomingPrefix: "I am Lissanro. ",
+		};
+		expect(formatMessageForEdit(0, message)).toBe(
+			'<pi_edit id="0" role="assistant" aborted="false"><pi_incoming_prefix>I am Lissanro. </pi_incoming_prefix><pi_reasoning_content>My own thought.</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
+		);
+	});
+
+	it("keeps the reasoning whole when the prefix was not echoed into it", () => {
+		const message = {
+			...fauxAssistantMessage([fauxThinking("My own thought."), fauxText("answer")], { timestamp: 1 }),
+			incomingPrefix: "I am Lissanro. ",
+		};
+		expect(formatMessageForEdit(0, message)).toBe(
+			'<pi_edit id="0" role="assistant" aborted="false"><pi_reasoning_content>My own thought.</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
 		);
 	});
 
@@ -333,6 +356,35 @@ describe("message edit XML parsing", () => {
 			{ type: "thinking", thinking: "think" },
 			{ type: "text", text: "answer" },
 		]);
+	});
+
+	it("parses the incoming prefix tag and re-fuses it into the reasoning", () => {
+		const blocks = parseMessageEdits(
+			'<pi_edit id="0" role="assistant"><pi_incoming_prefix>I am Lissanro. </pi_incoming_prefix><pi_reasoning_content>My own thought.</pi_reasoning_content><pi_content>answer</pi_content></pi_edit>',
+		);
+		expect(blocks).toHaveLength(1);
+		expect(blocks[0]?.incomingPrefix).toBe("I am Lissanro. ");
+		expect(blocks[0]?.content).toEqual([
+			{ type: "thinking", thinking: "I am Lissanro. My own thought." },
+			{ type: "text", text: "answer" },
+		]);
+	});
+
+	it("round-trips a prefilled assistant message through format, parse, and editBlockToMessage", () => {
+		const original = {
+			...fauxAssistantMessage([fauxThinking("I am Lissanro. My own thought."), fauxText("answer")], {
+				timestamp: 1,
+			}),
+			incomingPrefix: "I am Lissanro. ",
+		};
+		const xml = formatMessageForEdit(0, original);
+		if (xml === null) throw new Error("expected a formatted edit");
+		const [block] = parseMessageEdits(xml);
+		if (!block) throw new Error("expected a parsed block");
+		const rebuilt = editBlockToMessage(block, original);
+		if (rebuilt.role !== "assistant") throw new Error("expected an assistant message");
+		expect(rebuilt.incomingPrefix).toBe("I am Lissanro. ");
+		expect(rebuilt.content).toEqual(original.content);
 	});
 
 	it("parses a signed reasoning block (with signature attribute) as thinking, not raw XML", () => {

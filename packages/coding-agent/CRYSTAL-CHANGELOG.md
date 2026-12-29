@@ -15,6 +15,9 @@ Base: upstream 1.12.0
 
 ### packages/coding-agent
 
+#### Added
+- The prefilled assistant prefix is recorded on the response message (`incomingPrefix`) and kept on its own block everywhere: the thought block renders the reasoning without the prefix (the dim prefix line above carries it), and `/edit` serializes it as its own `<pi_incoming_prefix>` tag with the reasoning beside it, so editing the reasoning never touches the prefix and deleting the tag removes the prefix from the message. The prefix was always sent correctly - the provider echoes it and the persisted reasoning starts with it - but nothing marked the seam, so the prefix fused into the thought block and /edit had no tag pair for it
+
 #### Fixed
 - Fixed Ctrl+B (`app.prefixes.toggle`) and `/prefixes` losing an in-flight response: rebuilding the transcript while a message streamed detached the live streaming component, so the rest of the stream, and the finished message with its reasoning, never re-entered the view. Every transcript rebuild (theme, wrap, padding, separator, background changes, swipe navigation, delete/restore, compaction placement) now re-creates the streaming component from the last streamed state, including its in-stream tool call placeholders; the same rebuilds previously also orphaned streaming tool call arguments
 
