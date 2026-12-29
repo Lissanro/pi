@@ -7654,13 +7654,15 @@ export class InteractiveMode {
 	 * boundary); multiple units are counted as items.
 	 */
 	private deletedUnitsSummary(units: DeletableUnit[]): string {
-		if (units.length === 1) {
-			const unit = units[0];
+		// An incoming-prefix record travels with its response and is not its own item.
+		const counted = units.filter((unit) => unit.entry.type !== "custom");
+		if (counted.length === 1) {
+			const unit = counted[0]!;
 			if (unit.toolCallId !== undefined) return "tool call";
 			if (unit.entry.type === "compaction") return "compaction boundary";
 			return "1 message";
 		}
-		return `${units.length} items`;
+		return `${counted.length} items`;
 	}
 
 	/**

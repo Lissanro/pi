@@ -2396,6 +2396,49 @@ export class AgentSession {
 		return units;
 	}
 
+	/**
+	 * The incoming-prefix record owning a message's prefill: its parent, when the parent is such a
+	 * record, still visible, and no other live assistant child of the record stays outside
+	 * `targetEntryIds`. Alternative swipe versions still hang off the record, so it follows the
+	 * response only once the whole version group is consumed with it.
+	 */
+	private _prefixRecordOf(entry: SessionEntry, targetEntryIds: ReadonlySet<string>): SessionEntry | undefined {
+		if (entry.type !== "message" || entry.parentId === null) return undefined;
+		const parent = this.sessionManager.getEntry(entry.parentId);
+		if (
+			parent?.type !== "custom" ||
+			parent.customType !== INCOMING_PREFIX_CUSTOM_TYPE ||
+			parent.deletedAt !== undefined
+		) {
+			return undefined;
+		}
+		for (const child of this.sessionManager.getEntries()) {
+			if (child.parentId !== parent.id || child.type !== "message") continue;
+			if (child.message.role !== "assistant" || child.supersededBy !== undefined) continue;
+			if (child.deletedAt === undefined && !targetEntryIds.has(child.id)) return undefined;
+		}
+		return parent;
+	}
+
+	/**
+	 * Expand deletion targets so an assistant response carries its incoming-prefix record: the
+	 * record is the seam of this very response, and a delete or shred that leaves it behind
+	 * strands a `prefix ›` line over nothing. A companion unit follows its message, which is how
+	 * `softDeleteUnits` recognizes it for a shared deletion stamp.
+	 */
+	private _withPrefixRecords(targets: DeletableUnit[]): DeletableUnit[] {
+		const messageIds = new Set(targets.map((unit) => unit.entry.id));
+		const expanded: DeletableUnit[] = [];
+		for (const unit of targets) {
+			expanded.push(unit);
+			if (unit.toolCallId !== undefined) continue;
+			if (unit.entry.type !== "message" || unit.entry.message.role !== "assistant") continue;
+			const record = this._prefixRecordOf(unit.entry, messageIds);
+			if (record !== undefined) expanded.push({ entry: record });
+		}
+		return expanded;
+	}
+
 	private _consumeDeletableUnits(count: number): DeletableUnit[] {
 		if (count < 1) return [];
 		const units = this.getDeletableUnits();
@@ -2459,9 +2502,13 @@ export class AgentSession {
 	 * nothing was deletable).
 	 */
 	softDeleteLastMessages(count: number): DeletableUnit[] {
-		const targets = this._expandToSwipeSiblings(this._consumeDeletableUnits(count));
+		const targets = this._withPrefixRecords(this._expandToSwipeSiblings(this._consumeDeletableUnits(count)));
 		const marked = this.sessionManager.softDeleteUnits(
-			targets.map((unit) => ({ entryId: unit.entry.id, toolCallId: unit.toolCallId })),
+			targets.map((unit) => ({
+				entryId: unit.entry.id,
+				toolCallId: unit.toolCallId,
+				sameStampAsPrevious: unit.entry.type === "custom",
+			})),
 		);
 		if (marked > 0) {
 			this._rebuildMessagesFromSession();
@@ -2477,7 +2524,10 @@ export class AgentSession {
 		const entry = this.sessionManager.getEntry(entryId);
 		if (!entry || entry.deletedAt !== undefined) return false;
 		if (!this.sessionManager.getBranch().some((branchEntry) => branchEntry.id === entryId)) return false;
-		const marked = this.sessionManager.softDeleteUnits([{ entryId }]);
+		const units = this._withPrefixRecords([{ entry }]);
+		const marked = this.sessionManager.softDeleteUnits(
+			units.map((unit) => ({ entryId: unit.entry.id, sameStampAsPrevious: unit.entry.type === "custom" })),
+		);
 		if (marked > 0) {
 			this._rebuildMessagesFromSession();
 		}
@@ -2493,14 +2543,13 @@ export class AgentSession {
 	 * Returns the consumed units (empty when nothing was deletable).
 	 */
 	shredLastMessages(count: number): DeletableUnit[] {
-		const targets = this._consumeDeletableUnits(count);
+		const targets = this._withPrefixRecords(this._expandToSwipeSiblings(this._consumeDeletableUnits(count)));
 		if (targets.length === 0) return [];
-		const expanded = this._expandToSwipeSiblings(targets);
 		// Version subtrees are removed with descendants; other entries
 		// surgically (preserving their surroundings); tool calls from content.
 		const versionRootIds: string[] = [];
 		const otherEntryIds: string[] = [];
-		for (const unit of expanded) {
+		for (const unit of targets) {
 			if (unit.toolCallId !== undefined) continue;
 			if (this._swipeSiblingsOf(unit.entry).length > 1) {
 				versionRootIds.push(unit.entry.id);
@@ -2526,7 +2575,7 @@ export class AgentSession {
 		if (removed > 0) {
 			this._rebuildMessagesFromSession();
 		}
-		return expanded;
+		return targets;
 	}
 
 	/**
@@ -2916,7 +2965,10 @@ export class AgentSession {
 	 * Returns false if the entry is not a message on the active leaf path.
 	 */
 	deleteMessage(entryId: string): boolean {
-		const removed = this.sessionManager.removeMessage(entryId);
+		const entry = this.sessionManager.getEntry(entryId);
+		if (entry === undefined || entry.type !== "message") return false;
+		const ids = this._withPrefixRecords([{ entry }]).map((unit) => unit.entry.id);
+		const removed = this.sessionManager.removeEntries(ids) > 0;
 		if (removed) {
 			const sessionContext = this.sessionManager.buildSessionContext();
 			this.agent.state.messages = sessionContext.messages;

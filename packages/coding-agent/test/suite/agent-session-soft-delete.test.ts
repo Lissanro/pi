@@ -1,5 +1,12 @@
-import { type AssistantMessage, fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/pi-ai/compat";
+import {
+	type AssistantMessage,
+	fauxAssistantMessage,
+	fauxText,
+	fauxThinking,
+	fauxToolCall,
+} from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import { INCOMING_PREFIX_CUSTOM_TYPE } from "../../src/core/incoming-prefix.ts";
 import { createHarness, getMessageText, type Harness } from "./harness.ts";
 
 function visibleTexts(harness: Harness): string[] {
@@ -157,6 +164,102 @@ describe("AgentSession soft delete and restore", () => {
 
 		expect(harness.session.restoreDeletedMessages(4)).toHaveLength(4);
 		expect(visibleTexts(harness)).toEqual(["q1", "a1", "q2", "a2", "q3", "a3"]);
+	});
+});
+
+describe("AgentSession prefix record pairing", () => {
+	const harnesses: Harness[] = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) {
+			harnesses.pop()?.cleanup();
+		}
+	});
+
+	// The record a run wrote, then the interrupted prefix-only response that follows it as its
+	// child: the record is the seam of that very response.
+	async function prefixResponseHarness(): Promise<{ harness: Harness; recordId: string; responseId: string }> {
+		const harness = await createHarness();
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage("answer")]);
+		await harness.session.prompt("question");
+		const recordId = harness.sessionManager.appendCustomEntry(INCOMING_PREFIX_CUSTOM_TYPE, {
+			class: "assistant",
+			text: "alpha prefix",
+		});
+		const responseId = harness.sessionManager.appendMessage({
+			...fauxAssistantMessage([fauxThinking("alpha prefix")], { timestamp: 1, stopReason: "aborted" }),
+			incomingPrefix: "alpha prefix",
+		});
+		return { harness, recordId, responseId };
+	}
+
+	it("soft-deletes the prefix record together with its response, as one restore unit", async () => {
+		const { harness, recordId } = await prefixResponseHarness();
+
+		expect(harness.session.softDeleteLastMessages(1)).toHaveLength(2); // response + record
+		const deleted = harness.sessionManager.getDeletedUnits();
+		expect(deleted).toHaveLength(2);
+		expect(deleted[0]!.deletedAt).toBe(deleted[1]!.deletedAt); // one deletion event
+
+		// One restore brings both back: a prefix line never stands over nothing.
+		harness.session.restoreDeletedMessages(1);
+		expect(harness.sessionManager.getDeletedUnits()).toHaveLength(0);
+		expect(harness.sessionManager.getEntry(recordId)?.deletedAt).toBeUndefined();
+	});
+
+	it("shreds the prefix record together with its response", async () => {
+		const { harness, recordId, responseId } = await prefixResponseHarness();
+
+		expect(harness.session.shredLastMessages(1)).toHaveLength(2);
+		const branchIds = new Set(harness.sessionManager.getBranch().map((entry) => entry.id));
+		expect(branchIds.has(recordId)).toBe(false);
+		expect(branchIds.has(responseId)).toBe(false);
+		expect(visibleTexts(harness)).toEqual(["question", "answer"]);
+	});
+
+	it("keeps the record when a single delete leaves an alternative version hanging off it", async () => {
+		const { harness, recordId } = await prefixResponseHarness();
+		// A second version of the same response hangs off the record as well.
+		harness.sessionManager.branch(recordId);
+		const alternativeId = harness.sessionManager.appendMessage({
+			...fauxAssistantMessage([fauxThinking("alpha prefix")], { timestamp: 2, stopReason: "aborted" }),
+			incomingPrefix: "alpha prefix",
+		});
+
+		expect(harness.session.softDeleteMessage(alternativeId)).toBe(true);
+		expect(harness.sessionManager.getEntry(alternativeId)?.deletedAt).toBeDefined();
+		expect(harness.sessionManager.getEntry(recordId)?.deletedAt).toBeUndefined();
+	});
+
+	it("consumes the record once every version of the response goes", async () => {
+		const { harness, recordId } = await prefixResponseHarness();
+		harness.sessionManager.branch(recordId);
+		harness.sessionManager.appendMessage({
+			...fauxAssistantMessage([fauxThinking("alpha prefix")], { timestamp: 2, stopReason: "aborted" }),
+			incomingPrefix: "alpha prefix",
+		});
+
+		// The current version consumes its whole swipe group: the record shares its stamp, so no
+		// restore ever brings back a prefix line with no response under it.
+		const deleted = harness.session.softDeleteLastMessages(1);
+		expect(deleted).toHaveLength(3);
+		const units = harness.sessionManager.getDeletedUnits();
+		expect(units).toHaveLength(3);
+		const recordStamp = units.find((unit) => unit.entryId === recordId)!.deletedAt;
+		const ownStamp = units.filter((unit) => unit.entryId !== recordId).find((unit) => unit.deletedAt === recordStamp);
+		expect(ownStamp).toBeDefined(); // the record travels with one response, not loose
+
+		// Restores come back latest-first; the record returns together with the version it shares
+		// its stamp with, never alone.
+		harness.session.restoreDeletedMessages(1);
+		const remaining = harness.sessionManager.getDeletedUnits();
+		expect(remaining.length).toBeGreaterThanOrEqual(1);
+		if (!remaining.some((unit) => unit.entryId === recordId)) {
+			expect(harness.sessionManager.getEntry(recordId)?.deletedAt).toBeUndefined();
+		}
+		harness.session.restoreDeletedMessages(2);
+		expect(harness.sessionManager.getDeletedUnits()).toHaveLength(0);
 	});
 });
 

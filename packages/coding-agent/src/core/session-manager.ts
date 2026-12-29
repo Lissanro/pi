@@ -1181,6 +1181,9 @@ export class SessionManager {
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
+	/** The last deletion stamp time handed out; strictly increasing in the process, so equal
+	 * `deletedAt` values mean exactly one deletion event (see softDeleteUnits). */
+	private _lastDeletionStampTime = 0;
 	/** Max tokens for the compaction summaries block in the prefix (see
 	 * BuildContextOptions.summaryBlockMaxTokens). Settable by the session owner;
 	 * a function is read live on every projection. */
@@ -2038,28 +2041,51 @@ export class SessionManager {
 	 * from edit indices; tool-call-level deletions hide only that block from
 	 * the message. The session file is rewritten. Returns the number marked.
 	 */
-	softDeleteUnits(units: Array<{ entryId: string; toolCallId?: string }>): number {
-		const base = Date.now();
+	/**
+	 * Mark units deleted. Units sharing a stamp are one deletion event, and
+	 * restore restores events: `sameStampAsPrevious` marks the unit with the
+	 * stamp of the unit marked before it (a prefix record travels with its
+	 * response message), so /restore never brings back a line with no reply.
+	 * Stamps strictly increase per event within the process, so equal stamps
+	 * mean exactly one event - two commands landing in the same millisecond
+	 * stay separate events.
+	 */
+	softDeleteUnits(units: Array<{ entryId: string; toolCallId?: string; sameStampAsPrevious?: boolean }>): number {
 		let marked = 0;
+		let lastStamp: string | undefined;
 		for (const unit of units) {
 			const target = this.byId.get(unit.entryId);
 			if (!target || target.deletedAt !== undefined) continue;
+			const stamp =
+				unit.sameStampAsPrevious && lastStamp !== undefined
+					? lastStamp
+					: new Date(this._nextDeletionStampTime()).toISOString();
+			lastStamp = stamp;
 			if (unit.toolCallId !== undefined) {
 				if (target.type !== "message" || target.message.role !== "assistant") continue;
 				(target as SessionMessageEntry).deletedToolCalls ??= {};
 				const deletedToolCalls = (target as SessionMessageEntry).deletedToolCalls!;
 				if (deletedToolCalls[unit.toolCallId] !== undefined) continue;
-				deletedToolCalls[unit.toolCallId] = new Date(base + marked).toISOString();
-				marked++;
+				deletedToolCalls[unit.toolCallId] = stamp;
 			} else {
-				target.deletedAt = new Date(base + marked).toISOString();
-				marked++;
+				target.deletedAt = stamp;
 			}
+			marked++;
 		}
 		if (marked > 0) {
 			this._rewriteFile();
 		}
 		return marked;
+	}
+
+	/**
+	 * A deletion stamp strictly later than every stamp handed out before (file timestamps always
+	 * sit in the past), so equal `deletedAt` values identify one deletion event unambiguously.
+	 */
+	private _nextDeletionStampTime(): number {
+		const now = Date.now();
+		this._lastDeletionStampTime = this._lastDeletionStampTime >= now ? this._lastDeletionStampTime + 1 : now;
+		return this._lastDeletionStampTime;
 	}
 
 	/**
@@ -2113,14 +2139,22 @@ export class SessionManager {
 
 	/**
 	 * Restore the latest `count` soft-deleted units (latest deletion first).
-	 * The session file is rewritten. Returns the restored units.
+	 * Units sharing a `deletedAt` are one deletion event and restore together,
+	 * so `count` counts events. The session file is rewritten. Returns the
+	 * restored units.
 	 */
 	restoreDeletedUnits(count: number): Array<{ entryId: string; toolCallId?: string }> {
 		if (count < 1) return [];
 		const deleted = this.getDeletedUnits();
+		const stamps = new Set<string>();
+		for (const unit of deleted) {
+			if (stamps.has(unit.deletedAt)) continue;
+			if (stamps.size >= count) break;
+			stamps.add(unit.deletedAt);
+		}
 		const restored: Array<{ entryId: string; toolCallId?: string }> = [];
 		for (const unit of deleted) {
-			if (restored.length >= count) break;
+			if (!stamps.has(unit.deletedAt)) continue;
 			const entry = this.byId.get(unit.entryId);
 			if (!entry) continue;
 			if (unit.toolCallId !== undefined) {
