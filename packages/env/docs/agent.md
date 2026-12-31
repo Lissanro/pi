@@ -148,10 +148,19 @@ Radius (`packages/gateway/src/servers/protocol.ts`).
 - It connects `wss://<gateway>/v1/servers/<serverId>/connect?replace=1&name=<name>` with `Authorization: Bearer
   <access token>`, offering only `pi-server.host.v5`. The name is the configured one, else the host name.
 - Heartbeat: a `ping` after 20 s without any message from the relay, the connection counts as lost after 60 s
-  (wall-clock time, so a sleep is noticed at once). Reconnects back off from 1 s, doubling, to 30 s.
+  (wall-clock time, so a sleep is noticed at once).
+- Reconnects back off from 1 s, doubling, to 30 s, and to 5 min while they are refused with 409; at least as long as
+  a refusal's `Retry-After` (seconds, at most an hour) asks, each up to a quarter longer at random. A connection that
+  lasted a minute starts the backoff over; a shorter one does not.
 - Replacement: a host closed with 1012 "Server host replaced" was replaced by another agent with the same server ID;
   it reconnects without `replace`, so the relay answers 409 until the other one is gone, and replaces again once it
   is connected.
+- Copied machines: an image or a container made of an enrolled machine carries its `agent.json` and
+  `credentials.json`, so every copy is the same machine to Radius. One is connected, the others wait with 409 for as
+  long as they run and their credentials hold, and their `status` and log say so (with Radius's answer). Leave the
+  data directory out of images and enroll each machine at its first start (`pi-env install --code-stdin`); a copy that
+  runs already becomes a machine of its own with `pi-env install --code CODE` (and its `--state DIR`, if any) and an
+  ordinary code from Add machine. A re-enroll code would keep the copied server ID and revoke the other copies.
 - Tokens: the access token is refreshed (`grant_type=refresh_token`) when it expires within 5 minutes, and after the
   gateway answered 401 for it; a returned refresh token replaces the stored one. A refresh refused with 400 or 401
   means the machine was removed (after Remove, the host connect answers 401 `invalid_token` and the refresh
@@ -243,9 +252,15 @@ the socket's lock.
 | system | service | validated |
 |---|---|---|
 | Linux | systemd user unit `~/.config/systemd/user/<name>.service` running `<data>/bin/pi-env agent` (`Restart=always`, `RestartSec=2`), `daemon-reload`, `enable`, `restart`; then `loginctl enable-linger $USER`, with a warning when that fails. Without a user systemd (`systemctl --user show-environment` fails): `none`, with `nohup` and crontab `@reboot` instructions | compiles (clippy for aarch64 and x86_64 musl); not run |
-| macOS | LaunchAgent `~/Library/LaunchAgents/<label>.plist` (`RunAtLoad`, `KeepAlive`, `ThrottleInterval` 5), `launchctl bootout` then `bootstrap` in `gui/$UID`, else `user/$UID` (no GUI session, as over SSH) | yes: `test/agent-launchd.test.ts` |
-| Windows | scheduled task `<name>` at logon of the current user (`InteractiveToken`, no time limit, restart on failure every minute), created from UTF-16 task XML with `schtasks /Create /XML`, started with `schtasks /Run` | **unvalidated**: compiles (clippy for x86_64-pc-windows-msvc); a console window may show while the agent runs |
+| macOS | LaunchAgent `~/Library/LaunchAgents/<label>.plist` (`RunAtLoad`, `KeepAlive`, `ThrottleInterval` 5, `ProcessType` `Interactive`), `launchctl bootout` then `bootstrap` in `gui/$UID`, else `user/$UID` (no GUI session, as over SSH) | yes: `test/agent-launchd.test.ts` |
+| Windows | scheduled task `<name>` at logon of the current user (`InteractiveToken`, no time limit, `Priority` 4, restart on failure every minute), created from UTF-16 task XML with `schtasks /Create /XML`, started with `schtasks /Run` | **unvalidated**: compiles (clippy for x86_64-pc-windows-msvc); a console window may show while the agent runs |
 | Android (Termux) | `~/.termux/boot/<name>` (needs the Termux:Boot app) and a start now, detached; no restart after a crash | **unvalidated**: compiles (clippy for aarch64-linux-android) |
+
+Priority: what the agent runs is work a person waits for, and it inherits the service's priority, so the service has the
+normal one. launchd throttles the CPU and I/O of a job without `ProcessType` (its threads stay at priority 20, whatever
+QoS they ask for); `Interactive` gives it an app's limits, none. A scheduled task without `Priority` runs at 7: below
+normal, with low I/O priority. systemd's defaults are already normal. `install` writes the definition anew and restarts
+the service whenever it replaces the binary, so an installed agent gets a changed definition with its next update.
 
 The Mac app's permissions (macOS): the privacy system counts a launchd job as the program launchd started, also after an
 exec. So when the Pi Roam app is installed, `install` makes the LaunchAgent start the app's executable, which execs
