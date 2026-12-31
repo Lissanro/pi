@@ -150,6 +150,7 @@ import { type BashExecutionMessage, bashExecutionToText, type CustomMessage, con
 import {
 	catalogIdMatches,
 	isSelfHostedBaseUrl,
+	type ModelCatalogAuth,
 	type ModelCatalogProbe,
 	probeModelCatalog,
 	residentDisplayName,
@@ -2088,7 +2089,8 @@ export class AgentSession {
 		const model = this.agent.state.model;
 		if (!section || section.template === false) return undefined;
 		if (!model || isVirtualModel(model) || !isSelfHostedBaseUrl(model.baseUrl)) return undefined;
-		let probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal));
+		const auth = await this._catalogProbeAuth(model, signal);
+		let probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal), auth);
 		while (probe.kind === "unreachable" && probe.retryable) {
 			// Without an abort signal there is no safe retry loop, and the prompt must not go out
 			// with an assumed identity. With an aborted one, dispatch reports the abort itself.
@@ -2099,10 +2101,22 @@ export class AgentSession {
 			}
 			if (signal.aborted) return undefined;
 			await new Promise<void>((resolve) => setTimeout(resolve, RESIDENT_MODEL_RETRY_DELAY_MS));
-			probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal));
+			probe = await probeModelCatalog(model.baseUrl, this._catalogSignal(signal), auth);
 		}
 		this._applyResidentModelProbe(probe);
 		return renderModelSection(section);
+	}
+
+	/** The auth the request that follows carries, for the catalog probe that names its model. */
+	private async _catalogProbeAuth(model: Model<any>, signal?: AbortSignal): Promise<ModelCatalogAuth | undefined> {
+		try {
+			const resolution = await this._modelRuntime.getAuth(model, signal ? { signal } : {});
+			if (!resolution) return undefined;
+			return { apiKey: resolution.auth.apiKey, headers: resolution.auth.headers };
+		} catch {
+			// An unresolved credential surfaces on the request itself; the probe just names no model.
+			return undefined;
+		}
 	}
 
 	/** Apply one catalog observation to the footer and the model section's live resident value. */
@@ -2125,7 +2139,8 @@ export class AgentSession {
 			this._applyResidentModelProbe({ kind: "undetermined" });
 			return;
 		}
-		this._applyResidentModelProbe(await probeModelCatalog(model.baseUrl, this._catalogSignal(undefined)));
+		const auth = await this._catalogProbeAuth(model);
+		this._applyResidentModelProbe(await probeModelCatalog(model.baseUrl, this._catalogSignal(undefined), auth));
 	}
 
 	private _catalogSignal(signal: AbortSignal | undefined): AbortSignal {

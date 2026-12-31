@@ -31,7 +31,7 @@ import {
 } from "@earendil-works/pi-ai";
 import { getApiProvider, getClassifierApiProvider, getImagesApiProvider } from "@earendil-works/pi-ai/compat";
 import { classifierErrorResult, imageErrorResult } from "@earendil-works/pi-ai/utils/model-operations";
-import { catalogIdMatches, probeModelCatalog } from "./model-catalog.ts";
+import { catalogIdMatches, type ModelCatalogAuth, probeModelCatalog } from "./model-catalog.ts";
 import {
 	isChatModelEntry,
 	type ModelConfig,
@@ -728,8 +728,9 @@ async function verifyResidentModel(
 	model: Model<Api>,
 	expected: string,
 	signal: AbortSignal | undefined,
+	auth?: ModelCatalogAuth,
 ): Promise<void> {
-	const probe = await probeModelCatalog(model.baseUrl, signal);
+	const probe = await probeModelCatalog(model.baseUrl, signal, auth);
 	if (probe.kind === "unreachable") {
 		throw new Error(
 			`model verification failed: could not query the model catalog at ${model.baseUrl} (${probe.reason})`,
@@ -862,7 +863,11 @@ export function composeModelProvider(
 			model,
 			async () => {
 				const expected = resolveVerifyModel(model, config);
-				if (expected !== undefined) await verifyResidentModel(model, expected, options?.signal);
+				if (expected !== undefined)
+					await verifyResidentModel(model, expected, options?.signal, {
+						apiKey: options?.apiKey,
+						headers: options?.headers,
+					});
 				const guarded = expected === undefined ? options : withStreamModelGuard(model, expected, options);
 				const requestContext = replacements ? encodePromptContext(context, replacements) : context;
 				let response: AsyncIterable<AssistantMessageEvent>;

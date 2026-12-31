@@ -168,6 +168,31 @@ describe("models.json verifyModel (resident model and response stream verificati
 		);
 	});
 
+	test("the catalog probe carries the resolved request API key", async () => {
+		const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+			const headers = (init?.headers ?? {}) as Record<string, string | null>;
+			const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === "authorization");
+			if (entry?.[1] !== "Bearer test-key") return { ok: false, status: 401 } as unknown as Response;
+			return {
+				ok: true,
+				status: 200,
+				json: async () => ({ data: [{ id: "/mnt/models/Kimi-K3-UD-Q2_K_XL.gguf" }] }),
+			} as unknown as Response;
+		});
+		vi.stubGlobal("fetch", fetchMock);
+		const { provider, model } = await setup({ verifyModel: "kimi-k3" });
+		const events = await collect(
+			provider.stream(model, normalizeContext({ messages: [] }), { apiKey: "test-key" } as StreamOptions),
+		);
+		expect(errorMessages(events)).toHaveLength(0);
+		expect(fetchMock).toHaveBeenCalledWith(
+			CATALOG_URL,
+			expect.objectContaining({
+				headers: expect.objectContaining({ Authorization: "Bearer test-key" }),
+			}),
+		);
+	});
+
 	test("a server that only serves the catalog at its root is still verified", async () => {
 		const fetchMock = vi.fn(async (url: string) => {
 			if (url === CATALOG_URL) return { ok: false, status: 404 } as unknown as Response;

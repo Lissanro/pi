@@ -262,6 +262,60 @@ describe("model catalog", () => {
 			}
 		});
 
+		test("the request auth rides on the catalog request", async () => {
+			const previousFetch = globalThis.fetch;
+			const seen: Array<Record<string, string> | undefined> = [];
+			globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+				seen.push(init?.headers as Record<string, string> | undefined);
+				return Response.json({ data: [{ id: "kimi-k3" }] });
+			}) as typeof globalThis.fetch;
+			try {
+				await probeModelCatalog("http://llama.local:5000/v1", undefined, { apiKey: "local-key" });
+				expect(seen[0]).toEqual({ Accept: "application/json", Authorization: "Bearer local-key" });
+			} finally {
+				globalThis.fetch = previousFetch;
+			}
+		});
+
+		test("provider headers override the API key's Authorization and a null value removes a default", async () => {
+			const previousFetch = globalThis.fetch;
+			const seen: Array<Record<string, string> | undefined> = [];
+			globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+				seen.push(init?.headers as Record<string, string> | undefined);
+				return Response.json({ data: [{ id: "kimi-k3" }] });
+			}) as typeof globalThis.fetch;
+			try {
+				await probeModelCatalog("http://llama.local:5000/v1", undefined, {
+					apiKey: "local-key",
+					headers: { authorization: "Token provider-token", Accept: null },
+				});
+				expect(seen[0]).toEqual({ authorization: "Token provider-token" });
+			} finally {
+				globalThis.fetch = previousFetch;
+			}
+		});
+
+		test("a key-protected server answers the catalog only with its key", async () => {
+			const previousFetch = globalThis.fetch;
+			globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+				const headers = (init?.headers ?? {}) as Record<string, string>;
+				if (headers.Authorization !== "Bearer local-key") return new Response("unauthorized", { status: 401 });
+				return Response.json({ data: [{ id: "deepseek-v4" }] });
+			}) as typeof globalThis.fetch;
+			try {
+				await expect(probeModelCatalog("http://llama.local:5000/v1", undefined)).resolves.toEqual({
+					kind: "unreachable",
+					reason: "the model catalog returned HTTP 401",
+					retryable: false,
+				});
+				await expect(
+					probeModelCatalog("http://llama.local:5000/v1", undefined, { apiKey: "local-key" }),
+				).resolves.toEqual({ kind: "resident", ids: ["deepseek-v4"] });
+			} finally {
+				globalThis.fetch = previousFetch;
+			}
+		});
+
 		test("a missing catalog endpoint is not retryable, but a loading server is", async () => {
 			const missing = respond(() => new Response("missing", { status: 404 }));
 			try {

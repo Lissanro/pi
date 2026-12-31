@@ -23,10 +23,21 @@ export type ModelCatalogProbe =
 	/**
 	 * The catalog could not be read, or the model it lists is not resident yet. `retryable` distinguishes
 	 * a server that may answer soon (network failure, 5xx, an empty catalog, a catalog whose model is
-	 * still loading) from one that is up but has no catalog endpoint (4xx): the former can race the
-	 * request if an identity is assumed, the latter simply has no resident identity to report.
+	 * still loading) from one that is up but has no catalog endpoint or refuses the request (4xx): the
+	 * former can race the request if an identity is assumed, the latter simply has no resident identity
+	 * to report.
 	 */
 	| { kind: "unreachable"; reason: string; retryable: boolean };
+
+/**
+ * Request auth for a catalog probe on a server that requires an API key, mirroring the auth the
+ * request that follows carries: the resolved key and any provider headers, where a null header value
+ * removes a default header.
+ */
+export interface ModelCatalogAuth {
+	apiKey?: string;
+	headers?: Record<string, string | null>;
+}
 
 function catalogEntryIds(entry: CatalogEntry): string[] {
 	const ids = [entry.id, ...(Array.isArray(entry.aliases) ? entry.aliases : [])];
@@ -120,14 +131,35 @@ export function catalogIdMatches(residentId: string, expected: string): boolean 
  * whichever prefix its provider configured: llama.cpp answers at the root and under `/v1`,
  * servers that only expose one of the two still answer here.
  */
-export async function probeModelCatalog(baseUrl: string, signal: AbortSignal | undefined): Promise<ModelCatalogProbe> {
+function catalogRequestHeaders(auth: ModelCatalogAuth | undefined): Record<string, string> {
+	const headers: Record<string, string> = { Accept: "application/json" };
+	const replace = (name: string, value: string | null) => {
+		for (const key of Object.keys(headers)) {
+			if (key.toLowerCase() === name.toLowerCase()) delete headers[key];
+		}
+		if (value !== null) headers[name] = value;
+	};
+	for (const [name, value] of Object.entries(auth?.headers ?? {})) replace(name, value);
+	// Only an API key adds the Authorization header, and never over one the provider headers already set.
+	if (auth?.apiKey && !Object.keys(headers).some((key) => key.toLowerCase() === "authorization")) {
+		headers.Authorization = `Bearer ${auth.apiKey}`;
+	}
+	return headers;
+}
+
+export async function probeModelCatalog(
+	baseUrl: string,
+	signal: AbortSignal | undefined,
+	auth?: ModelCatalogAuth,
+): Promise<ModelCatalogProbe> {
 	const trimmed = baseUrl.replace(/\/+$/u, "");
 	const urls = [...new Set([`${trimmed}/models`, `${trimmed.replace(/\/v1$/u, "")}/models`])];
+	const headers = catalogRequestHeaders(auth);
 	let reason = "";
 	let retryable = false;
 	for (const url of urls) {
 		try {
-			const response = await fetch(url, { signal, headers: { Accept: "application/json" } });
+			const response = await fetch(url, { signal, headers });
 			if (!response.ok) {
 				reason = `the model catalog returned HTTP ${response.status}`;
 				if (response.status >= 500) retryable = true;

@@ -65,6 +65,40 @@ describe("model section resident identity", () => {
 		}
 	});
 
+	test("a key-protected catalog is read with the provider's API key", async () => {
+		const harness = await createHarness();
+		await selfHostedModel(harness);
+		const previousFetch = globalThis.fetch;
+		const seenAuth: Array<string | null> = [];
+		globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+			const url = String(input);
+			if (url.endsWith("/models")) {
+				const headers = (init?.headers ?? {}) as Record<string, string | null>;
+				const entry = Object.entries(headers).find(([name]) => name.toLowerCase() === "authorization");
+				const auth = entry?.[1] ?? null;
+				seenAuth.push(auth);
+				if (auth !== "Bearer faux-key") return new Response("unauthorized", { status: 401 });
+				return Response.json({ data: [{ id: "/mnt/neuro/models/Kimi-K3-2.8t.gguf" }] });
+			}
+			return previousFetch(input, init);
+		}) as typeof globalThis.fetch;
+		try {
+			const requests: TranscriptContext[] = [];
+			harness.setResponses([
+				(context) => {
+					requests.push(context);
+					return fauxAssistantMessage("answer");
+				},
+			]);
+			await harness.session.prompt("one");
+			expect(seenAuth).toContain("Bearer faux-key");
+			expect(requestModelSection(requests[0]!)).toContain("Kimi-K3-2.8t");
+		} finally {
+			globalThis.fetch = previousFetch;
+			harness.cleanup();
+		}
+	});
+
 	test("an explicit model switch probes immediately for the footer", async () => {
 		const harness = await createHarness();
 		await selfHostedModel(harness);
