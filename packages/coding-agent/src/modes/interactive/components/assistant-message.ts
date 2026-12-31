@@ -192,6 +192,12 @@ export class AssistantMessageComponent extends Container {
 						prefixPending = false;
 						if (thinking.startsWith(incomingPrefix)) {
 							thinking = thinking.slice(incomingPrefix.length);
+						} else if (incomingPrefix.startsWith(thinking)) {
+							// The streamed echo is still shorter than the prefix: hold
+							// the partial text back so the prefill never renders fused
+							// mid-stream; later deltas cover the prefix and the strip
+							// above takes over.
+							thinking = "";
 						}
 					}
 					thinking = thinking.trim();

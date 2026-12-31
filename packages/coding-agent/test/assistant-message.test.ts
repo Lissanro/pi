@@ -414,6 +414,27 @@ describe("AssistantMessageComponent", () => {
 		expect(rendered).toContain("My reasoning starts here.");
 	});
 
+	test("streamed echo stays out of the reasoning until the echo covers the prefix", () => {
+		initTheme("dark");
+
+		// Mid-stream the echoed prefill arrives in deltas. While the partial
+		// thinking is still shorter than the prefix none of it renders; once a
+		// delta covers the prefix, the continuation streams stripped.
+		const component = new AssistantMessageComponent(undefined);
+		const prefix = "I am Lissanro. ";
+		component.updateContent({ ...prefilledMessage("I am Li"), incomingPrefix: prefix }, true);
+		let rendered = stripAnsi(component.render(80).join("\n"));
+		expect(rendered).not.toContain("I am Li");
+
+		component.updateContent(
+			{ ...prefilledMessage("I am Lissanro. My own thought continues."), incomingPrefix: prefix },
+			true,
+		);
+		rendered = stripAnsi(component.render(80).join("\n"));
+		expect(rendered).toContain("My own thought continues.");
+		expect(rendered).not.toContain("I am Lissanro.");
+	});
+
 	test("renders the reasoning unchanged without an incoming prefix", () => {
 		initTheme("dark");
 

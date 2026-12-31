@@ -1614,6 +1614,19 @@ export class AgentSession {
 			);
 			if (sampled) event.message.incomingPrefix = sampled;
 		}
+		// The UI renders each streamed delta as it arrives, and start/update events
+		// carry throwaway copies, so the pending prefix is marked onto those copies
+		// here: the streaming component strips the echoed prefill from the first
+		// delta onward instead of scrolling it in fused and self-healing only at
+		// message_end. The shared-object attach below covers state and persistence.
+		if (
+			(event.type === "message_start" || event.type === "message_update") &&
+			event.message.role === "assistant" &&
+			this._runAssistantPrefix !== undefined &&
+			event.message.incomingPrefix === undefined
+		) {
+			event.message.incomingPrefix = this._runAssistantPrefix;
+		}
 		// The assistant-class prefix prefilled the run's first response: attach it to
 		// that message before anything renders or persists it, so the UI and /edit can
 		// keep the prefix on its own block instead of fusing it into the reasoning.

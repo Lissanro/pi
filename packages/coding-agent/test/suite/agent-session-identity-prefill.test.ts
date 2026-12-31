@@ -1,4 +1,5 @@
 import type { StreamFn } from "@earendil-works/pi-agent-core";
+import { fauxThinking } from "@earendil-works/pi-ai";
 import {
 	type AssistantMessage,
 	type AssistantMessageEvent,
@@ -193,6 +194,31 @@ describe("AgentSession identity prefill", () => {
 		// The streamed faux response does not echo the prefill; the field records
 		// the seam independently of the echo and never adds reasoning text.
 		expect(response.content.some((block) => block.type === "thinking")).toBe(false);
+	});
+
+	it("marks the streamed start and update copies with the pending prefix before first render", async () => {
+		const harness = await createHarness({
+			fauxApi: "openai-completions",
+			compat: { supportsPrefillContinuation: true },
+			settings: {
+				incomingMessagePrefixes: [{ class: "assistant", prefix: "I am Lissanro.", probability: 1 }],
+			},
+		});
+		harnesses.push(harness);
+		harness.setResponses([fauxAssistantMessage([fauxThinking("I am Lissanro. My own thought continues.")])]);
+
+		await harness.session.prompt("Hello");
+
+		// The UI renders each delta from the start/update copies, so the copies
+		// carry the seam before first render and the streaming component strips
+		// the echoed prefill mid-stream instead of self-healing at message_end.
+		const streamedCopies = [...harness.eventsOfType("message_start"), ...harness.eventsOfType("message_update")]
+			.map((event) => event.message)
+			.filter((message): message is AssistantMessage => message.role === "assistant");
+		expect(streamedCopies.length).toBeGreaterThan(0);
+		for (const copy of streamedCopies) {
+			expect(copy.incomingPrefix).toBe("I am Lissanro.");
+		}
 	});
 
 	it("re-applies a fresh prefill per run and never stores one in the transcript", async () => {
